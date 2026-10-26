@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reconstruye el índice de graphify en segundo plano (ver .claude/hooks/graphify.py)
+python "$(git rev-parse --show-toplevel)/.claude/hooks/graphify.py" completo >/dev/null 2>&1 &

@@ -1,0 +1,2 @@
+# Los hooks de git son scripts sh: siempre con saltos de línea LF
+.githooks/* text eol=lf

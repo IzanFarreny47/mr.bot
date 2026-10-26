@@ -1,0 +1,33 @@
+# Entornos virtuales
+.venv/
+venv/
+
+# Cosas mias
+cosas/
+
+# Variables de entorno y secretos (.env.example sí se sube)
+.env
+
+# Configuración y datos de cada usuario (config.example.yaml sí se sube)
+config.yaml
+data/
+logs/
+
+# Base de datos local
+*.db
+*.sqlite3
+
+# Archivos de caché de Python y herramientas
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Ajustes locales de Claude Code
+.claude/settings.local.json
+
+# Índice de graphify (se regenera solo)
+graphify-out/
+
+# Metadatos de instalación (pip install -e .)
+*.egg-info/
