@@ -1,0 +1,546 @@
+"""Variables del motor (plan C.1): de la BD a números por jugador.
+
+`cargar_datos` es la única función que lee la BD; `calcular_features` es pura.
+Regla de oro: solo se usa lo conocido a `fecha_corte` (sin mirar al futuro), para
+que el backtesting no mienta. Unidades: puntos de Mister (SofaScore), dinero en euros
+enteros, fracciones (0,05 = 5 %), probabilidades entre 0 y 1 y momentos en UTC.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+
+from core.database import BaseDatos
+from core.tiempo import dia_madrid
+
+_MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
+_DIAS_VALOR = 365  # historial de valor que se mira (el nombre de valor_max_365)
+
+
+@dataclass
+class DatosMotor:
+    """Lo que lee `cargar_datos`: listas de diccionarios (fáciles de montar a mano).
+
+    - jugadores: jugador_id, nombre, posicion, equipo_id
+    - jornadas: jornada_id, numero, inicio, fin (datetime UTC o None)
+    - calendario: jornada_id, equipo_id, rival_id, inicio, local (bool o None)
+    - puntos: jugador_id, jornada_id, numero, puntos, jugo, titular, lesionado,
+      rival_id (una fila por jornada en que su equipo jugó)
+    - estadisticas: jugador_id, jornada_id, rival_id, local, puntos, valor_inicio,
+      minutos, nota, estadisticas (dict de SofaScore)
+    - valores: jugador_id, fecha (date), valor
+    - estados: jugador_id, fuente, fecha (date), estado, probabilidad, vuelta
+    - alineaciones: jugador_id, fuente, fecha (date), rol, probabilidad
+    """
+
+    jugadores: list[dict] = field(default_factory=list)
+    jornadas: list[dict] = field(default_factory=list)
+    calendario: list[dict] = field(default_factory=list)
+    puntos: list[dict] = field(default_factory=list)
+    estadisticas: list[dict] = field(default_factory=list)
+    valores: list[dict] = field(default_factory=list)
+    estados: list[dict] = field(default_factory=list)
+    alineaciones: list[dict] = field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class PartidoFuturo:
+    jornada_id: int
+    numero: int | None
+    rival_id: int
+    local: bool | None  # None si aún no se sabe quién juega en casa
+    inicio: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class MediaPosicion:
+    """Puntos por partido jugado de una posición (todos los partidos juntos)."""
+
+    media: float
+    desviacion: float | None  # None con menos de 2 partidos
+    jugadores: int
+    partidos: int
+
+
+@dataclass(frozen=True, slots=True)
+class FeaturesJugador:
+    """Variables de un jugador. `None` (o dict vacío) = no hay datos para calcularla.
+
+    Rendimiento: solo jornadas terminadas en que su EQUIPO jugó; si él no jugó cuenta
+    0 puntos en las medias "por jornada". Puntos en puntos de Mister.
+    """
+
+    jugador_id: int
+    nombre: str
+    posicion: str
+    equipo_id: int | None
+
+    # Rendimiento
+    jornadas_equipo: int = 0
+    partidos: int = 0
+    titularidades: int = 0
+    media_jornada: float | None = None  # puntos por jornada del equipo
+    media_partido: float | None = None  # puntos por partido jugado
+    media_ult_n: dict[int, float] = field(default_factory=dict)  # n → media por jornada
+    ewma: float | None = None  # sobre la secuencia por jornada, α = ewma_alpha
+    desviacion: float | None = None  # por partido jugado (muestral); None con < 2
+    tendencia: float | None = None  # puntos/jornada (mínimos cuadrados); None con < 3
+    puntos_ultima: float | None = None  # 0 si no jugó la última jornada de su equipo
+
+    # Rol y minutos (ventana = max(features.ventanas) últimas jornadas del equipo)
+    pct_jugo_ult: float | None = None  # fracción 0-1
+    pct_titular_ult: float | None = None  # fracción 0-1
+    minutos_media_ult: float | None = None  # no jugar = 0; sin estadística = se omite
+    pct_minutos_ult: float | None = None  # minutos / 90, fracción
+    puntos_por_90: float | None = None  # None con < 90 minutos
+    nota_media: float | None = None  # SofaScore
+    nota_ult: float | None = None  # media de las últimas notas (jornadas jugadas)
+    media_local: float | None = None  # puntos por partido jugado en casa
+    media_visitante: float | None = None
+    estadisticas_por_90: dict[str, float] = field(default_factory=dict)
+    jornadas_desde_lesion: int | None = None  # jornadas terminadas; None si nunca
+
+    # Disponibilidad externa (futbolfantasy, etc.)
+    estado_externo: str | None = None  # lesion | duda | disponible | sancion
+    prob_disponible_externa: float | None = None  # tal cual la da la fuente, 0-1
+    vuelta_externa: str | None = None
+    rol_alineacion: str | None = None  # titular | suplente
+    prob_titular_externa: float | None = None  # 0-1
+
+    # Calendario
+    proximos: tuple[PartidoFuturo, ...] = ()
+
+    # Valor (euros; deltas absolutos en euros y relativos en fracción)
+    valor: int | None = None
+    delta_1d: int | None = None
+    delta_3d: int | None = None
+    delta_7d: int | None = None
+    delta_pct_1d: float | None = None
+    delta_pct_3d: float | None = None
+    delta_pct_7d: float | None = None
+    racha: int | None = None  # días seguidos subiendo (+) o bajando (-); 0 si estable
+    volatilidad: float | None = None  # desv. típica de la variación diaria (fracción)
+    valor_max_365: int | None = None
+    valor_min_365: int | None = None
+    dist_max: float | None = None  # fracción por debajo del máximo
+    puntos_por_millon: float | None = None  # media_jornada / millones de valor
+    valor_inicio_ultima: int | None = None  # valor al empezar su última jornada jugada
+
+
+@dataclass(frozen=True, slots=True)
+class Features:
+    fecha_corte: datetime
+    jugadores: dict[int, FeaturesJugador]
+    medias_posicion: dict[str, MediaPosicion]
+    # (rival_id, posición) → factor sobre la media de la posición (1 = rival medio,
+    # > 1 concede más). Solo hay clave si hay partidos contra ese rival.
+    fuerza_rival: dict[tuple[int, str], float]
+    factor_local: dict[str, float]  # por posición; 1 = igual en casa que fuera
+    # Día de los datos externos más recientes; None = no hay ninguno (fuente caída).
+    fecha_datos_externos: date | None
+
+
+# --- Carga ---------------------------------------------------------------------
+
+
+def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
+    """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
+    return DatosMotor(
+        jugadores=bd.jugadores_activos(),
+        jornadas=bd.jornadas_todas(),
+        calendario=bd.calendario_todo(),
+        puntos=bd.puntos_hasta(fecha_corte),
+        estadisticas=bd.estadisticas_hasta(fecha_corte),
+        valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
+        estados=bd.estados_externos_en(fecha_corte),
+        alineaciones=bd.alineaciones_externas_en(fecha_corte),
+    )
+
+
+# --- Utilidades ----------------------------------------------------------------
+
+
+def _media(xs: list[float]) -> float | None:
+    return statistics.fmean(xs) if xs else None
+
+
+def _desviacion(xs: list[float]) -> float | None:
+    return statistics.stdev(xs) if len(xs) >= 2 else None
+
+
+def _pendiente(ys: list[float]) -> float | None:
+    """Pendiente de la recta de mínimos cuadrados de `ys` contra 0, 1, 2..."""
+    n = len(ys)
+    if n < 3:
+        return None
+    mx = (n - 1) / 2
+    my = sum(ys) / n
+    sxx = sum((i - mx) ** 2 for i in range(n))
+    return sum((i - mx) * (y - my) for i, y in enumerate(ys)) / sxx
+
+
+def _por_jugador(filas: Iterable[dict]) -> dict[int, list[dict]]:
+    grupos: dict[int, list[dict]] = defaultdict(list)
+    for fila in filas:
+        grupos[fila["jugador_id"]].append(fila)
+    return grupos
+
+
+def _ultimo_dia_por_fuente(filas: list[dict], dia: date) -> list[dict]:
+    """Filas del último día <= `dia` de cada fuente."""
+    ultimo: dict[str, date] = {}
+    for f in filas:
+        if f["fecha"] <= dia and f["fecha"] > ultimo.get(f["fuente"], date.min):
+            ultimo[f["fuente"]] = f["fecha"]
+    return [f for f in filas if ultimo.get(f["fuente"]) == f["fecha"]]
+
+
+# --- Contexto: posiciones, rivales y campo --------------------------------------
+
+
+def medias_por_posicion(
+    puntos: list[dict], jugadores: list[dict], min_partidos: int
+) -> dict[str, MediaPosicion]:
+    """Media y desviación de puntos por partido de cada posición, con los jugadores
+    que tienen al menos `min_partidos` partidos jugados."""
+    posicion = {j["jugador_id"]: j["posicion"] for j in jugadores}
+    partidos = defaultdict(list)
+    for jid, filas in _por_jugador(puntos).items():
+        if jid in posicion:
+            partidos[jid] = [f["puntos"] for f in filas if f["jugo"]]
+    por_posicion: dict[str, list[float]] = defaultdict(list)
+    jugadores_por_posicion: dict[str, int] = defaultdict(int)
+    for jid, pts in partidos.items():
+        if len(pts) >= min_partidos and pts:
+            por_posicion[posicion[jid]].extend(pts)
+            jugadores_por_posicion[posicion[jid]] += 1
+    return {
+        pos: MediaPosicion(
+            media=statistics.fmean(pts),
+            desviacion=_desviacion(pts),
+            jugadores=jugadores_por_posicion[pos],
+            partidos=len(pts),
+        )
+        for pos, pts in por_posicion.items()
+    }
+
+
+def fuerza_rivales(
+    puntos: list[dict],
+    jugadores: list[dict],
+    medias: dict[str, MediaPosicion],
+    suavizado: int,
+) -> dict[tuple[int, str], float]:
+    """Cuánto puntúa una posición contra cada rival, relativo a su media.
+
+    `(suma + k·media_pos) / (n + k)` con k partidos ficticios (`suavizado`) con la
+    media de la posición, dividido por esa media: con pocos partidos el factor se
+    queda cerca de 1. Posiciones sin media (o con media 0) no se incluyen.
+    """
+    posicion = {j["jugador_id"]: j["posicion"] for j in jugadores}
+    suma: dict[tuple[int, str], float] = defaultdict(float)
+    cuenta: dict[tuple[int, str], int] = defaultdict(int)
+    for f in puntos:
+        pos = posicion.get(f["jugador_id"])
+        if f["jugo"] and f["rival_id"] is not None and pos in medias:
+            suma[(f["rival_id"], pos)] += f["puntos"]
+            cuenta[(f["rival_id"], pos)] += 1
+    factores = {}
+    for (rival, pos), n in cuenta.items():
+        media = medias[pos].media
+        if media == 0:
+            continue
+        factores[(rival, pos)] = (
+            (suma[(rival, pos)] + suavizado * media) / (n + suavizado) / media
+        )
+    return factores
+
+
+def factor_local(estadisticas: list[dict], jugadores: list[dict]) -> dict[str, float]:
+    """Por posición: media por partido en casa / media global. 1,0 sin datos."""
+    posicion = {j["jugador_id"]: j["posicion"] for j in jugadores}
+    todos: dict[str, list[float]] = defaultdict(list)
+    en_casa: dict[str, list[float]] = defaultdict(list)
+    for f in estadisticas:
+        pos = posicion.get(f["jugador_id"])
+        if pos is None or f["puntos"] is None:
+            continue
+        todos[pos].append(f["puntos"])
+        if f["local"]:
+            en_casa[pos].append(f["puntos"])
+    factores = {}
+    for pos, pts in todos.items():
+        media = statistics.fmean(pts)
+        factores[pos] = (
+            statistics.fmean(en_casa[pos]) / media if en_casa[pos] and media else 1.0
+        )
+    return factores
+
+
+# --- Variables por jugador -------------------------------------------------------
+
+
+def _rendimiento(
+    filas: list[dict], alpha: float, ventanas: tuple[int, ...]
+) -> dict[str, object]:
+    if not filas:
+        return {}
+    secuencia = [(f["puntos"] or 0) if f["jugo"] else 0 for f in filas]
+    jugados = [f["puntos"] or 0 for f in filas if f["jugo"]]
+    ewma = float(secuencia[0])
+    for x in secuencia[1:]:
+        ewma = alpha * x + (1 - alpha) * ewma
+    ultimas = filas[-max(ventanas) :]
+    return {
+        "jornadas_equipo": len(filas),
+        "partidos": len(jugados),
+        "titularidades": sum(f["titular"] and f["jugo"] for f in filas),
+        "media_jornada": statistics.fmean(secuencia),
+        "media_partido": _media(jugados),
+        "media_ult_n": {n: statistics.fmean(secuencia[-n:]) for n in ventanas},
+        "ewma": ewma,
+        "desviacion": _desviacion(jugados),
+        "tendencia": _pendiente(secuencia[-max(ventanas) :]),
+        "puntos_ultima": secuencia[-1],
+        "pct_jugo_ult": statistics.fmean(f["jugo"] for f in ultimas),
+        "pct_titular_ult": statistics.fmean(
+            f["titular"] and f["jugo"] for f in ultimas
+        ),
+    }
+
+
+def _minutos(filas: list[dict], stats: list[dict], ventana: int) -> dict[str, object]:
+    """Minutos medios de las últimas jornadas del equipo: no jugar = 0; si jugó pero
+    no hay estadística (aún sin bajar), esa jornada se omite en vez de contar 0."""
+    por_jornada = {e["jornada_id"]: e["minutos"] for e in stats}
+    minutos = []
+    for f in filas[-ventana:]:
+        if not f["jugo"]:
+            minutos.append(0)
+        elif f["jornada_id"] in por_jornada:
+            minutos.append(por_jornada[f["jornada_id"]] or 0)
+    if not minutos:
+        return {}
+    media = statistics.fmean(minutos)
+    return {"minutos_media_ult": media, "pct_minutos_ult": media / _MINUTOS_PARTIDO}
+
+
+def _estadisticas(
+    stats: list[dict], claves: list[str], ventana: int
+) -> dict[str, object]:
+    if not stats:
+        return {}
+    con_nota = [e["nota"] for e in stats if e["nota"] is not None]
+    local = [e["puntos"] for e in stats if e["puntos"] is not None and e["local"]]
+    fuera = [
+        e["puntos"] for e in stats if e["puntos"] is not None and e["local"] is False
+    ]
+    minutos = sum(e["minutos"] or 0 for e in stats)
+    resultado: dict[str, object] = {
+        "nota_media": _media(con_nota),
+        "nota_ult": _media(con_nota[-ventana:]),
+        "media_local": _media(local),
+        "media_visitante": _media(fuera),
+        "valor_inicio_ultima": stats[-1]["valor_inicio"],
+    }
+    if minutos >= _MINUTOS_PARTIDO:
+        puntos = sum(e["puntos"] for e in stats if e["puntos"] is not None)
+        resultado["puntos_por_90"] = puntos / minutos * _MINUTOS_PARTIDO
+        resultado["estadisticas_por_90"] = {
+            clave: sum(e["estadisticas"].get(clave, 0) for e in stats)
+            / minutos
+            * _MINUTOS_PARTIDO
+            for clave in claves
+        }
+    return resultado
+
+
+def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, object]:
+    """Variables de valor de una serie (fecha, valor) ordenada y ya acotada. Los
+    deltas comparan con el valor de exactamente k días antes de la última fecha:
+    si falta ese día, quedan en None en vez de comparar con uno más antiguo."""
+    if not serie:
+        return {}
+    ultima, valor = serie[-1]
+    por_dia = dict(serie)
+    resultado: dict[str, object] = {"valor": valor}
+    for k in (1, 3, 7):
+        base = por_dia.get(ultima - timedelta(days=k))
+        if base is not None:
+            resultado[f"delta_{k}d"] = valor - base
+            if base > 0:
+                resultado[f"delta_pct_{k}d"] = (valor - base) / base
+
+    # Variaciones entre días consecutivos (la racha se corta si falta un día).
+    variaciones = [
+        (b_fecha, b / a - 1 if a else 0.0, b - a)
+        for (a_fecha, a), (b_fecha, b) in zip(serie, serie[1:], strict=False)
+        if b_fecha - a_fecha == timedelta(days=1)
+    ]
+    racha = 0
+    signo_racha = 0
+    dia_esperado = ultima
+    for fecha, _, cambio in reversed(variaciones):
+        signo = (cambio > 0) - (cambio < 0)
+        if fecha != dia_esperado or signo == 0 or signo_racha not in (0, signo):
+            break
+        signo_racha = signo
+        racha += signo
+        dia_esperado -= timedelta(days=1)
+    resultado["racha"] = racha
+    recientes = [
+        v
+        for fecha, v, _ in variaciones
+        if fecha > ultima - timedelta(days=dias_volatilidad)
+    ]
+    resultado["volatilidad"] = _desviacion(recientes)
+
+    valores = [v for _, v in serie]
+    maximo, minimo = max(valores), min(valores)
+    resultado["valor_max_365"] = maximo
+    resultado["valor_min_365"] = minimo
+    if maximo > 0:
+        resultado["dist_max"] = (maximo - valor) / maximo
+    return resultado
+
+
+def _externos(estado: dict | None, alineacion: dict | None) -> dict[str, object]:
+    resultado: dict[str, object] = {}
+    if estado:
+        resultado["estado_externo"] = estado["estado"]
+        resultado["prob_disponible_externa"] = estado["probabilidad"]
+        resultado["vuelta_externa"] = estado["vuelta"]
+    if alineacion:
+        resultado["rol_alineacion"] = alineacion["rol"]
+        resultado["prob_titular_externa"] = alineacion["probabilidad"]
+    return resultado
+
+
+def _primero_por_jugador(filas: list[dict]) -> dict[int, dict]:
+    """Si hay varias fuentes para un jugador, gana la primera (por orden de fuente)."""
+    elegidas: dict[int, dict] = {}
+    for f in sorted(filas, key=lambda f: f["fuente"]):
+        elegidas.setdefault(f["jugador_id"], f)
+    return elegidas
+
+
+def _proximos(
+    calendario: list[dict],
+    futuras: dict[int, dict],
+    horizonte: int,
+) -> dict[int, tuple[PartidoFuturo, ...]]:
+    por_equipo: dict[int, list[PartidoFuturo]] = defaultdict(list)
+    for c in sorted(calendario, key=lambda c: c["jornada_id"]):
+        jornada = futuras.get(c["jornada_id"])
+        if jornada is not None:
+            por_equipo[c["equipo_id"]].append(
+                PartidoFuturo(
+                    jornada_id=c["jornada_id"],
+                    numero=jornada["numero"],
+                    rival_id=c["rival_id"],
+                    local=c["local"],
+                    inicio=c["inicio"],
+                )
+            )
+    return {e: tuple(p[:horizonte]) for e, p in por_equipo.items()}
+
+
+# --- Cálculo ---------------------------------------------------------------------
+
+
+def calcular_features(
+    datos: DatosMotor, config: dict, fecha_corte: datetime
+) -> Features:
+    """Variables de todos los jugadores a `fecha_corte`. Pura: ignora lo posterior
+    al corte aunque `datos` lo traiga (así un backtest puede cargar una vez)."""
+    cfg = config["features"]
+    ventanas = tuple(sorted(cfg["ventanas"]))
+    ventana = max(ventanas)
+    dia = dia_madrid(fecha_corte)
+
+    terminadas = {
+        j["jornada_id"]
+        for j in datos.jornadas
+        if j["fin"] is not None and j["fin"] <= fecha_corte
+    }
+    futuras = {
+        j["jornada_id"]: j
+        for j in datos.jornadas
+        if j["fin"] is not None and j["fin"] > fecha_corte
+    }
+    puntos = sorted(
+        (p for p in datos.puntos if p["jornada_id"] in terminadas),
+        key=lambda p: p["jornada_id"],
+    )
+    estadisticas = sorted(
+        (e for e in datos.estadisticas if e["jornada_id"] in terminadas),
+        key=lambda e: e["jornada_id"],
+    )
+    valores = sorted(
+        (
+            v
+            for v in datos.valores
+            if dia - timedelta(days=_DIAS_VALOR) < v["fecha"] <= dia
+        ),
+        key=lambda v: v["fecha"],
+    )
+    estados = _ultimo_dia_por_fuente(datos.estados, dia)
+    alineaciones = _ultimo_dia_por_fuente(datos.alineaciones, dia)
+
+    puntos_de = _por_jugador(puntos)
+    stats_de = _por_jugador(estadisticas)
+    valores_de = _por_jugador(valores)
+    estado_de = _primero_por_jugador(estados)
+    alineacion_de = _primero_por_jugador(alineaciones)
+    proximos = _proximos(datos.calendario, futuras, config["horizonte_jornadas"])
+
+    ultima_terminada = sorted(terminadas)
+
+    medias = medias_por_posicion(
+        puntos, datos.jugadores, cfg["min_partidos_media_posicion"]
+    )
+    jugadores: dict[int, FeaturesJugador] = {}
+    for j in datos.jugadores:
+        jid = j["jugador_id"]
+        filas = puntos_de.get(jid, [])
+        stats = stats_de.get(jid, [])
+        serie = [(v["fecha"], v["valor"]) for v in valores_de.get(jid, [])]
+        variables: dict[str, object] = {}
+        variables |= _rendimiento(filas, config["ewma_alpha"], ventanas)
+        variables |= _minutos(filas, stats, ventana)
+        variables |= _estadisticas(stats, cfg["estadisticas"], ventana)
+        variables |= _valor(serie, cfg["dias_volatilidad"])
+        variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
+        lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
+        if lesiones:
+            variables["jornadas_desde_lesion"] = sum(
+                1 for i in ultima_terminada if i > lesiones[-1]
+            )
+        media = variables.get("media_jornada")
+        valor = variables.get("valor")
+        if media is not None and valor:
+            variables["puntos_por_millon"] = media / (valor / 1_000_000)
+        jugadores[jid] = FeaturesJugador(
+            jugador_id=jid,
+            nombre=j["nombre"],
+            posicion=j["posicion"],
+            equipo_id=j["equipo_id"],
+            proximos=proximos.get(j["equipo_id"], ()),
+            **variables,
+        )
+
+    fechas_externas = [f["fecha"] for f in estados + alineaciones]
+    return Features(
+        fecha_corte=fecha_corte,
+        jugadores=jugadores,
+        medias_posicion=medias,
+        fuerza_rival=fuerza_rivales(
+            puntos, datos.jugadores, medias, cfg["suavizado_rival"]
+        ),
+        factor_local=factor_local(estadisticas, datos.jugadores),
+        fecha_datos_externos=max(fechas_externas, default=None),
+    )

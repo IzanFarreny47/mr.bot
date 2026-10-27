@@ -57,6 +57,15 @@ horizonte_jornadas: 4          # H
 descuento_jornadas: 0.85       # γ
 ewma_alpha: 0.4
 
+features:                      # variables del motor (logic/features.py)
+  ventanas: [3, 5]             # medias de las últimas N jornadas
+  dias_volatilidad: 14         # ventana de la volatilidad del valor
+  min_partidos_media_posicion: 3
+  suavizado_rival: 20          # partidos "ficticios" con la media de la posición
+  estadisticas:                # de SofaScore, por 90 minutos
+    [expectedGoals, expectedAssists, keyPass, bigChanceCreated, onTargetScoringAttempt,
+     duelWon, totalTackle, interceptionWon, accuratePass, saves, goalsPrevented]
+
 precio_punto:
   base: 100000                 # = dinero_por_punto de la liga
   valor_competitivo: 150000    # extra por punto con perfil ganar_liga (calibrar)

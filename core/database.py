@@ -42,6 +42,10 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
+def _fecha_o_none(texto: str | None) -> datetime | None:
+    return datetime.fromisoformat(texto) if texto else None
+
+
 def _marcas(leido_en: datetime) -> tuple[str, str]:
     """(día de Madrid, instante UTC) de una lectura."""
     return dia_madrid(leido_en).isoformat(), _iso(leido_en)
@@ -1137,3 +1141,167 @@ class BaseDatos:
         """Mayor `jornada_id` con datos en `puntos_jornada` (según las fichas)."""
         maxima = self._con.execute("SELECT MAX(jornada_id) FROM puntos_jornada")
         return maxima.fetchone()[0]
+
+    # --- Lecturas para el motor (logic/features.py) -------------------------------
+    # Todas devuelven solo lo conocido a `fecha_corte` (nada posterior).
+
+    def puntos_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """`puntos_jornada` de las jornadas terminadas (`fin` <= corte)."""
+        filas = self._con.execute(
+            "SELECT p.jugador_id, p.jornada_id, p.jornada, p.puntos, "
+            "COALESCE(p.jugo, p.puntos IS NOT NULL) AS jugo, p.titular, "
+            "p.lesionado, p.rival_id "
+            "FROM puntos_jornada p JOIN jornadas j ON j.jornada_id = p.jornada_id "
+            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY p.jornada_id, p.jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "jornada_id": f["jornada_id"],
+                "numero": f["jornada"],
+                "puntos": f["puntos"],
+                "jugo": bool(f["jugo"]),
+                "titular": bool(f["titular"]),
+                "lesionado": bool(f["lesionado"]),
+                "rival_id": f["rival_id"],
+            }
+            for f in filas
+        ]
+
+    def estadisticas_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """`estadisticas_jornada` de las jornadas terminadas, sin las marcadas como
+        "sin datos". El JSON de estadísticas viene decodificado."""
+        filas = self._con.execute(
+            "SELECT e.jugador_id, e.jornada_id, e.rival_id, e.local, e.puntos, "
+            "e.valor_inicio, e.minutos, e.nota, e.estadisticas "
+            "FROM estadisticas_jornada e "
+            "JOIN jornadas j ON j.jornada_id = e.jornada_id "
+            "WHERE e.sin_datos = 0 AND j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY e.jornada_id, e.jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "jornada_id": f["jornada_id"],
+                "rival_id": f["rival_id"],
+                "local": None if f["local"] is None else bool(f["local"]),
+                "puntos": f["puntos"],
+                "valor_inicio": f["valor_inicio"],
+                "minutos": f["minutos"],
+                "nota": f["nota"],
+                "estadisticas": json.loads(f["estadisticas"] or "{}"),
+            }
+            for f in filas
+        ]
+
+    def valores_hasta(self, dia: date, dias: int) -> list[dict]:
+        """Valores de los últimos `dias` días hasta `dia` (incluido)."""
+        filas = self._con.execute(
+            "SELECT jugador_id, fecha, valor FROM valores_historicos "
+            "WHERE fecha <= ? AND fecha > ? ORDER BY jugador_id, fecha",
+            (dia.isoformat(), (dia - timedelta(days=dias)).isoformat()),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "valor": f["valor"],
+            }
+            for f in filas
+        ]
+
+    def estados_externos_en(self, fecha_corte: datetime) -> list[dict]:
+        """Estado de los jugadores en el último día con datos de cada fuente leído
+        hasta el corte, ya emparejados con Mister (los no emparejados se descartan)."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
+            "e.vuelta FROM estado_jugador e JOIN mapeo_jugadores m "
+            "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
+            "WHERE e.leido_en <= ? AND e.fecha = (SELECT MAX(x.fecha) "
+            "FROM estado_jugador x WHERE x.fuente = e.fuente AND x.leido_en <= ?) "
+            "ORDER BY e.fuente, m.jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": f["fuente"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "estado": f["estado"],
+                "probabilidad": f["probabilidad"],
+                "vuelta": f["vuelta"],
+            }
+            for f in filas
+        ]
+
+    def alineaciones_externas_en(self, fecha_corte: datetime) -> list[dict]:
+        """Igual que `estados_externos_en`, para las alineaciones probables."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT m.jugador_id, a.fuente, a.fecha, a.rol, a.probabilidad "
+            "FROM alineaciones_probables a JOIN mapeo_jugadores m "
+            "ON m.fuente = a.fuente AND m.id_externo = a.id_externo "
+            "WHERE a.leido_en <= ? AND a.fecha = (SELECT MAX(x.fecha) "
+            "FROM alineaciones_probables x WHERE x.fuente = a.fuente "
+            "AND x.leido_en <= ?) ORDER BY a.fuente, m.jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": f["fuente"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "rol": f["rol"],
+                "probabilidad": f["probabilidad"],
+            }
+            for f in filas
+        ]
+
+    def jornadas_todas(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT jornada_id, numero, inicio, fin FROM jornadas ORDER BY jornada_id"
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "numero": f["numero"],
+                "inicio": _fecha_o_none(f["inicio"]),
+                "fin": _fecha_o_none(f["fin"]),
+            }
+            for f in filas
+        ]
+
+    def calendario_todo(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT jornada_id, equipo_id, rival_id, inicio, local FROM calendario "
+            "ORDER BY jornada_id, equipo_id"
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "equipo_id": f["equipo_id"],
+                "rival_id": f["rival_id"],
+                "inicio": _fecha_o_none(f["inicio"]),
+                "local": None if f["local"] is None else bool(f["local"]),
+            }
+            for f in filas
+        ]
+
+    def jugadores_activos(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT id, nombre, posicion, equipo_id FROM jugadores "
+            "WHERE activo = 1 ORDER BY id"
+        )
+        return [
+            {
+                "jugador_id": f["id"],
+                "nombre": f["nombre"],
+                "posicion": f["posicion"],
+                "equipo_id": f["equipo_id"],
+            }
+            for f in filas
+        ]

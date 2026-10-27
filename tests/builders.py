@@ -1,0 +1,204 @@
+"""Datos de juguete para los tests del motor: una mini-liga con tres jugadores.
+
+- Jugador 1 (DEL, equipo 10): 7 jornadas jugadas (salvo la 2, lesionado), con
+  estadísticas y valor diario.
+- Jugador 2 (POR, equipo 11): solo existe, sin ningún dato.
+- Jugador 3 (MED, equipo 10): llegó tarde, 2 jornadas del equipo y 1 partido.
+Jornada k: id 100 + k, empieza el 1-sep + 7·(k-1) días y dura dos días.
+"""
+
+from datetime import UTC, date, datetime, timedelta
+
+from core.database import BaseDatos
+from core.models import (
+    AlineacionExterna,
+    EstadisticasJornada,
+    EstadoExterno,
+    JugadorCatalogo,
+    JugadorDetalle,
+    PartidoProximo,
+    PuntosJornada,
+)
+
+BASE = datetime(2026, 9, 1, tzinfo=UTC)
+CORTE = datetime(2026, 10, 18, 12, tzinfo=UTC)  # jornadas 1-7 terminadas
+LEIDO = datetime(2026, 10, 1, 8, tzinfo=UTC)
+FUENTE = "futbolfantasy"
+
+CONFIG = {
+    "horizonte_jornadas": 4,
+    "ewma_alpha": 0.5,
+    "features": {
+        "ventanas": [3, 5],
+        "dias_volatilidad": 3,
+        "min_partidos_media_posicion": 3,
+        "suavizado_rival": 20,
+        "estadisticas": ["keyPass", "saves"],
+    },
+}
+
+# Jugador 1: jornada → (puntos, titular, lesionado); None = su equipo jugó y él no.
+_PUNTOS_1 = {
+    1: (4, True, False),
+    2: (None, False, True),
+    3: (6, True, False),
+    4: (2, False, False),
+    5: (8, True, False),
+    6: (10, True, False),
+    7: (6, True, False),
+}
+# jornada → (minutos, nota, local, valor_inicio, estadísticas)
+_STATS_1 = {
+    1: (90, 7.0, True, 3_000_000, {"keyPass": 2}),
+    3: (80, 7.5, False, 3_000_000, {"keyPass": 1}),
+    4: (20, 6.0, True, 3_000_000, {}),
+    5: (90, 8.0, False, 3_000_000, {"keyPass": 3}),
+    6: (90, 9.0, True, 3_000_000, {"keyPass": 2}),
+    7: (90, 7.0, False, 3_500_000, {"keyPass": 2}),
+}
+_VALORES_1 = [
+    (date(2025, 10, 10), 9_000_000),  # fuera de los 365 días
+    (date(2026, 10, 9), 3_500_000),
+    (date(2026, 10, 10), 2_000_000),
+    (date(2026, 10, 11), 2_000_000),
+    (date(2026, 10, 12), 2_000_000),
+    (date(2026, 10, 13), 2_200_000),
+    (date(2026, 10, 14), 2_400_000),
+    (date(2026, 10, 15), 2_400_000),
+    (date(2026, 10, 16), 2_600_000),
+    (date(2026, 10, 17), 2_700_000),
+    (date(2026, 10, 18), 2_800_000),
+]
+
+
+def inicio(k: int) -> datetime:
+    return BASE + timedelta(days=7 * (k - 1))
+
+
+def fin(k: int) -> datetime:
+    return inicio(k) + timedelta(days=2)
+
+
+def pj(k: int, puntos=None, *, jugo_equipo=True, titular=False, lesionado=False):
+    """Jornada k de un jugador del equipo 10 (el rival es 20 + k)."""
+    return PuntosJornada(
+        jornada_id=100 + k,
+        numero=k,
+        puntos=puntos,
+        equipo_jugo=jugo_equipo,
+        titular=titular,
+        rival_id=20 + k,
+        lesionado=lesionado,
+        inicio=inicio(k),
+        fin=fin(k),
+    )
+
+
+def estadistica(jugador_id: int, k: int, minutos, nota, local, valor_inicio, stats):
+    puntos = {1: _PUNTOS_1, 3: {7: (5,)}}[jugador_id].get(k, (None,))[0]
+    return EstadisticasJornada(
+        jugador_id=jugador_id,
+        jornada_id=100 + k,
+        partido_id=k,
+        equipo_id=10,
+        rival_id=20 + k,
+        local=local,
+        goles_favor=1,
+        goles_contra=0,
+        puntos=puntos,
+        valor_inicio=valor_inicio,
+        minutos=minutos,
+        nota=nota,
+        estadisticas=stats,
+    )
+
+
+def _ficha(jugador_id, nombre, posicion, puntos_jornadas, valores=(), proximo=None):
+    return JugadorDetalle(
+        jugador_id=jugador_id,
+        nombre=nombre,
+        posicion=posicion,
+        equipo_id=10,
+        valor=0,
+        valor_anterior=0,
+        puntos=0,
+        media=0.0,
+        estado=None,
+        lesion=None,
+        dueno_id=None,
+        clausula=0,
+        historico_valor=tuple(valores),
+        puntos_jornadas=tuple(puntos_jornadas),
+        proximo_partido=proximo,
+    )
+
+
+def poblar(bd: BaseDatos, *, con_futuro: bool = False) -> None:
+    """Rellena la BD. `con_futuro` añade datos posteriores a CORTE que no deben
+    cambiar ninguna variable."""
+    jornadas_1 = [
+        pj(k, p, titular=t, lesionado=les) for k, (p, t, les) in _PUNTOS_1.items()
+    ]
+    futuras = [pj(k, jugo_equipo=False) for k in range(9, 14)]
+    octava = pj(8, 15, titular=True) if con_futuro else pj(8, jugo_equipo=False)
+    valores = list(_VALORES_1)
+    if con_futuro:
+        valores.append((date(2026, 10, 19), 9_000_000))
+    proximo = PartidoProximo(108, 10, 28, inicio(8))
+    bd.guardar_ficha(
+        _ficha(
+            1, "Delantero A", "DEL", [*jornadas_1, octava, *futuras], valores, proximo
+        ),
+        LEIDO,
+    )
+    jornadas_3 = [
+        pj(6),
+        pj(7, 5),
+        *[pj(k, jugo_equipo=False) for k in (*range(1, 6), *range(8, 14))],
+    ]
+    bd.guardar_ficha(_ficha(3, "Medio C", "MED", jornadas_3), LEIDO)
+    bd.guardar_jugadores(
+        [JugadorCatalogo(2, "Portero B", "POR", 11, 1, 1, 0, 0.0, None, None, None)],
+        LEIDO,
+    )
+
+    for k, (minutos, nota, local, vi, stats) in _STATS_1.items():
+        bd.guardar_estadisticas(
+            estadistica(1, k, minutos, nota, local, vi, stats), LEIDO
+        )
+    bd.guardar_estadisticas(estadistica(3, 7, 45, 6.0, True, 1_000_000, {}), LEIDO)
+    bd.marcar_sin_estadisticas(1, 2, LEIDO)
+    if con_futuro:
+        bd.guardar_estadisticas(estadistica(1, 8, 90, 9.9, True, 3_000_000, {}), LEIDO)
+
+    _poblar_externos(bd, con_futuro)
+
+
+def _poblar_externos(bd: BaseDatos, con_futuro: bool) -> None:
+    bd.guardar_mapeo_jugadores(
+        FUENTE, {"a": (1, "exacto", 1.0), "c": (3, "exacto", 1.0)}, LEIDO
+    )
+
+    def estados(estado, prob=None, vuelta=None):
+        return [
+            EstadoExterno(FUENTE, "a", "A", "eq", estado, prob, None, None, vuelta),
+            EstadoExterno(FUENTE, "x", "X", "eq", "lesion"),  # sin emparejar
+        ]
+
+    def alineacion(rol_a, prob_a):
+        return [
+            AlineacionExterna(FUENTE, "1-a-b", "a", "eq", rol_a, prob_a),
+            AlineacionExterna(FUENTE, "1-a-b", "c", "eq", "suplente", 0.2),
+            AlineacionExterna(FUENTE, "1-a-b", "x", "eq", "titular", 0.7),
+        ]
+
+    antiguo = datetime(2026, 10, 10, 9, tzinfo=UTC)
+    ultimo = datetime(2026, 10, 17, 9, tzinfo=UTC)
+    tarde = datetime(2026, 10, 19, 8, tzinfo=UTC)
+    bd.guardar_estados_externos(estados("lesion"), antiguo)
+    bd.guardar_estados_externos(estados("duda", 0.5, "2 semanas"), ultimo)
+    bd.guardar_alineaciones_externas(alineacion("suplente", 0.1), antiguo)
+    bd.guardar_alineaciones_externas(alineacion("titular", 0.9), ultimo)
+    if con_futuro:
+        bd.guardar_estados_externos(estados("disponible", 1.0), tarde)
+        bd.guardar_alineaciones_externas(alineacion("suplente", 0.3), tarde)

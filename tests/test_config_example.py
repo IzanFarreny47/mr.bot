@@ -19,6 +19,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "horizonte_jornadas",
         "descuento_jornadas",
         "ewma_alpha",
+        "features",
         "precio_punto",
         "riesgo",
         "mercado",
