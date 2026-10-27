@@ -78,9 +78,9 @@ def test_mercado_sin_ofertas_es_contrato_roto():
 
 def test_clasificacion_se_parsea_con_puntos_de_jornada():
     managers = _parsear_clasificacion(_texto("clasificacion.html"))
-    assert len(managers) == 2
+    assert len(managers) == 3
 
-    primero, segundo = managers
+    primero, segundo, sin_equipo = managers
     assert primero.manager_id == 900005
     assert primero.nombre == "Manager 5"
     assert primero.posicion == 1
@@ -89,8 +89,16 @@ def test_clasificacion_se_parsea_con_puntos_de_jornada():
     assert primero.num_jugadores == 12
     assert primero.puntos_jornada == 75
 
+    assert primero.activo
+
     assert segundo.manager_id == 900008
     assert segundo.puntos_jornada is None
+
+    # Fila sin `.played`: manager que dejó la liga y conserva sus puntos.
+    assert sin_equipo.manager_id == 900009
+    assert sin_equipo.puntos == 74
+    assert not sin_equipo.activo
+    assert (sin_equipo.num_jugadores, sin_equipo.valor_equipo) == (0, 0)
 
 
 def test_clasificacion_sin_panel_general_es_contrato_roto():
@@ -347,12 +355,6 @@ def test_sesion_toma_x_auth_y_manager_de_la_pagina_inicial(red):
     assert red.llamadas[0][:2] == ("GET", URL_INICIO)
 
 
-def test_x_auth_del_constructor_se_conserva(red):
-    cliente = red.cliente(_servidor({}), x_auth="abc")
-    assert cliente.manager_id == 900001
-    assert cliente._session.headers["X-Auth"] == "abc"
-
-
 def test_get_saldo_hace_dos_peticiones_y_una_pausa(red):
     cliente = red.cliente(_servidor({"/ajax/balance": _ok(_datos("saldo.json"))}))
     saldo = cliente.get_saldo()
@@ -468,6 +470,10 @@ def test_catalogo_pagina_hasta_recibir_una_pagina_vacia(red):
     assert len(jugadores) == 3
     offsets = [d["offset"] for m, u, d in red.llamadas if m == "POST"]
     assert offsets == [0, 50]
+    # A 0, estos filtros significan "hasta 0 €" y Mister no devuelve nada.
+    cuerpo = red.llamadas[1][2]
+    assert "filters[value_to]" not in cuerpo
+    assert "filters[clause_to]" not in cuerpo
 
 
 def test_feed_con_desde_devuelve_solo_lo_posterior_y_una_pagina(red):
@@ -477,6 +483,53 @@ def test_feed_con_desde_devuelve_solo_lo_posterior_y_una_pagina(red):
     assert [e.categoria for e in eventos] == ["transfer"]
     peticiones_feed = [u for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
     assert len(peticiones_feed) == 1
+
+
+def test_feed_pagina_segun_final_date_y_no_created(red):
+    # Mister ordena por `final_date`: un evento creado antes de `desde` pero que
+    # se resuelve después no indica que se haya llegado al final.
+    pagina = copy.deepcopy(_datos("feed_pagina.json"))
+    fija = copy.deepcopy(pagina[0])
+    fija.update(sticky=1, final_date=None, created="2026-10-27 11:06:51")
+    fija["category"] = "market_unified"
+    for tarjeta in pagina[1:]:  # creadas antes de `desde`, resueltas después
+        tarjeta["final_date"] = "2026-10-22 18:00:00"
+    pagina.insert(0, fija)
+
+    def feed(datos):
+        return _ok(pagina if datos["offset"] == 0 else [])
+
+    cliente = red.cliente(_servidor({"/ajax/feed": feed}))
+    eventos = cliente.get_feed(desde=datetime(2026, 10, 20, 12, 0, tzinfo=UTC))
+
+    offsets = [d["offset"] for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
+    assert offsets == [0, 20]
+    # Se incluyen por `final_date`, aunque `created` sea anterior a `desde`.
+    assert [e.categoria for e in eventos] == [
+        "market_unified", "transfer", "gameweek_end_pools", "gameweek_end",
+    ]  # fmt: skip
+    assert eventos[0].fecha_final is None
+
+
+def test_feed_sigue_paginando_si_una_pagina_no_trae_final_date(red):
+    pagina = copy.deepcopy(_datos("feed_pagina.json"))
+    for tarjeta in pagina:
+        tarjeta["final_date"] = None
+
+    def feed(datos):
+        return _ok(pagina if datos["offset"] == 0 else [])
+
+    cliente = red.cliente(_servidor({"/ajax/feed": feed}))
+    cliente.get_feed(desde=datetime(2026, 10, 20, 12, 0, tzinfo=UTC))
+
+    offsets = [d["offset"] for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
+    assert offsets == [0, 20]
+
+
+def test_la_sesion_va_en_la_cookie_refresh_token():
+    cliente = api.MisterClient("secreto")
+    cookies = {c.name: c.value for c in cliente._session.cookies}
+    assert cookies == {"refresh-token": "secreto"}
 
 
 def test_feed_sin_desde_hace_una_sola_peticion(red):
@@ -497,8 +550,8 @@ def test_feed_sin_desde_hace_una_sola_peticion(red):
     ],
 )
 def test_los_errores_no_filtran_la_cookie_ni_x_auth(red, respuesta):
-    secreto_auth = "x-auth-secreto"
-    cliente = red.cliente(_servidor({"/ajax/balance": respuesta}), x_auth=secreto_auth)
+    secreto_auth = "0" * 32  # el X-Auth de fg_cfg.html
+    cliente = red.cliente(_servidor({"/ajax/balance": respuesta}))
     with pytest.raises(api.MisterError) as e:
         cliente.get_saldo()
     assert COOKIE not in str(e.value)

@@ -78,6 +78,7 @@ class Manager:
     valor_equipo: int
     num_jugadores: int
     puntos_jornada: int | None  # None si no aparece en el panel de la jornada
+    activo: bool  # False: dejó la liga (sin equipo), pero sigue en la general
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,7 +119,6 @@ class JugadorCatalogo:
     estado: str | None
     dueno_id: int | None
     clausula: int | None  # None si es libre (el listado da el valor, no una cláusula)
-    en_mercado: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,7 +146,8 @@ class ResultadoJornada:
 class EventoLiga:
     evento_id: int
     categoria: str
-    fecha: datetime
+    fecha: datetime  # creación (`created`)
+    fecha_final: datetime | None  # resolución (`final_date`); None en la tarjeta fija
     jornada_id: int | None = None
     traspasos: tuple[Traspaso, ...] = ()
     resultados: tuple[ResultadoJornada, ...] = ()

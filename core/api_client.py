@@ -69,7 +69,7 @@ class MisterError(Exception):
 
 
 class TokenCaducado(MisterError):
-    """La sesión de Mister no es válida: hay que renovar la cookie del .env."""
+    """La sesión de Mister no es válida: hay que renovar el refresh-token del .env."""
 
 
 class ContratoRoto(MisterError):
@@ -92,9 +92,8 @@ class LimitePeticiones(MisterError):
 class MisterClient:
     def __init__(
         self,
-        phpsessid: str,
+        refresh_token: str,
         *,
-        x_auth: str | None = None,
         base_url: str = BASE_URL,
         pausa_min_s: float = 1.0,
         pausa_max_s: float = 3.0,
@@ -116,9 +115,9 @@ class MisterClient:
         self._session.headers["Referer"] = f"{self._base_url}/"
         self._session.headers["Origin"] = self._base_url
         dominio = urlsplit(self._base_url).hostname or ""
-        self._session.cookies.set("PHPSESSID", phpsessid, domain=dominio)
-        if x_auth:
-            self._session.headers["X-Auth"] = x_auth
+        # Con la cookie `refresh-token` Mister abre sesión y responde con
+        # `PHPSESSID` y `token` (5 min) nuevos, que la Session reenvía sola.
+        self._session.cookies.set("refresh-token", refresh_token, domain=dominio)
 
     # --- Sesión ---------------------------------------------------------------
 
@@ -135,11 +134,9 @@ class MisterClient:
             usuario = cfg.get("user") if cfg else None
             if not isinstance(usuario, dict) or not usuario.get("id_uc"):
                 raise TokenCaducado("Mister no ha devuelto una sesión iniciada")
-            if "X-Auth" not in self._session.headers:
-                auth = cfg.get("auth")
-                if not auth:
-                    raise TokenCaducado("la página no trae el token X-Auth")
-                self._session.headers["X-Auth"] = auth
+            if not cfg.get("auth"):
+                raise TokenCaducado("la página no trae el token X-Auth")
+            self._session.headers["X-Auth"] = cfg["auth"]
             self._cfg = cfg
         return self._cfg
 
@@ -251,10 +248,12 @@ class MisterClient:
         )
 
     def get_feed(self, desde: datetime | None = None) -> list[EventoLiga]:
-        """Eventos de la liga, del más reciente al más antiguo.
+        """Eventos de la liga.
 
         Sin `desde`, solo la primera página; con `desde`, pagina hasta llegar a
-        esa fecha y devuelve los eventos posteriores o iguales.
+        esa fecha y devuelve los eventos resueltos (`fecha_final`) en ella o
+        después. Mister ordena el feed por `final_date` (>= `created`): una venta
+        creada ayer aparece hoy al cerrarse el mercado.
         """
         eventos: list[EventoLiga] = []
         for pagina in range(MAX_PAGINAS_FEED):
@@ -268,8 +267,9 @@ class MisterClient:
             nuevos = _con_contrato("feed", _parsear_feed, datos)
             if desde is None:
                 return nuevos
-            eventos.extend(e for e in nuevos if e.fecha >= desde)
-            if not nuevos or min(e.fecha for e in nuevos) < desde:
+            eventos.extend(e for e in nuevos if (e.fecha_final or e.fecha) >= desde)
+            finales = [e.fecha_final for e in nuevos if e.fecha_final]
+            if not nuevos or (finales and min(finales) < desde):
                 return eventos
         return eventos
 
@@ -386,8 +386,9 @@ def _parsear_clasificacion(html: str) -> list[Manager]:
     )
     managers = []
     for manager_id, a in _filas_clasificacion(total):
-        jugados = a.select_one(".played").get_text()  # "12 jugadores · € 132.955.000"
-        num, valor = jugados.split("€")
+        jugados = a.select_one(".played")  # "12 jugadores · € 132.955.000"
+        # Sin `.played`: manager sin equipo (dejó la liga) que conserva sus puntos.
+        num, valor = jugados.get_text().split("€") if jugados else ("0", "0")
         managers.append(
             Manager(
                 manager_id=manager_id,
@@ -397,6 +398,7 @@ def _parsear_clasificacion(html: str) -> list[Manager]:
                 valor_equipo=_euros_texto(valor),
                 num_jugadores=int(re.search(r"\d+", num)[0]),
                 puntos_jornada=puntos_jornada.get(manager_id),
+                activo=jugados is not None,
             )
         )
     if not managers:
@@ -494,9 +496,10 @@ def _parsear_jugador(datos: dict) -> JugadorDetalle:
 
 def _filtros_listado(offset: int) -> dict[str, Any]:
     filtros = (
-        "position", "value_from", "value_to", "clause_from", "clause_to", "team",
-        "injured", "favs", "owner", "benched", "stealable",
+        "position", "value_from", "clause_from", "team", "injured", "favs",
+        "owner", "benched", "stealable",
     )  # fmt: skip
+    # Sin `value_to` ni `clause_to`: a 0 significan "hasta 0 €" y no devuelven nada.
     cuerpo: dict[str, Any] = {f"filters[{f}]": 0 for f in filtros}
     cuerpo.update({"post": "players", "offset": offset, "order": 0, "name": ""})
     return cuerpo
@@ -520,7 +523,6 @@ def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
                 dueno_id=dueno,
                 # En el listado, `clause` de un libre es su valor, no una cláusula.
                 clausula=_euros(p["clause"]) if dueno else None,
-                en_mercado=p["id_market"] is not None,
             )
         )
     return jugadores
@@ -553,6 +555,7 @@ def _parsear_feed(datos: list) -> list[EventoLiga]:
     eventos = []
     for tarjeta in datos:
         categoria = tarjeta["category"]
+        final = tarjeta.get("final_date")
         contenido = tarjeta["data"]
         traspasos: tuple[Traspaso, ...] = ()
         resultados: tuple[ResultadoJornada, ...] = ()
@@ -570,6 +573,7 @@ def _parsear_feed(datos: list) -> list[EventoLiga]:
                 evento_id=int(tarjeta["id"]),
                 categoria=categoria,
                 fecha=_fecha_mister(tarjeta["created"]),
+                fecha_final=_fecha_mister(final) if final else None,
                 jornada_id=jornada_id,
                 traspasos=traspasos,
                 resultados=resultados,

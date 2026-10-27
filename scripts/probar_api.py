@@ -1,6 +1,6 @@
 """Prueba del cliente contra la API real: saldo, plantilla y mercado del día.
 
-Uso: python scripts/probar_api.py   (necesita MISTER_PHPSESSID en el .env)
+Uso: python scripts/probar_api.py   (necesita MISTER_REFRESH_TOKEN en el .env)
 Solo lee. Hace 4 peticiones a Mister, con las pausas de config.yaml.
 """
 
@@ -33,11 +33,11 @@ def _euros(cantidad: int) -> str:
 
 def main() -> int:
     load_dotenv(RAIZ / ".env")
-    cookie = os.environ.get("MISTER_PHPSESSID")
-    if not cookie:
-        print("Falta MISTER_PHPSESSID en el .env")
+    refresh_token = os.environ.get("MISTER_REFRESH_TOKEN")
+    if not refresh_token:
+        print("Falta MISTER_REFRESH_TOKEN en el .env")
         return 1
-    cliente = MisterClient(cookie, **_config_api())
+    cliente = MisterClient(refresh_token, **_config_api())
     try:
         equipo = cliente.get_mi_equipo()
         mercado = cliente.get_mercado()
