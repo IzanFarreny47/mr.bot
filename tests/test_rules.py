@@ -1,7 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
 
-from logic.availability import PrediccionDisponibilidad
 from logic.features import Situacion
 from logic.optimizer import CandidatoOnce, mejores_onces
 from logic.rules import (
@@ -10,19 +9,23 @@ from logic.rules import (
     plazas_libres,
     tope_exposicion,
     validar_once,
+    validar_plan,
     validar_pujas,
     validar_ventas,
 )
 from logic.tipos import Recomendacion
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import CORTE
-from tests.test_valuation import mi_plantilla
+from tests.builders import (
+    CORTE,
+    disponibilidad,
+    mi_plantilla,
+    plan_de,
+    puja,
+    rec,
+    situacion,
+)
 
 POSICIONES = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6 + ["DEL"] * 4
-
-
-def _disp(jid, p=1.0):
-    return PrediccionDisponibilidad(jid, p, p, p, 80, 1.0, ())
 
 
 def _once():
@@ -30,7 +33,7 @@ def _once():
         CandidatoOnce(i + 1, pos, 4.0, 1.0, 2.0, 6_000_000)
         for i, pos in enumerate(POSICIONES)
     ]
-    disps = {c.jugador_id: _disp(c.jugador_id) for c in candidatos}
+    disps = {c.jugador_id: disponibilidad(c.jugador_id) for c in candidatos}
     return mejores_onces(candidatos, CONFIG, n=1)[0], disps
 
 
@@ -66,7 +69,7 @@ def test_posiciones_que_no_cuadran_con_la_formacion():
 def test_nadie_con_p_juega_cero():
     once, disps = _once()
     lesionado = once.titulares[3]
-    disps[lesionado] = _disp(lesionado, 0.0)
+    disps[lesionado] = disponibilidad(lesionado, 0.0)
     assert any(str(lesionado) in p for p in validar_once(once, disps, CONFIG))
     del disps[lesionado]  # sin predicción tampoco vale
     assert validar_once(once, disps, CONFIG)
@@ -188,3 +191,66 @@ def test_con_una_posicion_ya_bajo_el_minimo_se_puede_vender_de_otra():
     corta = [p for p in mi_plantilla() if p.jugador_id not in (3, 4)]
     assert validar_ventas([18], corta, CONFIG) == []
     assert any("DEF" in p for p in validar_ventas([5], corta, CONFIG))
+
+
+# --- Plan del día ---------------------------------------------------------------
+
+
+def _plan(saldo=10_000_000, *recomendaciones, config=CONFIG):
+    return plan_de(
+        situacion(mi_plantilla(), saldo=saldo), *recomendaciones, config=config
+    )
+
+
+def test_un_plan_dentro_de_los_limites_es_coherente():
+    plan = _plan(
+        10_000_000,
+        puja(3_000_000, 20),
+        rec("clausula", "blindar", 1_000_000, 2),
+        rec("clausula", "clausular", 2_000_000, 50),
+    )
+    assert validar_plan(plan, CONFIG) == []
+
+
+def test_un_saldo_ya_negativo_antes_de_pagar_cláusulas_no_es_culpa_del_plan():
+    # De eso se ocupa D6 (cubrir el saldo); el plan vigila lo que gastan las cláusulas.
+    assert validar_plan(_plan(-1_000_000, puja(1_000_000, 20)), CONFIG) == []
+
+
+def test_las_clausulas_no_pueden_dejar_el_saldo_en_negativo():
+    plan = _plan(1_000_000, rec("clausula", "blindar", 2_000_000, 2))
+    problemas = validar_plan(plan, CONFIG)
+    assert len(problemas) == 2
+    assert "hoy" in problemas[0]
+    assert "jornada" in problemas[1]
+
+
+def test_los_ingresos_futuros_no_pagan_una_clausula_de_hoy():
+    plan = _plan(
+        1_000_000,
+        rec("oferta_recibida", "aceptar", 9_000_000, 1),
+        rec("clausula", "blindar", 2_000_000, 2),
+    )
+    (problema,) = validar_plan(plan, CONFIG)
+    assert "hoy" in problema
+
+
+def test_no_pueden_entrar_mas_jugadores_que_plazas_libres():
+    plan = _plan(50_000_000, *[puja(100_000, 20 + i) for i in range(8)])  # 7 libres
+    (problema,) = validar_plan(plan, CONFIG)
+    assert "caben" in problema
+
+
+def test_aceptar_una_oferta_libera_una_plaza():
+    pujas = [puja(100_000, 20 + i) for i in range(8)]
+    plan = _plan(50_000_000, *pujas, rec("oferta_recibida", "aceptar", 1_000_000, 1))
+    assert validar_plan(plan, CONFIG) == []
+
+
+def test_no_se_pueden_hacer_mas_clausulazos_de_los_del_dia():
+    maximo = CONFIG["liga"]["clausulazos_hechos_max_dia"]
+    clausulazos = [
+        rec("clausula", "clausular", 100_000, 50 + i) for i in range(maximo + 1)
+    ]
+    (problema,) = validar_plan(_plan(50_000_000, *clausulazos), CONFIG)
+    assert "clausulazos" in problema

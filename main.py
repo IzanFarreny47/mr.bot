@@ -10,7 +10,9 @@ import argparse
 import logging
 import os
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -20,8 +22,10 @@ from core.database import BaseDatos
 from core.paths import RAIZ, ruta_bd
 from core.recogida import backfill, recoger
 from logic.features import cargar_datos, cargar_situacion
+from logic.formato import coma, euros, mult, pct
 from logic.recommender import ResultadoMotor, ejecutar_motor
 from logic.rivals import ModeloRivales, construir_modelo
+from logic.tipos import Recomendacion
 
 MENSAJE_SIN_TOKEN = (
     "Falta MISTER_REFRESH_TOKEN: copia la cookie refresh-token de Mister en .env"
@@ -40,12 +44,13 @@ def _crear_cliente(config: dict, token: str, comando: str) -> MisterClient:
     return MisterClient(token, **ajustes)
 
 
-def _euros(x: int) -> str:
-    return f"{x:,}".replace(",", ".") + " €"
+def _de_tipo(resultado: ResultadoMotor, *tipos: str) -> list[Recomendacion]:
+    return [r for r in resultado.recomendaciones if r.tipo in tipos]
 
 
-def _coma(x: float, decimales: int = 1) -> str:
-    return f"{x:.{decimales}f}".replace(".", ",")
+def _factores(r: Recomendacion, n: int | None = 3) -> list[str]:
+    """Los `n` primeros factores de `r` (todos con `n=None`) como líneas del informe."""
+    return [f"      · {f.descripcion}" for f in r.factores[:n]]
 
 
 def texto_resultado(resultado: ResultadoMotor) -> str:
@@ -53,7 +58,7 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
     lineas: list[str] = []
     if resultado.precio is not None:
         precio = resultado.precio
-        lineas.append(f"Precio del punto: {_euros(precio.euros_por_punto)}")
+        lineas.append(f"Precio del punto: {euros(precio.euros_por_punto)}")
         lineas += [f"  - {f.descripcion}" for f in precio.factores]
     jugadores = resultado.inputs.get("jugadores", {})
     once = resultado.once
@@ -63,16 +68,16 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
         for jid, posicion in zip(once.titulares, once.posiciones, strict=True):
             j = jugadores[jid]
             es_capitan = jid == once.capitan_id
-            marca = f"  <- capitán {_x(once.multiplicador)}" if es_capitan else ""
+            marca = f"  <- capitán {mult(once.multiplicador)}" if es_capitan else ""
             lineas.append(
-                f"  {posicion}  {j['nombre']}: {_coma(j['ep'])} pts esperados, "
-                f"juega al {j['p_juega'] * 100:.0f} %{marca}"
+                f"  {posicion}  {j['nombre']}: {coma(j['ep'])} pts esperados, "
+                f"juega al {pct(j['p_juega'])}{marca}"
             )
         lineas.append(
-            f"Total: {_coma(once.ep_total)} pts esperados "
-            f"({_coma(once.ep_total - once.ep_sin_capitan)} por el capitán)"
+            f"Total: {coma(once.ep_total)} pts esperados "
+            f"({coma(once.ep_total - once.ep_sin_capitan)} por el capitán)"
         )
-        for r in (r for r in resultado.recomendaciones if r.tipo == "alineacion"):
+        for r in _de_tipo(resultado, "alineacion"):
             lineas += [f"  · {f.descripcion}" for f in r.factores]
             banquillo = r.detalle["banquillo"]
             if banquillo:
@@ -83,8 +88,8 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
             for alt in resultado.alternativas:
                 capitan = jugadores[alt.capitan_id]["nombre"]
                 lineas.append(
-                    f"  {alt.formacion}, capitán {capitan} ({_x(alt.multiplicador)}): "
-                    f"{_coma(alt.ep_total)} pts"
+                    f"  {alt.formacion}, capitán {capitan} "
+                    f"({mult(alt.multiplicador)}): {coma(alt.ep_total)} pts"
                 )
     lineas += _texto_mercado(resultado)
     lineas += _texto_ventas(resultado)
@@ -102,7 +107,7 @@ _MARCAS = {"clara": "🟢", "interesante": "🟡"}
 def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
     """Sección de pujas: las recomendadas (🟢/🟡) o "Hoy no pujes" con el motivo, y
     algunas ofertas cercanas (⚪) para contexto."""
-    recs = [r for r in resultado.recomendaciones if r.tipo in ("puja", "mercado")]
+    recs = _de_tipo(resultado, "puja", "mercado")
     if not recs:
         return []
     lineas = ["", "Mercado:"]
@@ -114,19 +119,19 @@ def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
         rivales = ""
         if d.get("pujas_rivales_p50") is not None:
             rivales = (
-                f" · rivales: p50 {_euros(d['pujas_rivales_p50'])} / "
-                f"p80 {_euros(d['pujas_rivales_p80'])}"
+                f" · rivales: p50 {euros(d['pujas_rivales_p50'])} / "
+                f"p80 {euros(d['pujas_rivales_p80'])}"
             )
         lineas.append(
             f"  {_MARCAS[d['clasificacion']]} {d['nombre']} ({d['posicion']}) · "
-            f"salida {_euros(d['precio_salida'])} · puja sugerida {_euros(r.importe)} "
-            f"(máx. {_euros(d['puja_maxima'])}) · gana al {d['p_ganar'] * 100:.0f} % · "
-            f"beneficio esperado {_euros(round(r.score))} · {', '.join(d['tipos'])}"
+            f"salida {euros(d['precio_salida'])} · puja sugerida {euros(r.importe)} "
+            f"(máx. {euros(d['puja_maxima'])}) · gana al {pct(d['p_ganar'])} · "
+            f"beneficio esperado {euros(round(r.score))} · {', '.join(d['tipos'])}"
             f"{rivales}"
         )
-        mostrados = [f.descripcion for f in r.factores[:3]]
-        lineas += [f"      · {f}" for f in mostrados]
-        if d.get("texto_riesgo") and d["texto_riesgo"] not in mostrados:
+        mostrados = _factores(r)
+        lineas += mostrados
+        if d.get("texto_riesgo") and f"      · {d['texto_riesgo']}" not in mostrados:
             lineas.append(f"      · {d['texto_riesgo']}")
     contexto = resultado.inputs.get("mercado", {}).get("contexto", [])
     if contexto:
@@ -134,7 +139,7 @@ def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
         for o in contexto:
             lineas.append(
                 f"  ⚪ {o['nombre']} ({o['posicion']}) · salida "
-                f"{_euros(o['precio_salida'])} · vale {_euros(o['valor_justo'])} "
+                f"{euros(o['precio_salida'])} · vale {euros(o['valor_justo'])} "
                 f"para ti · {o['motivo']}"
             )
     return lineas
@@ -147,7 +152,7 @@ def _texto_ventas(resultado: ResultadoMotor) -> list[str]:
     """Sección de ventas: vender y poner en el mercado, con sus factores."""
     if "ventas" not in resultado.inputs:
         return []
-    recs = [r for r in resultado.recomendaciones if r.tipo == "venta"]
+    recs = _de_tipo(resultado, "venta")
     lineas = ["", "Ventas:"]
     if not recs:
         return [*lineas, "  Nada que vender"]
@@ -156,10 +161,10 @@ def _texto_ventas(resultado: ResultadoMotor) -> list[str]:
         ya = " · ya en el mercado" if d["ya_en_mercado"] else ""
         lineas.append(
             f"  {_ACCIONES_VENTA[r.accion]}: {d['nombre']} ({d['posicion']}) · "
-            f"precio esperado {_euros(r.importe)} · vale {_euros(d['valor_justo'])} "
-            f"para ti · ganancia {_euros(round(r.score))}{ya}"
+            f"precio esperado {euros(r.importe)} · vale {euros(d['valor_justo'])} "
+            f"para ti · ganancia {euros(round(r.score))}{ya}"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+        lineas += _factores(r)
         if d["cuando"]:
             lineas.append(f"      · {d['cuando']}")
     return lineas
@@ -173,7 +178,7 @@ def _texto_ofertas(resultado: ResultadoMotor) -> list[str]:
     que se podrían hacer a los rivales. Solo recomiendan: las envía el usuario."""
     if "ofertas" not in resultado.inputs:
         return []
-    recibidas = [r for r in resultado.recomendaciones if r.tipo == "oferta_recibida"]
+    recibidas = _de_tipo(resultado, "oferta_recibida")
     lineas = ["", "Ofertas recibidas:"]
     if not recibidas:
         lineas.append("  Ninguna pendiente")
@@ -182,20 +187,20 @@ def _texto_ofertas(resultado: ResultadoMotor) -> list[str]:
         extra = f" · cesión de {d['dias_cesion']} días" if d["dias_cesion"] else ""
         lineas.append(
             f"  {_MARCAS_OFERTA[r.accion]}: {d['nombre']} · ofrecen "
-            f"{_euros(r.importe)}{extra} · margen {_euros(round(r.score))}"
+            f"{euros(r.importe)}{extra} · margen {euros(round(r.score))}"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores]
-    hechas = [r for r in resultado.recomendaciones if r.tipo == "oferta_rival"]
+        lineas += _factores(r, None)
+    hechas = _de_tipo(resultado, "oferta_rival")
     lineas += ["", "Ofertas que podrías hacer:"]
     if not hechas:
         lineas.append("  Ninguna que merezca la pena")
     for r in hechas:
         d = r.detalle
         lineas.append(
-            f"  Ofrecer {_euros(r.importe)} por {d['nombre']} ({d['posicion']}) · "
-            f"beneficio esperado {_euros(round(r.score))}"
+            f"  Ofrecer {euros(r.importe)} por {d['nombre']} ({d['posicion']}) · "
+            f"beneficio esperado {euros(round(r.score))}"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores]
+        lineas += _factores(r, None)
     return lineas
 
 
@@ -205,7 +210,7 @@ def _texto_clausulas(resultado: ResultadoMotor) -> list[str]:
     datos = resultado.inputs.get("clausulas")
     if datos is None:
         return []
-    recs = [r for r in resultado.recomendaciones if r.tipo == "clausula"]
+    recs = _de_tipo(resultado, "clausula")
     blindar = [r for r in recs if r.accion == "blindar"]
     clausular = [r for r in recs if r.accion == "clausular"]
     lineas = ["", "Cláusulas:"]
@@ -214,11 +219,11 @@ def _texto_clausulas(resultado: ResultadoMotor) -> list[str]:
         lineas.append(
             f"  Blindar: {d['nombre']} · sube {d['pasos']} "
             f"{'paso' if d['pasos'] == 1 else 'pasos'} la cláusula "
-            f"({_euros(d['clausula_antes'])} → {_euros(d['clausula_despues'])}) · "
-            f"coste {_euros(r.importe)} · riesgo de robo "
-            f"{_coma(d['riesgo'] * 100)} % en los próximos días"
+            f"({euros(d['clausula_antes'])} → {euros(d['clausula_despues'])}) · "
+            f"coste {euros(r.importe)} · riesgo de robo "
+            f"{pct(d['riesgo'], 1)} en los próximos días"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+        lineas += _factores(r)
     if not blindar:
         motivo = datos["defensa"]["motivo"]
         lineas.append("  Nada que blindar" + (f" ({motivo})" if motivo else ""))
@@ -226,9 +231,9 @@ def _texto_clausulas(resultado: ResultadoMotor) -> list[str]:
         d = r.detalle
         lineas.append(
             f"  Clausular: {d['nombre']} (de {d['rival']}) · cláusula "
-            f"{_euros(r.importe)} · beneficio esperado {_euros(round(r.score))}"
+            f"{euros(r.importe)} · beneficio esperado {euros(round(r.score))}"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+        lineas += _factores(r)
     if not clausular:
         lineas.append("  Ningún clausulazo que merezca la pena")
     protegidos = datos["ataque"]["protegidos"]
@@ -236,7 +241,7 @@ def _texto_clausulas(resultado: ResultadoMotor) -> list[str]:
         lineas.append("  Ahora protegidos, pero interesantes:")
         for p in protegidos:
             lineas.append(
-                f"      · {p['nombre']} · cláusula {_euros(p['clausula'])} · "
+                f"      · {p['nombre']} · cláusula {euros(p['clausula'])} · "
                 f"{p['disponible_texto']}"
             )
     return lineas
@@ -253,62 +258,68 @@ def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
     lineas = [
         "",
         "Saldo:",
-        f"  Saldo actual: {_euros(actual) if actual is not None else 'desconocido'}",
-        f"  Pujas recomendadas: {_euros(saldo['pujas'])}",
+        f"  Saldo actual: {euros(actual) if actual is not None else 'desconocido'}",
+        f"  Pujas recomendadas: {euros(saldo['pujas'])}",
     ]
     if saldo.get("ofertas_aceptadas"):
         lineas.append(
-            f"  Ofertas recibidas que aceptarías: {_euros(saldo['ofertas_aceptadas'])}"
+            f"  Ofertas recibidas que aceptarías: {euros(saldo['ofertas_aceptadas'])}"
         )
     if saldo.get("clausulas"):
         lineas.append(
             f"  Cláusulas recomendadas (clausulazos y blindajes): "
-            f"{_euros(saldo['clausulas'])}"
+            f"{euros(saldo['clausulas'])}"
         )
     lineas.append(
-        f"  Saldo proyectado al empezar la jornada: {_euros(saldo['saldo_proyectado'])}"
+        f"  Saldo proyectado al empezar la jornada: {euros(saldo['saldo_proyectado'])}"
     )
     lineas += [f"  ! {a}" for a in saldo["alertas"]]
     nombres = resultado.inputs.get("jugadores", {})
     for plan in saldo["plan"][:1]:
-        lineas += _texto_plan_dict(plan, nombres)
+        if plan["jugadores"]:
+            lineas.append(
+                _linea_plan(
+                    "Plan de venta",
+                    plan["jugadores"],
+                    plan["ingreso"],
+                    plan["perdida_ep_h"],
+                    nombres,
+                )
+            )
     return lineas
 
 
-def _texto_plan_dict(plan: dict, nombres: dict) -> list[str]:
-    if not plan["jugadores"]:
-        return []
-    quienes = ", ".join(nombres[j]["nombre"] for j in plan["jugadores"])
-    return [
-        f"  Plan de venta: {quienes} · ingresas {_euros(plan['ingreso'])} · "
-        f"pierdes {_coma(plan['perdida_ep_h'])} pts esperados"
-    ]
+def _linea_plan(
+    etiqueta: str, jugadores, ingreso: int, perdida_ep: float, nombres: dict
+) -> str:
+    """Una línea de plan de venta: a quién, cuánto ingresa y cuántos puntos cuesta."""
+    quienes = ", ".join(nombres[j]["nombre"] for j in jugadores)
+    return (
+        f"  {etiqueta}: {quienes} · ingresas {euros(ingreso)} · "
+        f"pierdes {coma(perdida_ep)} pts esperados"
+    )
 
 
 def texto_plan_venta(resultado: ResultadoMotor, objetivo: int) -> str:
     """Los planes de "vender para conseguir X" en español."""
     if not resultado.planes_venta:
         avisos = [f"  ! {a}" for a in resultado.alertas]
-        cabecera = f"No se puede calcular el plan para {_euros(objetivo)}"
+        cabecera = f"No se puede calcular el plan para {euros(objetivo)}"
         return "\n".join([cabecera, *avisos])
     nombres = resultado.inputs.get("jugadores", {})
-    lineas = [f"Vender para conseguir {_euros(objetivo)}:"]
+    lineas = [f"Vender para conseguir {euros(objetivo)}:"]
     for i, plan in enumerate(resultado.planes_venta, start=1):
         if not plan.jugadores:
             lineas += [f"  {f.descripcion}" for f in plan.factores]
             continue
         etiqueta = "Plan recomendado" if i == 1 else f"Alternativa {i - 1}"
-        quienes = ", ".join(nombres[j]["nombre"] for j in plan.jugadores)
         lineas.append(
-            f"  {etiqueta}: {quienes} · ingresas {_euros(plan.ingreso)} · "
-            f"pierdes {_coma(plan.perdida_ep_h)} pts esperados"
+            _linea_plan(
+                etiqueta, plan.jugadores, plan.ingreso, plan.perdida_ep_h, nombres
+            )
         )
         lineas += [f"      · {f.descripcion}" for f in plan.factores]
     return "\n".join(lineas)
-
-
-def _x(multiplicador: float) -> str:
-    return "x" + f"{multiplicador:g}".replace(".", ",")
 
 
 def texto_rivales(modelo: ModeloRivales) -> str:
@@ -336,7 +347,7 @@ def texto_rivales(modelo: ModeloRivales) -> str:
             saldo = "desconocido"
         else:
             saldo = (
-                f"{'+' if p.saldo_flujo > 0 else ''}{_euros(p.saldo_flujo)} desde el "
+                f"{'+' if p.saldo_flujo > 0 else ''}{euros(p.saldo_flujo)} desde el "
                 "primer movimiento del feed (relativo: no conocemos su saldo inicial, "
                 "poca fiabilidad)"
             )
@@ -345,7 +356,7 @@ def texto_rivales(modelo: ModeloRivales) -> str:
             f"{nombre} (confianza {p.confianza * 100:.0f} %)",
             f"  Compras en el histórico: {p.n_compras} · sobreprecio típico "
             f"{(p.mediana_ratio - 1) * 100:+.0f} % (± {p.sigma_log * 100:.0f} %) · "
-            f"actividad {_coma(p.compras_por_semana)} compras/semana",
+            f"actividad {coma(p.compras_por_semana)} compras/semana",
             f"  Necesidades: {necesidades}",
             f"  Saldo por flujo: {saldo}",
             f"  Puntos: {distancia}",
@@ -381,6 +392,20 @@ def recomendar(
     return resultado
 
 
+def _informe_sin_red(
+    calcular: Callable[[dict, BaseDatos, datetime], Any],
+    formatear: Callable[[Any], str],
+) -> int:
+    """Órdenes que solo leen la BD: calculan con ella y escriben el informe."""
+    with BaseDatos(ruta_bd()) as bd:
+        resultado = calcular(cargar_config(), bd, datetime.now(UTC))
+    # Una consola con otra codificación no debe tumbar el informe por una flecha.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    print(formatear(resultado))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="main.py", description=__doc__)
     parser.add_argument(
@@ -398,29 +423,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     load_dotenv(RAIZ / ".env")  # DATA_DIR y, para las demás órdenes, el token
     if args.comando == "recomendar":
-        with BaseDatos(ruta_bd()) as bd:
-            resultado = recomendar(cargar_config(), bd, datetime.now(UTC))
-        # Una consola con otra codificación no debe tumbar el informe por una flecha.
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(errors="replace")
-        print(texto_resultado(resultado))
-        return 0
+        return _informe_sin_red(recomendar, texto_resultado)
     if args.comando == "rivales":
-        with BaseDatos(ruta_bd()) as bd:
-            modelo = rivales(cargar_config(), bd, datetime.now(UTC))
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(errors="replace")
-        print(texto_rivales(modelo))
-        return 0
+        return _informe_sin_red(rivales, texto_rivales)
     if args.comando == "vender":
-        with BaseDatos(ruta_bd()) as bd:
-            resultado = recomendar(
-                cargar_config(), bd, datetime.now(UTC), args.importe, guardar=False
-            )
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(errors="replace")
-        print(texto_plan_venta(resultado, args.importe))
-        return 0
+        return _informe_sin_red(
+            lambda config, bd, ahora: recomendar(
+                config, bd, ahora, args.importe, guardar=False
+            ),
+            lambda resultado: texto_plan_venta(resultado, args.importe),
+        )
     token = os.environ.get("MISTER_REFRESH_TOKEN")
     if not token:
         print(MENSAJE_SIN_TOKEN, file=sys.stderr)

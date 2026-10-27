@@ -11,26 +11,21 @@ El bot solo recomienda: aceptar, rechazar y ofrecer las hace el usuario.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import timedelta
 from itertools import combinations
 
 from logic.features import Features, Situacion
+from logic.formato import coma, millones, pct
+from logic.plan import PlanDia
 from logic.rivals import ModeloRivales
-from logic.rules import (
-    disponible_pujas,
-    plazas_libres,
-    tope_exposicion,
-    validar_ventas,
-)
-from logic.saldo import saldo_proyectado_jornada
+from logic.rules import tope_exposicion, validar_ventas
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
-    mejor_once,
-    millones,
+    ep_horizonte,
+    perdida_ep,
     valor_para_mi,
 )
 
@@ -44,8 +39,17 @@ _DIAS_JORNADA = 7  # una jornada a la semana: sitúa las que caen durante una ce
 
 @dataclass(frozen=True, slots=True)
 class ResultadoOfertas:
-    recomendaciones: tuple[Recomendacion, ...]  # tipos oferta_recibida y oferta_rival
+    recibidas: tuple[Recomendacion, ...]  # tipo oferta_recibida: aceptar o rechazar
+    sugerencias: tuple[Recomendacion, ...]  # tipo oferta_rival: ofrecer
     inputs: dict
+
+    @property
+    def aceptadas(self) -> tuple[Recomendacion, ...]:
+        return tuple(r for r in self.recibidas if r.accion == ACEPTAR)
+
+    @property
+    def recomendaciones(self) -> tuple[Recomendacion, ...]:
+        return (*self.recibidas, *self.sugerencias)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,15 +63,12 @@ class _Evaluada:
     margen_bruto: int
     coste_rival: int  # extra por reforzar a un rival directo
     directo: bool
+    confianza: float
     factores: tuple[Factor, ...]
 
     @property
     def margen(self) -> int:
         return self.margen_bruto - self.coste_rival
-
-
-def _coma(x: float, decimales: int = 1) -> str:
-    return f"{x:.{decimales}f}".replace(".", ",")
 
 
 def _jornadas_cesion(situacion: Situacion, dias: int, config: dict) -> list[int]:
@@ -85,28 +86,6 @@ def _jornadas_cesion(situacion: Situacion, dias: int, config: dict) -> list[int]
     ]
 
 
-def _mejor_ep(plantilla: list[PerfilJugador], k: int, config: dict) -> float:
-    once = mejor_once(plantilla, k, config)
-    return once.ep_total if once else 0.0
-
-
-def _perdida_ep(
-    jugador: PerfilJugador, plantilla: list[PerfilJugador], ks: list[int], config: dict
-) -> float:
-    """Puntos que mi mejor once pierde sin él en las jornadas `ks` (Σ γ^k)."""
-    sin = [p for p in plantilla if p.jugador_id != jugador.jugador_id]
-    gamma = config["descuento_jornadas"]
-    return sum(
-        gamma**k * (_mejor_ep(plantilla, k, config) - _mejor_ep(sin, k, config))
-        for k in ks
-    )
-
-
-def _ep_horizonte(perfil: PerfilJugador, ks: list[int], config: dict) -> float:
-    gamma = config["descuento_jornadas"]
-    return sum(gamma**k * perfil.eps[k] for k in ks if k < len(perfil.eps))
-
-
 def _evaluar(
     oferta: dict,
     perfil: PerfilJugador,
@@ -122,7 +101,7 @@ def _evaluar(
     es_cesion = dias > 0
     if es_cesion:
         ks = _jornadas_cesion(situacion, dias, config)
-        perdida = _perdida_ep(perfil, mi_plantilla, ks, config)
+        perdida = perdida_ep(mi_plantilla, [perfil.jugador_id], config, ks)
         valor_justo = round(perdida * precio.euros_por_punto)
     else:
         ks = list(range(config["horizonte_jornadas"]))
@@ -147,7 +126,7 @@ def _evaluar(
     )
     coste = 0
     if directo:
-        ep_h = max(0.0, _ep_horizonte(perfil, ks, config))
+        ep_h = max(0.0, ep_horizonte(perfil, config, ks))
         coste = round(cfg["factor_rival_directo"] * ep_h * precio.euros_por_punto)
 
     diferencia = f"{millones(bruto)} {'más' if bruto >= 0 else 'menos'}"
@@ -167,7 +146,7 @@ def _evaluar(
         factores.append(
             Factor(
                 f"Incluye {n} jugador{'es' if n != 1 else ''} a cambio, valorado"
-                f"{'s' if n != 1 else ''} al {cfg['factor_trueque'] * 100:.0f} % de su "
+                f"{'s' if n != 1 else ''} al {pct(cfg['factor_trueque'])} de su "
                 "valor",
                 round(cfg["factor_trueque"] * trueque * precio.valor_dinero),
             )
@@ -187,6 +166,7 @@ def _evaluar(
         margen_bruto=bruto,
         coste_rival=coste,
         directo=directo,
+        confianza=perfil.confianza,
         factores=tuple(factores),
     )
 
@@ -273,7 +253,7 @@ def _decidir(
 
 
 def _recomendacion_recibida(
-    e: _Evaluada, accion: str, extra: tuple[Factor, ...], confianza: float
+    e: _Evaluada, accion: str, extra: tuple[Factor, ...]
 ) -> Recomendacion:
     o = e.oferta
     # La necesidad de saldo explica la aceptación antes que el margen.
@@ -284,7 +264,7 @@ def _recomendacion_recibida(
         jugador_id=o["jugador_id"],
         importe=o["importe"],
         score=float(e.margen),
-        confianza=confianza,
+        confianza=e.confianza,
         factores=factores,
         detalle={
             "oferta_id": o["oferta_id"],
@@ -311,7 +291,6 @@ def _sugerir(
     situacion: Situacion,
     mi_plantilla: list[PerfilJugador],
     perfiles_rivales: dict[int, PerfilJugador],
-    confianzas_rivales: dict[int, float],
     features: Features,
     precio: PrecioPunto,
     disponible: int,
@@ -369,7 +348,7 @@ def _sugerir(
                 jugador_id=jid,
                 importe=importe,
                 score=float(beneficio),
-                confianza=confianzas_rivales.get(jid, 0.0),
+                confianza=perfil.confianza,
                 factores=(
                     Factor(
                         f"Para ti vale {millones(val.valor_justo)}; ofrécele "
@@ -377,8 +356,8 @@ def _sugerir(
                         float(beneficio),
                     ),
                     Factor(
-                        f"{val.ep_marginal_h:+.1f} pts esperados sobre tu once en "
-                        f"{config['horizonte_jornadas']} jornadas".replace(".", ","),
+                        f"{coma(val.ep_marginal_h, signo=True)} pts esperados sobre tu "
+                        f"once en {config['horizonte_jornadas']} jornadas",
                         float(val.valor_puntos),
                     ),
                 ),
@@ -399,23 +378,20 @@ def _sugerir(
 def evaluar_ofertas(
     situacion: Situacion,
     perfiles: dict[int, PerfilJugador],
-    confianzas: dict[int, float],
     perfiles_rivales: dict[int, PerfilJugador],
-    confianzas_rivales: dict[int, float],
     features: Features,
     precio: PrecioPunto,
     modelo: ModeloRivales,
-    pujas_recomendadas: Iterable[Recomendacion],
+    plan: PlanDia,
     config: dict,
 ) -> ResultadoOfertas:
     """Ofertas recibidas (aceptar o rechazar) y ofertas que podría hacer a los rivales.
 
-    `perfiles` y `confianzas` son los de mis jugadores; `perfiles_rivales` y
-    `confianzas_rivales`, los de los jugadores de las plantillas de los rivales.
-    `pujas_recomendadas` (D1) se descuentan del saldo: son dinero ya comprometido, y
-    de ahí sale la necesidad de aceptar ofertas para no acabar en negativo (D6)."""
-    pujas = [r for r in pujas_recomendadas if r.tipo == "puja"]
-    saldo_base = saldo_proyectado_jornada(situacion, pujas, config)
+    `perfiles` son los de mis jugadores y `perfiles_rivales` los de las plantillas de
+    los rivales. Del `plan` salen el saldo (las pujas de D1 son dinero ya comprometido,
+    y de ahí la necesidad de aceptar ofertas para no acabar en negativo, D6), lo
+    disponible y las plazas libres."""
+    saldo_base = plan.saldo_jornada
     mi_plantilla = list(perfiles.values())
 
     evaluadas = [
@@ -426,28 +402,23 @@ def evaluar_ofertas(
     ]  # fmt: skip
     decisiones = _decidir(evaluadas, saldo_base, mi_plantilla, config)
     recibidas = [
-        _recomendacion_recibida(
-            e, *decisiones[e.oferta["oferta_id"]], confianzas[e.oferta["jugador_id"]]
-        )
+        _recomendacion_recibida(e, *decisiones[e.oferta["oferta_id"]])
         for e in evaluadas
     ]
     recibidas.sort(
         key=lambda r: (r.accion != ACEPTAR, -r.score, r.detalle["oferta_id"])
     )
 
-    disponible = max(
-        0, disponible_pujas(situacion, config) - sum(r.importe or 0 for r in pujas)
-    )
-    plazas = plazas_libres(situacion, config) - len(pujas)
+    disponible = plan.disponible_jornada(usa_reserva=False)
     sugerencias = _sugerir(
-        situacion, mi_plantilla, perfiles_rivales, confianzas_rivales, features,
-        precio, disponible, plazas, config,
+        situacion, mi_plantilla, perfiles_rivales, features, precio, disponible,
+        plan.plazas_libres, config,
     )  # fmt: skip
 
     inputs = {
         "saldo_base": saldo_base,
         "ingreso_aceptado": sum(
-            r.importe for r in recibidas if r.accion == ACEPTAR and r.importe
+            r.importe or 0 for r in recibidas if r.accion == ACEPTAR
         ),
         "disponible_ofertas": disponible,
         "recibidas": [
@@ -475,4 +446,4 @@ def evaluar_ofertas(
             for r in sugerencias
         ],
     }
-    return ResultadoOfertas((*recibidas, *sugerencias), inputs)
+    return ResultadoOfertas(tuple(recibidas), tuple(sugerencias), inputs)

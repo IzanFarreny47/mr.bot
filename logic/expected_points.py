@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
 from logic.features import Features, FeaturesJugador
+from logic.formato import coma
 from logic.tipos import Factor, principales
 
 _ITERACIONES_CUANTIL = 80
@@ -40,10 +41,6 @@ class PrediccionPuntos:
     p80: float
     confianza: float  # 0-1
     factores: tuple[Factor, ...]  # aportes en puntos
-
-
-def _coma(x: float) -> str:
-    return f"{x:+.1f}".replace(".", ",")
 
 
 def _cdf_mezcla(
@@ -116,7 +113,9 @@ def predecir(
         mu = base * (1 + cfg["peso_forma"] * (ratio - 1))
         if mu != base:
             texto = "Forma reciente" if mu > base else "Mala forma reciente"
-            factores.append(Factor(f"{texto} ({_coma(mu - base)} pts)", mu - base))
+            factores.append(
+                Factor(f"{texto} ({coma(mu - base, signo=True)} pts)", mu - base)
+            )
 
     sd_j = j.desviacion
     if sd_j is not None and sd_pos is not None:

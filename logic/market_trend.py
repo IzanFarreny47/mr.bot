@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
 from logic.features import Features, FeaturesJugador
+from logic.formato import coma, pct
 from logic.tipos import Factor, principales
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
@@ -32,14 +33,6 @@ class PrediccionValor:
     suelo_probable: bool
     confianza: float  # 0-1
     factores: tuple[Factor, ...]  # aportes en fracción de valor
-
-
-def _pct(x: float) -> str:
-    return f"{abs(x) * 100:.1f}".replace(".", ",") + " %"
-
-
-def _signo(x: float, unidad: str) -> str:
-    return f"{x:+.1f}".replace(".", ",") + f" {unidad}"
 
 
 def _tendencia(pct_1d: float, umbrales: dict) -> str:
@@ -93,11 +86,11 @@ def predecir(
     ayer = j.delta_pct_1d or 0.0
     media_3d = (j.delta_pct_3d or 0.0) / 3
     inercia = sumar(
-        f"Inercia: {'subió' if ayer >= 0 else 'bajó'} un {_pct(ayer)} ayer",
+        f"Inercia: {'subió' if ayer >= 0 else 'bajó'} un {pct(abs(ayer), 1)} ayer",
         cfg["peso_ayer"] * ayer,
     )
     inercia += sumar(
-        f"Inercia de los últimos 3 días ({_signo(media_3d * 100, '%')} al día)",
+        f"Inercia de los últimos 3 días ({coma(media_3d * 100, signo=True)} % al día)",
         cfg["peso_media_3d"] * media_3d,
     )
 
@@ -114,7 +107,7 @@ def predecir(
         ]
         texto = "por encima" if puntos >= 0 else "por debajo"
         sumar(
-            f"Jornada {texto} de lo esperado ({_signo(puntos, 'pts')})",
+            f"Jornada {texto} de lo esperado ({coma(puntos, signo=True)} pts)",
             sorpresa_dias[0],
         )
 
@@ -122,7 +115,7 @@ def predecir(
 
     if disp_hoy is not None and disp_ayer is not None:
         cambio = disp_hoy.p_titular - disp_ayer.p_titular
-        pp = _signo(cambio * 100, "pp")
+        pp = f"{coma(cambio * 100, signo=True)} pp"
         quien = "titular" if cambio >= 0 else "suplente"
         puntual += sumar(
             f"Ahora es {quien} probable ({pp})", cfg["peso_titularidad"] * cambio

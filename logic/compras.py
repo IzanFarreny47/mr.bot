@@ -14,19 +14,17 @@ from dataclasses import dataclass, replace
 
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
+from logic.formato import coma, mult, pct
+from logic.plan import PlanDia
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
-from logic.rules import (
-    disponible_pujas,
-    plazas_libres,
-    tope_exposicion,
-    validar_pujas,
-)
+from logic.rules import tope_exposicion, validar_pujas
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
     Valoracion,
+    ep_horizonte,
     mejor_once,
     valor_para_mi,
 )
@@ -72,18 +70,10 @@ class Compra:
 
 @dataclass(frozen=True, slots=True)
 class ResultadoCompras:
-    recomendaciones: tuple[Recomendacion, ...]
-    contexto: tuple[dict, ...]  # ofertas no recomendadas, las más cercanas primero
+    recomendaciones: tuple[Recomendacion, ...]  # las pujas o un único "no_pujar"
+    pujas: tuple[Recomendacion, ...]  # solo las pujas (vacío si no se puja)
     alertas: tuple[str, ...]
     inputs: dict
-
-
-def _coma(x: float, decimales: int = 1) -> str:
-    return f"{x:.{decimales}f}".replace(".", ",")
-
-
-def _porcentaje(x: float) -> str:
-    return f"{x * 100:.0f} %"
 
 
 def rejilla_pujas(precio_salida: int, puja_maxima: int, paso: int) -> list[int]:
@@ -187,8 +177,8 @@ def _factores(
     if round(marginal, 1) != 0:
         factores.append(
             Factor(
-                f"{marginal:+.1f} pts esperados en tu once en las próximas "
-                f"{config['horizonte_jornadas']} jornadas".replace(".", ","),
+                f"{coma(marginal, signo=True)} pts esperados en tu once en las "
+                f"próximas {config['horizonte_jornadas']} jornadas",
                 valoracion.valor_puntos,
             )
         )
@@ -196,7 +186,7 @@ def _factores(
         extra = (multiplicador - 1) * (perfil.eps[0] if perfil.eps else 0.0)
         factores.append(
             Factor(
-                f"Podría ser tu capitán x{multiplicador:g}".replace(".", ","),
+                f"Podría ser tu capitán {mult(multiplicador)}",
                 extra * precio.euros_por_punto,
             )
         )
@@ -206,7 +196,7 @@ def _factores(
     ):
         factores.append(
             Factor(
-                f"Se espera que suba un {_porcentaje(perfil.delta_7d / perfil.valor)} "
+                f"Se espera que suba un {pct(perfil.delta_7d / perfil.valor)} "
                 "esta semana",
                 perfil.delta_7d * precio.valor_dinero,
             )
@@ -216,8 +206,7 @@ def _factores(
         por_debajo = 1 - salida / valoracion.valor_justo
         factores.append(
             Factor(
-                f"Precio de salida un {_porcentaje(por_debajo)} por debajo de su valor "
-                "para ti",
+                f"Precio de salida un {pct(por_debajo)} por debajo de su valor para ti",
                 valoracion.valor_justo - salida,
             )
         )
@@ -225,18 +214,11 @@ def _factores(
         factores.append(
             Factor(
                 "Pocos datos: puja máxima recortada un "
-                f"{_porcentaje(config['mercado']['recorte_confianza'])}",
+                f"{pct(config['mercado']['recorte_confianza'])}",
                 -recorte,
             )
         )
     return principales(factores)
-
-
-def _ep_horizonte(perfil: PerfilJugador, config: dict) -> float:
-    """EP del jugador en el horizonte, descontado: Σ γ^k × EP_k (no el marginal)."""
-    gamma = config["descuento_jornadas"]
-    eps = perfil.eps[: config["horizonte_jornadas"]]
-    return sum(gamma**k * ep for k, ep in enumerate(eps))
 
 
 def _factores_rivales(
@@ -284,7 +266,6 @@ def evaluar_oferta(
     perfil: PerfilJugador,
     j: FeaturesJugador,
     features: Features,
-    confianza: float,
     mi_plantilla: list[PerfilJugador],
     precio: PrecioPunto,
     limite: int,
@@ -305,7 +286,7 @@ def evaluar_oferta(
     if modelo is not None:
         defensa = rivals.valor_defensivo(
             oferta,
-            _ep_horizonte(perfil, config),
+            ep_horizonte(perfil, config),
             precio.euros_por_punto,
             modelo,
             config,
@@ -316,7 +297,7 @@ def evaluar_oferta(
             valoracion, valor_justo=valoracion.valor_justo + defensa.valor
         )
     sin_recorte = valoracion.valor_justo * (1 - cfg["margen_seguridad"])
-    recortada = confianza < cfg["umbral_confianza"]
+    recortada = perfil.confianza < cfg["umbral_confianza"]
     maxima_confianza = (
         sin_recorte * (1 - cfg["recorte_confianza"]) if recortada else sin_recorte
     )
@@ -382,7 +363,7 @@ def evaluar_oferta(
         beneficio=beneficio,
         clasificacion=clasificar(beneficio, config),
         tipos=tuple(t for t, _ in tipos) or (SIN_TIPO,),
-        confianza=confianza,
+        confianza=perfil.confianza,
         factores=_factores(
             perfil,
             valoracion,
@@ -553,21 +534,21 @@ def recomendar_compras(
     perfiles_mercado: dict[int, PerfilJugador],
     mi_plantilla: list[PerfilJugador],
     features: Features,
-    confianzas: dict[int, float],
     precio: PrecioPunto,
     config: dict,
+    plan: PlanDia,
     modelo: ModeloRivales | None = None,
     riesgos: dict[int, PrediccionRiesgo] | None = None,
 ) -> ResultadoCompras:
     """Pujas recomendadas hoy, o una única recomendación "no_pujar" con el motivo.
-    `perfiles_mercado` y `confianzas` (la menor de M1 y M2) cubren a los jugadores
-    del mercado que están en las features. `modelo` es el de rivales (M5); sin él
-    se usa la competencia provisional. `riesgos` (M4) recorta la puja máxima de los
-    jugadores arriesgados."""
+    `perfiles_mercado` cubre a los jugadores del mercado que están en las features.
+    El dinero y las plazas libres salen del `plan`. `modelo` es el de rivales (M5);
+    sin él se usa la competencia provisional. `riesgos` (M4) recorta la puja máxima de
+    los jugadores arriesgados."""
     cfg = config["mercado"]
     riesgos = riesgos or {}
-    disponible = disponible_pujas(situacion, config)
-    plazas = plazas_libres(situacion, config)
+    disponible = plan.disponible_jornada(usa_reserva=False)
+    plazas = plan.plazas_libres
     saldo = situacion.saldo or 0
     patrimonio = saldo + sum(p.valor for p in mi_plantilla)
     limite = min(disponible, tope_exposicion(patrimonio, config))
@@ -592,7 +573,6 @@ def recomendar_compras(
             perfiles_mercado[jid],
             features.jugadores[jid],
             features,
-            confianzas.get(jid, 0.0),
             mi_plantilla,
             precio,
             limite,
@@ -614,7 +594,6 @@ def recomendar_compras(
             perfiles_mercado[jid],
             features.jugadores[jid],
             features,
-            confianzas.get(jid, 0.0),
             plantilla,
             precio,
             limite,
@@ -635,14 +614,14 @@ def recomendar_compras(
     # Las revaluadas sustituyen a las de valor individual en el contexto.
     revaluadas = {c.jugador_id: c for c in elegidas}
     compras = [revaluadas.get(c.jugador_id, c) for c in compras]
-    recomendaciones = [
+    pujas = [
         _recomendacion_puja(c, tope_exposicion(patrimonio, config)) for c in elegidas
     ]
     alertas: list[str] = []
-    problemas = validar_pujas(recomendaciones, situacion, config)
+    problemas = validar_pujas(pujas, situacion, config)
     if problemas:
         alertas += [f"Pujas descartadas por los guardarraíles: {p}" for p in problemas]
-        recomendaciones, elegidas = [], []
+        pujas, elegidas = [], []
 
     ids_elegidas = {c.jugador_id for c in elegidas}
     contexto = [_contexto(c) for c in compras if c.jugador_id not in ids_elegidas]
@@ -650,7 +629,7 @@ def recomendar_compras(
     contexto.sort(key=lambda d: d["precio_salida"] - d["valor_justo"])
     contexto = contexto[: cfg["top_n_informe"]]
 
-    if not recomendaciones:
+    if not pujas:
         if plazas <= 0:
             motivo = "Sin plazas libres en la plantilla"
         elif situacion.saldo is None and situacion.saldo_futuro is None:
@@ -665,6 +644,8 @@ def recomendar_compras(
             motivo = "Nada mejora tu once y no hay revalorizaciones claras"
         confianza = sum(c.confianza for c in compras) / len(compras) if compras else 1.0
         recomendaciones = [_no_pujar(motivo, confianza)]
+    else:
+        recomendaciones = pujas
 
     inputs = {
         "disponible": disponible,
@@ -672,14 +653,13 @@ def recomendar_compras(
         "ofertas": len(ofertas),
         "pujas": [
             r.detalle | {"jugador_id": r.jugador_id, "importe": r.importe}
-            for r in recomendaciones
-            if r.tipo == "puja"
+            for r in pujas
         ],
         "contexto": contexto,
     }
     return ResultadoCompras(
         tuple(sorted(recomendaciones, key=lambda r: -r.score)),
-        tuple(contexto),
+        tuple(sorted(pujas, key=lambda r: -r.score)),
         tuple(alertas),
         inputs,
     )

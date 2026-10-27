@@ -4,21 +4,30 @@ from datetime import timedelta
 
 import pytest
 
-from logic.features import DatosLiga, JornadaProxima, Situacion
+from logic.features import JornadaProxima
 from logic.ofertas import NECESITAS_SALDO, OTRA_MEJOR, evaluar_ofertas
-from logic.rivals import ModeloRivales, PerfilRival
+from logic.plan import plan_inicial
 from logic.tipos import Recomendacion
 from logic.valuation import precio_punto, valor_para_mi
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import CORTE, contexto, features_jugador
-from tests.test_valuation import mi_plantilla, perfil
+from tests.builders import (
+    CORTE,
+    PRECIO,
+    RIVAL,
+    contexto_de,
+    features_jugador,
+    liga,
+    mi_plantilla,
+    modelo,
+    perfil,
+    puja,
+    situacion,
+)
 
-PRECIO = precio_punto(CONFIG, 5, None)  # 250.000 € por punto, el dinero vale 1
 MIS = mi_plantilla((8.0, 6.0, 5.0, 1.0))  # 1-2 POR, 3-8 DEF, 9-14 MED, 15-18 DEL
 # Los 6M de valor de cada jugador son su parte financiera; el 18 (4.º delantero) no
 # aporta puntos a mi once, así que para mí vale justo 6M.
 VALOR_18 = 6_000_000
-RIVAL = 900005
 INICIO_JORNADA = CORTE + timedelta(days=1)
 
 
@@ -35,19 +44,6 @@ def oferta(jid=18, importe=6_500_000, oid=1, ofertante=RIVAL, **cambios) -> dict
         "caduca": None,
         "vista_en": CORTE,
     } | cambios
-
-
-def modelo(distancia=None) -> ModeloRivales:
-    perfiles = {
-        RIVAL: PerfilRival(RIVAL, 0, 1.08, 0.1, 0.0, {}, None, distancia, 0.0),
-    }
-    return ModeloRivales(perfiles, 1.08, 0.1, 0, 0.0, {RIVAL: "Rival"})
-
-
-def liga(rivales=None, activos=(RIVAL,)) -> DatosLiga:
-    managers = [{"id": 99, "nombre": "Yo", "es_yo": True}]
-    managers += [{"id": m, "nombre": f"M{m}", "es_yo": False} for m in activos]
-    return DatosLiga(managers=tuple(managers), jugadores_rivales=rivales or {})
 
 
 def correr(
@@ -77,56 +73,35 @@ def correr(
         )
         for m, jugadores in (rivales or {}).items()
     }
-    sit = Situacion(
-        CORTE,
-        mi_id=99,
-        mis_jugadores=tuple(p.jugador_id for p in mis),
+    sit = situacion(
+        mis,
         saldo=saldo,
-        saldo_futuro=saldo,
         proxima_jornada=None if sin_proxima else JornadaProxima(108, 8, INICIO_JORNADA),
-        liga=liga(jugadores_rivales, activos),
+        liga=liga(rivales=jugadores_rivales, activos=activos),
         ofertas_recibidas=tuple(ofertas),
     )
     perfiles_rivales = {
         p.jugador_id: p for js in (rivales or {}).values() for p, _ in js
     }
-    feats = contexto(
-        [
-            features_jugador(
-                jugador_id=p.jugador_id, nombre=f"J{p.jugador_id}", posicion=p.posicion
-            )
-            for p in [*mis, *perfiles_rivales.values()]
-        ]
-        + list(extras)
-    )
+    feats = contexto_de([*mis, *perfiles_rivales.values()], extras=extras)
     return evaluar_ofertas(
         sit,
         {p.jugador_id: p for p in mis},
-        {p.jugador_id: 1.0 for p in mis},
         perfiles_rivales,
-        {jid: 1.0 for jid in perfiles_rivales},
         feats,
         precio,
-        modelo(distancia),
-        pujas,
+        modelo({RIVAL: distancia}),
+        plan_inicial(sit, config).con(pujas),
         config,
     )
 
 
 def recibidas(resultado) -> dict[int, Recomendacion]:
-    return {
-        r.detalle["oferta_id"]: r
-        for r in resultado.recomendaciones
-        if r.tipo == "oferta_recibida"
-    }
+    return {r.detalle["oferta_id"]: r for r in resultado.recibidas}
 
 
 def textos(rec) -> list[str]:
     return [f.descripcion for f in rec.factores]
-
-
-def puja(importe) -> Recomendacion:
-    return Recomendacion("puja", "pujar", 100, importe, 1.0, 1.0, (), {})
 
 
 def con_config(**secciones):
@@ -426,10 +401,6 @@ def delantero(jid, ep=9.0, valor=8_000_000):
     return perfil(jid, "DEL", ep, valor=valor)
 
 
-def sugerencias(resultado) -> list[Recomendacion]:
-    return [r for r in resultado.recomendaciones if r.tipo == "oferta_rival"]
-
-
 def con_rival(*jugadores, protegido=PASADO):
     return {RIVAL: [(j, protegido) for j in jugadores]}
 
@@ -437,7 +408,7 @@ def con_rival(*jugadores, protegido=PASADO):
 def test_sugiere_ofrecer_un_10_por_ciento_sobre_el_valor():
     estrella = delantero(200)
     r = correr(rivales=con_rival(estrella), saldo=20_000_000)
-    (rec,) = sugerencias(r)
+    (rec,) = r.sugerencias
     justo = valor_para_mi(estrella, MIS, PRECIO, CONFIG).valor_justo
     assert (rec.tipo, rec.accion, rec.jugador_id, rec.importe) == (
         "oferta_rival",
@@ -456,47 +427,45 @@ def test_sugiere_ofrecer_un_10_por_ciento_sobre_el_valor():
 
 def test_no_sugiere_si_el_beneficio_no_llega_al_umbral():
     mediocre = delantero(200, ep=4.0, valor=6_000_000)
-    assert sugerencias(correr(rivales=con_rival(mediocre), saldo=20_000_000)) == []
+    assert correr(rivales=con_rival(mediocre), saldo=20_000_000).sugerencias == ()
     estrella = delantero(201)
     config = con_config(ofertas={"umbral_sugerir": 50_000_000})
     assert (
-        sugerencias(
-            correr(rivales=con_rival(estrella), saldo=20_000_000, config=config)
-        )
-        == []
+        correr(rivales=con_rival(estrella), saldo=20_000_000, config=config).sugerencias
+        == ()
     )
 
 
 def test_la_prima_y_el_redondeo_salen_de_config():
     raro = delantero(200, valor=8_123_456)
     # 8.123.456 × 1,1 = 8.935.801,6 → hacia arriba al paso de 10.000.
-    (rec,) = sugerencias(correr(rivales=con_rival(raro), saldo=20_000_000))
+    (rec,) = correr(rivales=con_rival(raro), saldo=20_000_000).sugerencias
     assert rec.importe == 8_940_000
     config = con_config(ofertas={"prima_minima": 0.2})
-    (rec,) = sugerencias(
-        correr(rivales=con_rival(delantero(200)), saldo=20_000_000, config=config)
-    )
+    (rec,) = correr(
+        rivales=con_rival(delantero(200)), saldo=20_000_000, config=config
+    ).sugerencias
     assert rec.importe == 9_600_000
     assert "(un +20 % sobre su valor)" in textos(rec)[0]
     config = con_config(mercado={"paso_puja": 100_000})
-    (rec,) = sugerencias(
-        correr(rivales=con_rival(raro), saldo=20_000_000, config=config)
-    )
+    (rec,) = correr(
+        rivales=con_rival(raro), saldo=20_000_000, config=config
+    ).sugerencias
     assert rec.importe == 9_000_000
 
 
 def test_no_sugiere_mas_de_lo_que_hay_disponible_sobre_la_reserva():
     estrella = delantero(200)
     # Disponible = saldo − reserva (2M): con 10M son 8M, menos que los 8,8M.
-    assert sugerencias(correr(rivales=con_rival(estrella), saldo=10_000_000)) == []
-    assert len(sugerencias(correr(rivales=con_rival(estrella), saldo=10_800_000))) == 1
-    assert sugerencias(correr(rivales=con_rival(estrella), saldo=None)) == []
+    assert correr(rivales=con_rival(estrella), saldo=10_000_000).sugerencias == ()
+    assert len(correr(rivales=con_rival(estrella), saldo=10_800_000).sugerencias) == 1
+    assert correr(rivales=con_rival(estrella), saldo=None).sugerencias == ()
 
 
 def test_las_pujas_recomendadas_reducen_lo_disponible_para_ofertas():
     estrella = delantero(200)
     r = correr(rivales=con_rival(estrella), saldo=20_000_000, pujas=[puja(12_000_000)])
-    assert sugerencias(r) == []
+    assert r.sugerencias == ()
     assert r.inputs["disponible_ofertas"] == 6_000_000
 
 
@@ -504,10 +473,8 @@ def test_respeta_el_tope_de_exposicion_por_jugador():
     estrella = delantero(200)
     config = con_config(mercado={"max_exposicion_jugador": 0.01})
     assert (
-        sugerencias(
-            correr(rivales=con_rival(estrella), saldo=20_000_000, config=config)
-        )
-        == []
+        correr(rivales=con_rival(estrella), saldo=20_000_000, config=config).sugerencias
+        == ()
     )
 
 
@@ -515,10 +482,8 @@ def test_no_sugiere_si_no_hay_plazas_libres():
     estrella = delantero(200)
     config = con_config(liga={"plantilla_max": len(MIS)})
     assert (
-        sugerencias(
-            correr(rivales=con_rival(estrella), saldo=20_000_000, config=config)
-        )
-        == []
+        correr(rivales=con_rival(estrella), saldo=20_000_000, config=config).sugerencias
+        == ()
     )
 
 
@@ -528,30 +493,30 @@ def test_no_sugiere_jugadores_protegidos():
         rivales=con_rival(estrella, protegido=CORTE + timedelta(hours=1)),
         saldo=20_000_000,
     )
-    assert sugerencias(protegido) == []
+    assert protegido.sugerencias == ()
     justo = correr(rivales=con_rival(estrella, protegido=CORTE), saldo=20_000_000)
-    assert len(sugerencias(justo)) == 1  # la protección acaba justo en el corte
+    assert len(justo.sugerencias) == 1  # la protección acaba justo en el corte
 
 
 def test_no_sugiere_jugadores_de_managers_inactivos_ni_mios():
     estrella = delantero(200)
     inactivo = correr(rivales=con_rival(estrella), saldo=20_000_000, activos=())
-    assert sugerencias(inactivo) == []
+    assert inactivo.sugerencias == ()
     mio = correr(rivales={99: [(estrella, PASADO)]}, saldo=20_000_000)
-    assert sugerencias(mio) == []
+    assert mio.sugerencias == ()
 
 
 def test_como_mucho_max_sugerencias_las_de_mayor_beneficio():
     jugadores = [delantero(200 + i, ep=9.0 + i, valor=8_000_000) for i in range(5)]
     r = correr(rivales=con_rival(*jugadores), saldo=100_000_000)
-    sugeridas = sugerencias(r)
+    sugeridas = r.sugerencias
     assert [s.jugador_id for s in sugeridas] == [204, 203, 202]
     assert [s.score for s in sugeridas] == sorted(
         (s.score for s in sugeridas), reverse=True
     )
     config = con_config(ofertas={"max_sugerencias": 1})
-    uno = sugerencias(correr(rivales=con_rival(*jugadores), saldo=100_000_000,
-                             config=config))  # fmt: skip
+    uno = correr(rivales=con_rival(*jugadores), saldo=100_000_000,
+                             config=config).sugerencias  # fmt: skip
     assert [s.jugador_id for s in uno] == [204]
 
 
@@ -559,7 +524,7 @@ def test_las_sugerencias_juntas_caben_en_lo_disponible():
     jugadores = [delantero(200 + i, ep=9.0 + i, valor=8_000_000) for i in range(3)]
     # Disponible 20M: caben dos de 8,8M (17,6M), no tres.
     r = correr(rivales=con_rival(*jugadores), saldo=22_000_000)
-    assert [s.jugador_id for s in sugerencias(r)] == [202, 201]
+    assert [s.jugador_id for s in r.sugerencias] == [202, 201]
 
 
 def test_los_inputs_se_pueden_guardar_como_json():

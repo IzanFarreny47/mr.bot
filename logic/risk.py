@@ -13,6 +13,7 @@ from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
 from logic.features import FeaturesJugador
+from logic.formato import pct
 from logic.market_trend import PrediccionValor
 from logic.tipos import Factor, principales
 
@@ -31,10 +32,6 @@ class PrediccionRiesgo:
     total: float  # 0-1
     componentes: dict[str, float]  # cada uno 0-1 (los que no aplican, 0)
     factores: tuple[Factor, ...]  # aportes al total (peso renormalizado × componente)
-
-
-def _pct(x: float) -> str:
-    return f"{x * 100:.0f} %"
 
 
 def _lesion(j: FeaturesJugador, disp: PrediccionDisponibilidad) -> float:
@@ -89,7 +86,7 @@ def predecir(
         c: cfg["pesos"][c] / suma * componentes[c] if suma > 0 else 0.0 for c in aplican
     }
     factores = [
-        Factor(f"Riesgo de {_NOMBRES[c]}: {_pct(componentes[c])}", a)
+        Factor(f"Riesgo de {_NOMBRES[c]}: {pct(componentes[c])}", a)
         for c, a in aportes.items()
         if a > 0
     ]

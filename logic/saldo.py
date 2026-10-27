@@ -7,44 +7,26 @@ urgente con un plan de venta (`ventas.vender_para`); si queda bajo la reserva, a
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
+from typing import TYPE_CHECKING
 
 from core.tiempo import MADRID, dia_madrid
 from logic.features import Features, Situacion
-from logic.rules import saldo_proyectado
+from logic.formato import euros
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import PerfilJugador, PrecioPunto
 from logic.ventas import PlanVenta, vender_para
 
+if TYPE_CHECKING:
+    from logic.plan import PlanDia
+
 
 @dataclass(frozen=True, slots=True)
 class ResultadoSaldo:
-    saldo_proyectado: int
-    alertas: tuple[str, ...]
     recomendaciones: tuple[Recomendacion, ...]  # tipo "saldo"
-    plan: tuple[PlanVenta, ...]  # vacío si no hace falta vender
+    planes_venta: tuple[PlanVenta, ...]  # vacío si no hace falta vender
     inputs: dict
-
-
-def _euros(x: int) -> str:
-    return f"{x:,}".replace(",", ".") + " €"
-
-
-def saldo_proyectado_jornada(
-    situacion: Situacion,
-    pujas_recomendadas: Iterable[Recomendacion],
-    config: dict,
-    ingresos: int = 0,
-    gastos: int = 0,
-) -> int:
-    """Saldo al empezar la jornada: el saldo futuro (o el actual) menos TODAS las pujas
-    recomendadas, como si se ganaran todas, más los `ingresos` (ofertas recibidas que
-    se recomienda aceptar, D5) y menos los `gastos` (clausulazos y blindajes que se
-    recomiendan, D4). Sin saldo conocido, parte de 0."""
-    pujas = sum(r.importe or 0 for r in pujas_recomendadas if r.tipo == "puja")
-    return (saldo_proyectado(situacion) or 0) - pujas + ingresos - gastos
 
 
 def mercados_antes_de_jornada(
@@ -77,27 +59,20 @@ def _plan_a_dict(plan: PlanVenta) -> dict:
 
 def gestionar_saldo(
     situacion: Situacion,
-    pujas_recomendadas: Iterable[Recomendacion],
     perfiles: dict[int, PerfilJugador],
     features: Features,
     precio: PrecioPunto,
     config: dict,
-    ingresos_ofertas: int = 0,
-    gastos_clausulas: int = 0,
-    gastos_blindajes: int = 0,
-    ya_salen: Collection[int] = (),
+    plan: PlanDia,
 ) -> ResultadoSaldo:
-    """`gastos_clausulas` es todo el gasto de D4 (clausulazos y blindajes) y
-    `gastos_blindajes` la parte que son blindajes: blindar puede usar la reserva, así
-    que el aviso de reponerla se calcula sin ellos (el saldo negativo, con todo).
-    `ya_salen`: jugadores que ya se van (ofertas que se aceptan, ventas recomendadas),
-    que no pueden entrar otra vez en el plan de venta de emergencia."""
-    pujas = [r for r in pujas_recomendadas if r.tipo == "puja"]
-    total_pujas = sum(r.importe or 0 for r in pujas)
-    proyectado = saldo_proyectado_jornada(
-        situacion, pujas, config, ingresos_ofertas, gastos_clausulas
-    )
-    reserva = config["mercado"]["reserva_minima"]
+    """El saldo al empezar la jornada sale del `plan`: el saldo futuro (o el actual)
+    menos TODAS las pujas, como si se ganaran todas, más las ofertas que se aceptan y
+    menos las cláusulas (clausulazos y blindajes). Blindar puede usar la reserva, así
+    que el aviso de reponerla se calcula sin los blindajes (el saldo negativo, con
+    todo). Los jugadores que ya se van (`plan.salen`) no pueden entrar otra vez en el
+    plan de venta de emergencia."""
+    proyectado = plan.saldo_jornada
+    reserva = plan.reserva
     inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
     mercados = (
         mercados_antes_de_jornada(situacion.fecha_corte, inicio, config)
@@ -107,10 +82,10 @@ def gestionar_saldo(
     inputs = {
         "saldo": situacion.saldo,
         "saldo_futuro": situacion.saldo_futuro,
-        "pujas": total_pujas,
-        "ofertas_aceptadas": ingresos_ofertas,
-        "clausulas": gastos_clausulas,
-        "blindajes": gastos_blindajes,
+        "pujas": plan.pujas,
+        "ofertas_aceptadas": plan.ofertas_aceptadas,
+        "clausulas": plan.gasto_clausulas,
+        "blindajes": plan.blindajes,
         "saldo_proyectado": proyectado,
         "reserva_minima": reserva,
         "mercados_antes_de_jornada": mercados,
@@ -120,14 +95,14 @@ def gestionar_saldo(
     if situacion.saldo is None and situacion.saldo_futuro is None:
         aviso = "No se conoce tu saldo: no se puede comprobar el de la jornada"
         inputs["alertas"] = [aviso]
-        return ResultadoSaldo(proyectado, (aviso,), (), (), inputs)
+        return ResultadoSaldo((), (), inputs)
 
     alertas: list[str] = []
     recomendaciones: list[Recomendacion] = []
-    plan: list[PlanVenta] = []
+    venta: list[PlanVenta] = []
     if proyectado < 0:
         texto = (
-            f"URGENTE: tu saldo al empezar la jornada sería {_euros(proyectado)} y "
+            f"URGENTE: tu saldo al empezar la jornada sería {euros(proyectado)} y "
             "con saldo negativo no puntúas"
         )
         if mercados is not None and mercados <= config["saldo"]["mercados_aviso"]:
@@ -139,10 +114,10 @@ def gestionar_saldo(
         alertas.append(texto)
         # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
         sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
-        plan = vender_para(
-            reserva, sin_pujas, perfiles, features, precio, config, ya_salen
+        venta = vender_para(
+            reserva, sin_pujas, perfiles, features, precio, config, plan.salen
         )
-        mejor = plan[0]
+        mejor = venta[0]
         factores = [Factor(texto, float(proyectado)), *mejor.factores]
         recomendaciones.append(
             Recomendacion(
@@ -161,10 +136,10 @@ def gestionar_saldo(
                 },
             )
         )
-    elif (sin_blindajes := proyectado + gastos_blindajes) < reserva:
+    elif (sin_blindajes := proyectado + plan.blindajes) < reserva:
         texto = (
-            f"Tu saldo al empezar la jornada sería {_euros(sin_blindajes)}, por debajo "
-            f"de la reserva mínima ({_euros(reserva)})"
+            f"Tu saldo al empezar la jornada sería {euros(sin_blindajes)}, por debajo "
+            f"de la reserva mínima ({euros(reserva)})"
         )
         alertas.append(texto)
         recomendaciones.append(
@@ -183,8 +158,6 @@ def gestionar_saldo(
                 },
             )
         )
-    inputs["plan"] = [_plan_a_dict(p) for p in plan]
+    inputs["plan"] = [_plan_a_dict(p) for p in venta]
     inputs["alertas"] = list(alertas)
-    return ResultadoSaldo(
-        proyectado, tuple(alertas), tuple(recomendaciones), tuple(plan), inputs
-    )
+    return ResultadoSaldo(tuple(recomendaciones), tuple(venta), inputs)

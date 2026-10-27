@@ -7,6 +7,7 @@
 Jornada k: id 100 + k, empieza el 1-sep + 7·(k-1) días y dura dos días.
 """
 
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 
 from core.database import BaseDatos
@@ -19,7 +20,22 @@ from core.models import (
     PartidoProximo,
     PuntosJornada,
 )
-from logic.features import Features, FeaturesJugador, MediaPosicion
+from logic.availability import PrediccionDisponibilidad
+from logic.compras import recomendar_compras
+from logic.features import (
+    DatosLiga,
+    DatosMotor,
+    Features,
+    FeaturesJugador,
+    JornadaProxima,
+    MediaPosicion,
+    Situacion,
+)
+from logic.plan import PlanDia, plan_inicial
+from logic.recommender import ejecutar_motor
+from logic.rivals import ModeloRivales, PerfilRival
+from logic.tipos import Recomendacion
+from logic.valuation import PerfilJugador, precio_punto
 
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
 CORTE = datetime(2026, 10, 18, 12, tzinfo=UTC)  # jornadas 1-7 terminadas
@@ -390,3 +406,394 @@ def _poblar_externos(bd: BaseDatos, con_futuro: bool) -> None:
     if con_futuro:
         bd.guardar_estados_externos(estados("disponible", 1.0), tarde)
         bd.guardar_alineaciones_externas(alineacion("suplente", 0.3), tarde)
+
+
+# --- Motor: perfiles, plantillas y situaciones de juguete -------------------------
+
+RIVAL, OTRO, TERCERO = (
+    900005,
+    900006,
+    900007,
+)  # managers rivales de las ligas de juguete
+PRECIO = precio_punto(CONFIG_MODELOS, 5, None)  # 250.000 € por punto, dinero a 1
+
+
+def perfil(jid, posicion, ep, valor=6_000_000, delta_7d=0, p=1.0, jornadas=4):
+    return PerfilJugador(
+        jid, posicion, valor, delta_7d, p, ep - 2, (ep,) * jornadas, valor
+    )
+
+
+def mi_plantilla(delanteros=(6.0, 4.0, 4.0, 1.0)):
+    """2 POR, 6 DEF, 6 MED (todos EP 4, 6M: x2) y los delanteros indicados (ids 15+)."""
+    posiciones = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6
+    jugadores = [perfil(i + 1, pos, 4.0) for i, pos in enumerate(posiciones)]
+    jugadores += [perfil(15 + i, "DEL", ep) for i, ep in enumerate(delanteros)]
+    return jugadores
+
+
+def plantilla_chica():
+    """16 jugadores: 2 POR, 5 DEF, 5 MED, 4 DEL, con EP y valores distintos."""
+    return [
+        perfil(1, "POR", 5.0, 4_000_000),
+        perfil(2, "POR", 2.0, 3_000_000, delta_7d=-300_000),
+        *[perfil(3 + i, "DEF", ep, 5_000_000) for i, ep in enumerate((4, 4, 4, 3, 3))],
+        *[perfil(8 + i, "MED", ep, 5_000_000) for i, ep in enumerate((5, 4, 4, 3, 3))],
+        perfil(13, "DEL", 7.0, 8_000_000),
+        perfil(14, "DEL", 5.0, 6_000_000),
+        perfil(15, "DEL", 3.0, 4_000_000, delta_7d=-100_000),
+        perfil(16, "DEL", 1.0, 2_000_000),
+    ]
+
+
+def disponibilidad(jid=1, p_disponible=1.0, p_titular=None) -> PrediccionDisponibilidad:
+    """Disponibilidad de juguete: `p_titular` (y P(jugar)) por defecto igual a
+    `p_disponible`."""
+    p_titular = p_disponible if p_titular is None else p_titular
+    return PrediccionDisponibilidad(
+        jid, p_disponible, p_titular, p_titular, 80, 1.0, ()
+    )
+
+
+def situacion(mis, *, saldo=1_000_000, saldo_futuro=..., **cambios) -> Situacion:
+    """Mi situación (manager 99) con la plantilla `mis` (perfiles). El saldo futuro
+    es el actual salvo que se indique; `cambios` rellena cualquier otro campo."""
+    return Situacion(
+        CORTE,
+        mi_id=99,
+        mis_jugadores=tuple(p.jugador_id for p in mis),
+        saldo=saldo,
+        saldo_futuro=saldo if saldo_futuro is ... else saldo_futuro,
+        **cambios,
+    )
+
+
+def contexto_de(perfiles, *, nombre="J{}", extras=(), **cambios) -> Features:
+    """Contexto con un delantero genérico por cada perfil (misma posición e id)."""
+    return contexto(
+        [
+            features_jugador(
+                jugador_id=p.jugador_id,
+                nombre=nombre.format(p.jugador_id),
+                posicion=p.posicion,
+            )
+            for p in perfiles
+        ]
+        + list(extras),
+        **cambios,
+    )
+
+
+def liga(eventos=(), rivales=None, activos=(RIVAL, OTRO, TERCERO)) -> DatosLiga:
+    """Liga con yo (99) y los managers `activos`; `rivales`: manager → jugadores."""
+    managers = [{"id": 99, "nombre": "Yo", "es_yo": True}]
+    managers += [{"id": m, "nombre": f"M{m}", "es_yo": False} for m in activos]
+    return DatosLiga(
+        managers=tuple(managers),
+        eventos=tuple(eventos),
+        jugadores_rivales={m: tuple(js) for m, js in (rivales or {}).items()},
+    )
+
+
+def modelo(distancias=None) -> ModeloRivales:
+    """Modelo de rivales neutro; `distancias`: manager → puntos de diferencia."""
+    distancias = distancias or {}
+    perfiles = {
+        m: PerfilRival(m, 0, 1.08, 0.1, 0.0, {}, None, distancias.get(m), 0.0)
+        for m in (RIVAL, OTRO, TERCERO)
+    }
+    return ModeloRivales(perfiles, 1.08, 0.1, 0, 0.0, {RIVAL: "Rival"})
+
+
+def rec(tipo, accion, importe=None, jid=100) -> Recomendacion:
+    """Una recomendación mínima, para probar qué hace cada una sobre el plan."""
+    return Recomendacion(tipo, accion, jid, importe, 1.0, 1.0, (), {})
+
+
+AYER = timedelta(hours=20)  # CORTE − 20 h: ayer en Madrid
+HACE_UN_RATO = timedelta(hours=2)  # hoy en Madrid
+
+
+def clausulazo(eid, comprador, vendedor, antes=AYER, jugador=500):
+    """Evento del feed: un clausulazo de `comprador` a `vendedor` hace `antes`."""
+    return {
+        "evento_id": eid,
+        "jugador_id": jugador,
+        "fecha": CORTE - antes,
+        "tipo": "clausulazo",
+        "comprador_id": comprador,
+        "vendedor_id": vendedor,
+        "precio": 9_000_000,
+    }
+
+
+def puja(importe, jid=100) -> Recomendacion:
+    return rec("puja", "pujar", importe, jid)
+
+
+def plan_de(sit: Situacion, *recomendaciones, config=CONFIG_MODELOS) -> PlanDia:
+    """El plan del día de `sit` tras aplicar `recomendaciones` (p. ej. pujas)."""
+    return plan_inicial(sit, config).con(recomendaciones)
+
+
+# --- Motor entero: una mini-liga de 15 jugadores ---------------------------------
+
+CONFIG_MOTOR = {**CONFIG, **CONFIG_MODELOS}
+POSICIONES = ["POR"] * 2 + ["DEF"] * 5 + ["MED"] * 5 + ["DEL"] * 3  # ids 1-15
+NOMBRES = {i + 1: f"Jugador {i + 1}" for i in range(15)}
+# Puntos por jornada de cada jugador (el resto, 4): 13 es el mejor delantero.
+PUNTOS = {13: 7, 14: 5}
+VALOR = {14: 3_000_000}  # el resto vale 6M (x2); 13 vale 4,99M y sube (x3 → x2)
+
+
+def _valores(jid, sube):
+    if jid == 13 and sube:
+        serie = [4_990_000 / 1.02 ** (7 - i) for i in range(8)]
+    else:
+        serie = [4_990_000 if jid == 13 else VALOR.get(jid, 6_000_000)] * 8
+    return [
+        {"jugador_id": jid, "fecha": date(2026, 10, 11 + i), "valor": round(v)}
+        for i, v in enumerate(serie)
+    ]
+
+
+def mini_liga(sube=True, estados=()) -> DatosMotor:
+    """15 jugadores del equipo 10, 7 jornadas jugadas y 4 por jugar (8-11)."""
+    jugadores = [
+        {
+            "jugador_id": i + 1,
+            "nombre": NOMBRES[i + 1],
+            "posicion": pos,
+            "equipo_id": 10,
+        }
+        for i, pos in enumerate(POSICIONES)
+    ]
+    jornadas = [
+        {"jornada_id": 100 + k, "numero": k, "inicio": inicio(k), "fin": fin(k)}
+        for k in range(1, 13)
+    ]
+    calendario = [
+        {
+            "jornada_id": 100 + k,
+            "equipo_id": 10,
+            "rival_id": 40 + k,
+            "inicio": inicio(k),
+            "local": True,
+        }
+        for k in range(8, 12)
+    ]
+    puntos = [
+        {
+            "jugador_id": j["jugador_id"],
+            "jornada_id": 100 + k,
+            "numero": k,
+            "puntos": PUNTOS.get(j["jugador_id"], 4),
+            "jugo": True,
+            "titular": True,
+            "lesionado": False,
+            "rival_id": 20 + k,
+        }
+        for j in jugadores
+        for k in range(1, 8)
+    ]
+    valores = [v for j in jugadores for v in _valores(j["jugador_id"], sube)]
+    return DatosMotor(
+        jugadores=jugadores,
+        jornadas=jornadas,
+        calendario=calendario,
+        puntos=puntos,
+        valores=valores,
+        estados=list(estados),
+    )
+
+
+def situacion_motor(**cambios) -> Situacion:
+    base = {
+        "fecha_corte": CORTE,
+        "mi_id": 99,
+        "mis_jugadores": tuple(range(1, 16)),
+        "saldo": 5_000_000,
+        "saldo_futuro": 5_000_000,
+        "mis_puntos": 100,
+        "puntos_lider": 112,
+        "proxima_jornada": JornadaProxima(108, 8, inicio(8)),
+        "datos_leidos_en": CORTE - timedelta(hours=2),
+    }
+    return Situacion(**{**base, **cambios})
+
+
+def motor(datos=None, sit=None, config=CONFIG_MOTOR, ayer=None):
+    return ejecutar_motor(
+        datos or mini_liga(), ayer, sit or situacion_motor(), config, CORTE
+    )
+
+
+def liga_con_fichable() -> DatosMotor:
+    """La mini-liga más un delantero (id 16) mejor que los míos, que no es mío."""
+    datos = mini_liga()
+    datos.jugadores.append(
+        {"jugador_id": 16, "nombre": "Fichable", "posicion": "DEL", "equipo_id": 10}
+    )
+    datos.puntos += [
+        {
+            "jugador_id": 16,
+            "jornada_id": 100 + k,
+            "numero": k,
+            "puntos": 9,
+            "jugo": True,
+            "titular": True,
+            "lesionado": False,
+            "rival_id": 20 + k,
+        }
+        for k in range(1, 8)
+    ]
+    datos.valores += _valores(16, False)
+    return datos
+
+
+def oferta_fichable(vendedor=None):
+    return {
+        "jugador_id": 16,
+        "precio_salida": 5_000_000,
+        "valor": 6_000_000,
+        "vendedor_id": vendedor,
+        "fecha_cierre": CORTE + timedelta(hours=10),
+    }
+
+
+def con_mercado(*ofertas, saldo=30_000_000, **cambios):
+    return situacion_motor(
+        saldo=saldo, saldo_futuro=saldo, mercado=tuple(ofertas), **cambios
+    )
+
+
+def oferta_por(jid, importe, oid=1, ofertante=5):
+    return {
+        "oferta_id": oid,
+        "jugador_id": jid,
+        "ofertante_id": ofertante,
+        "importe": importe,
+        "tipo": "normal",
+        "dias_cesion": 0,
+        "trueque": (),
+        "publica": False,
+        "caduca": None,
+        "vista_en": CORTE - timedelta(hours=1),
+    }
+
+
+def con_liga(*, rival_posee=(), puntos_rival=112, **cambios):
+    """Un rival (id 5) a 12 pts de mí (directo) salvo que se aleje con `puntos_rival`;
+    `rival_posee`: ids de jugadores suyos."""
+    liga = DatosLiga(
+        managers=(
+            {"id": 99, "nombre": "Yo", "es_yo": True},
+            {"id": 5, "nombre": "Rival", "es_yo": False},
+        ),
+        puntos={99: 100, 5: puntos_rival},
+        jugadores_rivales={
+            5: tuple(
+                {
+                    "jugador_id": jid,
+                    "posicion": "DEL",
+                    "protegido_hasta": CORTE - timedelta(days=1),
+                }
+                for jid in rival_posee
+            )
+        },
+    )
+    return situacion_motor(liga=liga, **cambios)
+
+
+def clausula_de(jid, floor=6_000_000) -> dict:
+    return {
+        "jugador_id": jid,
+        "valor": floor,
+        "clausula": round(floor * 1.5),
+        "clausula_floor": floor,
+        "clausula_multiplicador": 1.5,
+        "clausula_paso": 0,
+        "escudo": False,
+        "protegido_hasta": CORTE - timedelta(days=1),
+    }
+
+
+# En los escenarios de cláusulas D5 no sugiere ofertas a rivales: si no, propondría
+# ofrecer por el 16 (más barato si el rival acepta) y ya no se probaría el clausulazo.
+CONFIG_CLAUSULAS = deepcopy(CONFIG_MOTOR)
+CONFIG_CLAUSULAS["ofertas"]["max_sugerencias"] = 0
+
+
+def con_clausulas(*, eventos=None, hoy_me_clausulan=False, **cambios):
+    """Rival 5 con el 16 (floor 3M: cláusula 4,5M, a precio de ganga). Mi 14 tiene
+    floor 3M (cláusula 4,5M) pero para mí vale 10M; el resto, floor 6M."""
+    eventos = [clausulazo(i, 5, 6, antes=timedelta(days=2 + i)) for i in range(9)]
+    if hoy_me_clausulan:
+        eventos.append(clausulazo(99, 5, 99, antes=HACE_UN_RATO))
+    else:
+        eventos.append(clausulazo(99, 5, 99))  # ayer
+    liga = DatosLiga(
+        managers=(
+            {"id": 99, "nombre": "Yo", "es_yo": True},
+            {"id": 5, "nombre": "Rival", "es_yo": False},
+        ),
+        puntos={99: 100, 5: 300},
+        eventos=tuple(eventos),
+        jugadores_rivales={
+            5: (
+                {
+                    "jugador_id": 16,
+                    "posicion": "DEL",
+                    **clausula_de(16, 3_000_000),
+                },
+            )
+        },
+    )
+    mis = tuple(
+        clausula_de(j, 3_000_000 if j == 14 else 6_000_000) for j in range(1, 16)
+    )
+    return situacion_motor(
+        liga=liga,
+        saldo=30_000_000,
+        saldo_futuro=30_000_000,
+        mis_clausulas=mis,
+        **cambios,
+    )
+
+
+# --- Mercado (D1) ---------------------------------------------------------------
+
+
+def oferta_mercado(jid, salida=3_000_000, valor=3_000_000, vendedor=None):
+    return {
+        "jugador_id": jid,
+        "precio_salida": salida,
+        "valor": valor,
+        "vendedor_id": vendedor,
+        "fecha_cierre": CORTE + timedelta(hours=10),
+    }
+
+
+def delantero(jid, ep=6.0, valor=3_000_000, **cambios):
+    """Un delantero mejor que los míos: entra en el once y puede ser capitán."""
+    return perfil(jid, "DEL", ep, valor, **cambios)
+
+
+def correr_compras(
+    ofertas,
+    perfiles,
+    *,
+    saldo=40_000_000,
+    saldo_futuro=...,
+    mis=None,
+    config=CONFIG_MODELOS,
+    modelo=None,
+    riesgos=None,
+):
+    mis = mi_plantilla() if mis is None else mis
+    sit = situacion(mis, saldo=saldo, saldo_futuro=saldo_futuro, mercado=tuple(ofertas))
+    feats = contexto_de(perfiles.values(), nombre="Fichable {}")
+    return recomendar_compras(
+        sit, perfiles, list(mis), feats, PRECIO, config, plan_inicial(sit, config),
+        modelo, riesgos,
+    )  # fmt: skip

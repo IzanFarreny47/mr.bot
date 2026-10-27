@@ -1,7 +1,7 @@
 import json
 import random
 from copy import deepcopy
-from datetime import timedelta
+from dataclasses import replace
 from itertools import combinations
 
 import pytest
@@ -16,66 +16,24 @@ from logic.compras import (
     recomendar_compras,
     rejilla_pujas,
 )
-from logic.features import PartidoFuturo, Situacion
+from logic.features import PartidoFuturo
+from logic.plan import plan_inicial
 from logic.risk import PrediccionRiesgo
-from logic.valuation import PerfilJugador, precio_punto
+from logic.valuation import PerfilJugador
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import CORTE, contexto, features_jugador
-from tests.test_valuation import mi_plantilla, perfil
+from tests.builders import (
+    PRECIO,
+    contexto,
+    correr_compras,
+    delantero,
+    features_jugador,
+    mi_plantilla,
+    oferta_mercado,
+    perfil,
+    situacion,
+)
 
-PRECIO = precio_punto(CONFIG, 5, None)  # 250.000 € por punto
 MIS = mi_plantilla()  # 18 jugadores, ids 1-18
-
-
-def oferta(jid, salida=3_000_000, valor=3_000_000, vendedor=None):
-    return {
-        "jugador_id": jid,
-        "precio_salida": salida,
-        "valor": valor,
-        "vendedor_id": vendedor,
-        "fecha_cierre": CORTE + timedelta(hours=10),
-    }
-
-
-def delantero(jid, ep=6.0, valor=3_000_000, **cambios):
-    """Un delantero mejor que los míos: entra en el once y puede ser capitán."""
-    return perfil(jid, "DEL", ep, valor, **cambios)
-
-
-def correr(
-    ofertas,
-    perfiles,
-    *,
-    saldo=40_000_000,
-    saldo_futuro=...,
-    mis=MIS,
-    confianzas=None,
-    config=CONFIG,
-    modelo=None,
-    riesgos=None,
-):
-    sit = Situacion(
-        CORTE,
-        mi_id=99,
-        mis_jugadores=tuple(p.jugador_id for p in mis),
-        saldo=saldo,
-        saldo_futuro=saldo if saldo_futuro is ... else saldo_futuro,
-        mercado=tuple(ofertas),
-    )
-    feats = contexto(
-        [
-            features_jugador(jugador_id=j, nombre=f"Fichable {j}", posicion=p.posicion)
-            for j, p in perfiles.items()
-        ]
-    )
-    confianzas = confianzas or dict.fromkeys(perfiles, 1.0)
-    return recomendar_compras(
-        sit, perfiles, list(mis), feats, confianzas, PRECIO, config, modelo, riesgos
-    )
-
-
-def pujas(resultado):
-    return [r for r in resultado.recomendaciones if r.tipo == "puja"]
 
 
 def compra(jid, puja, beneficio):
@@ -90,18 +48,18 @@ def compra(jid, puja, beneficio):
 
 def test_nunca_deja_el_saldo_proyectado_en_negativo_aunque_haya_varias_buenas():
     perfiles = {j: delantero(j) for j in (20, 21, 22, 23)}
-    ofertas = [oferta(j) for j in perfiles]
+    ofertas = [oferta_mercado(j) for j in perfiles]
     for saldo in (3_000_000, 6_500_000, 8_000_000, 11_000_000, 14_000_000):
-        r = correr(ofertas, perfiles, saldo=saldo)
-        total = sum(p.importe for p in pujas(r))
+        r = correr_compras(ofertas, perfiles, saldo=saldo)
+        total = sum(p.importe for p in r.pujas)
         assert saldo - total >= 0
         assert total <= saldo - CONFIG["mercado"]["reserva_minima"]
 
 
 def test_puja_sugerida_no_supera_la_maxima_ni_el_saldo_menos_la_reserva():
     perfiles = {20: delantero(20, valor=3_000_000)}
-    r = correr([oferta(20)], perfiles, saldo=5_000_000)
-    (p,) = pujas(r)
+    r = correr_compras([oferta_mercado(20)], perfiles, saldo=5_000_000)
+    (p,) = r.pujas
     disponible = 5_000_000 - CONFIG["mercado"]["reserva_minima"]
     assert p.detalle["precio_salida"] <= p.importe <= p.detalle["puja_maxima"]
     assert p.detalle["puja_maxima"] <= disponible
@@ -109,8 +67,10 @@ def test_puja_sugerida_no_supera_la_maxima_ni_el_saldo_menos_la_reserva():
 
 def test_usa_el_saldo_futuro_si_lo_hay():
     perfiles = {20: delantero(20)}
-    r = correr([oferta(20)], perfiles, saldo=40_000_000, saldo_futuro=1_500_000)
-    assert pujas(r) == []
+    r = correr_compras(
+        [oferta_mercado(20)], perfiles, saldo=40_000_000, saldo_futuro=1_500_000
+    )
+    assert r.pujas == ()
     assert r.recomendaciones[0].detalle["motivo"].startswith("Sin saldo disponible")
 
 
@@ -119,8 +79,8 @@ def test_limite_de_exposicion_por_jugador():
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["max_exposicion_jugador"] = 0.03
     patrimonio = 40_000_000 + sum(p.valor for p in MIS)
-    r = correr([oferta(20)], perfiles, config=cfg)
-    (p,) = pujas(r)
+    r = correr_compras([oferta_mercado(20)], perfiles, config=cfg)
+    (p,) = r.pujas
     assert p.detalle["puja_maxima"] == int(0.03 * patrimonio)
     assert p.importe <= p.detalle["puja_maxima"]
 
@@ -128,7 +88,7 @@ def test_limite_de_exposicion_por_jugador():
 def test_sin_plazas_libres_no_puja_y_dice_por_que():
     perfiles = {20: delantero(20)}
     llena = [*MIS, *[perfil(100 + i, "DEF", 4.0) for i in range(25 - len(MIS))]]
-    r = correr([oferta(20)], perfiles, mis=llena)
+    r = correr_compras([oferta_mercado(20)], perfiles, mis=llena)
     (rec,) = r.recomendaciones
     assert (rec.tipo, rec.accion) == ("mercado", "no_pujar")
     assert "plazas" in rec.detalle["motivo"]
@@ -138,27 +98,30 @@ def test_sin_plazas_libres_no_puja_y_dice_por_que():
 def test_mercado_sin_nada_util_no_puja_y_dice_por_que():
     # Un portero más no mejora el once ni sube: el precio de salida no compensa.
     perfiles = {20: perfil(20, "POR", 0.0, 3_000_000, p=0.0)}
-    r = correr([oferta(20, salida=3_000_000)], perfiles)
+    r = correr_compras([oferta_mercado(20, salida=3_000_000)], perfiles)
     (rec,) = r.recomendaciones
     assert rec.accion == "no_pujar"
     assert "Nada mejora tu once" in rec.detalle["motivo"]
-    assert r.contexto[0]["jugador_id"] == 20
-    assert "motivo" in r.contexto[0]
+    assert r.inputs["contexto"][0]["jugador_id"] == 20
+    assert "motivo" in r.inputs["contexto"][0]
 
 
 def test_mercado_vacio_o_sin_saldo_conocido_tiene_su_motivo():
-    vacio = correr([], {})
+    vacio = correr_compras([], {})
     assert "No hay jugadores" in vacio.recomendaciones[0].detalle["motivo"]
-    sin_saldo = correr([oferta(20)], {20: delantero(20)}, saldo=None)
+    sin_saldo = correr_compras([oferta_mercado(20)], {20: delantero(20)}, saldo=None)
     assert sin_saldo.recomendaciones[0].detalle["motivo"] == "No se conoce tu saldo"
 
 
 def test_confianza_baja_recorta_la_puja_maxima_un_20_por_ciento():
     j, p = features_jugador(jugador_id=20, nombre="X"), delantero(20)
     f = contexto([j])
-    args = (oferta(20), p, j, f)
-    alta = evaluar_oferta(*args, 0.9, MIS, PRECIO, 10**9, CONFIG)
-    baja = evaluar_oferta(*args, 0.3, MIS, PRECIO, 10**9, CONFIG)
+    alta = evaluar_oferta(
+        oferta_mercado(20), replace(p, confianza=0.9), j, f, MIS, PRECIO, 10**9, CONFIG
+    )
+    baja = evaluar_oferta(
+        oferta_mercado(20), replace(p, confianza=0.3), j, f, MIS, PRECIO, 10**9, CONFIG
+    )
     assert baja.puja_maxima == pytest.approx(alta.puja_maxima * 0.8, abs=1)
     textos = [f.descripcion for f in baja.factores]
     assert any("Pocos datos: puja máxima recortada un 20 %" in t for t in textos)
@@ -167,33 +130,28 @@ def test_confianza_baja_recorta_la_puja_maxima_un_20_por_ciento():
 
 def test_no_propone_un_jugador_que_vendo_yo_ni_uno_que_ya_tengo():
     perfiles = {20: delantero(20), 21: delantero(21), 1: delantero(1)}
-    ofertas = [oferta(20, vendedor=99), oferta(21), oferta(1)]
-    r = correr(ofertas, perfiles)
-    assert [p.jugador_id for p in pujas(r)] == [21]
+    ofertas = [oferta_mercado(20, vendedor=99), oferta_mercado(21), oferta_mercado(1)]
+    r = correr_compras(ofertas, perfiles)
+    assert [p.jugador_id for p in r.pujas] == [21]
 
 
 def test_jugador_sin_features_se_ignora():
     perfiles = {20: delantero(20), 77: delantero(77)}
-    sit = Situacion(
-        CORTE,
-        mi_id=99,
-        mis_jugadores=tuple(p.jugador_id for p in MIS),
-        saldo=40_000_000,
-        saldo_futuro=40_000_000,
-        mercado=(oferta(20), oferta(77)),
+    sit = situacion(
+        MIS, saldo=40_000_000, mercado=(oferta_mercado(20), oferta_mercado(77))
     )
     feats = contexto([features_jugador(jugador_id=20, nombre="X")])
     r = recomendar_compras(
-        sit, perfiles, list(MIS), feats, {20: 1.0, 77: 1.0}, PRECIO, CONFIG
+        sit, perfiles, list(MIS), feats, PRECIO, CONFIG, plan_inicial(sit, CONFIG)
     )
-    assert [p.jugador_id for p in pujas(r)] == [20]
+    assert [p.jugador_id for p in r.pujas] == [20]
 
 
 # --- Puja sugerida, clasificación -----------------------------------------------------
 
 
 def test_la_puja_sugerida_maximiza_el_beneficio_en_la_rejilla():
-    o = oferta(20, salida=3_005_000)
+    o = oferta_mercado(20, salida=3_005_000)
     valor_justo, maxima = 6_000_000, 5_000_000
     x, p, beneficio = mejor_puja(o, valor_justo, maxima, CONFIG)
     rejilla = rejilla_pujas(3_005_000, maxima, 10_000)
@@ -208,12 +166,12 @@ def test_la_puja_sugerida_maximiza_el_beneficio_en_la_rejilla():
 
 def test_sin_rejilla_si_la_maxima_no_llega_al_precio_de_salida():
     assert rejilla_pujas(3_000_000, 2_999_999, 10_000) == []
-    assert mejor_puja(oferta(20), 6_000_000, 2_000_000, CONFIG) is None
+    assert mejor_puja(oferta_mercado(20), 6_000_000, 2_000_000, CONFIG) is None
 
 
 def test_la_compra_evaluada_cumple_los_invariantes():
     perfiles = {20: delantero(20)}
-    (p,) = pujas(correr([oferta(20)], perfiles))
+    (p,) = correr_compras([oferta_mercado(20)], perfiles).pujas
     d = p.detalle
     assert p.accion == "pujar"
     assert p.score == pytest.approx(d["p_ganar"] * (d["valor_justo"] - p.importe))
@@ -241,16 +199,19 @@ def test_los_umbrales_de_clasificacion_salen_de_config():
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["umbral_compra_clara"] = 10**12
     cfg["mercado"]["umbral_interesante"] = 1
-    (p,) = pujas(correr([oferta(20)], {20: delantero(20)}, config=cfg))
+    (p,) = correr_compras([oferta_mercado(20)], {20: delantero(20)}, config=cfg).pujas
     assert p.detalle["clasificacion"] == "interesante"
     cfg["mercado"]["umbral_interesante"] = 10**12
-    assert pujas(correr([oferta(20)], {20: delantero(20)}, config=cfg)) == []
+    assert (
+        correr_compras([oferta_mercado(20)], {20: delantero(20)}, config=cfg).pujas
+        == ()
+    )
 
 
 def test_las_pujas_salen_ordenadas_por_beneficio():
     perfiles = {20: delantero(20, ep=6.0), 21: delantero(21, ep=8.0)}
-    r = correr([oferta(20), oferta(21)], perfiles)
-    scores = [p.score for p in pujas(r)]
+    r = correr_compras([oferta_mercado(20), oferta_mercado(21)], perfiles)
+    scores = [p.score for p in r.pujas]
     assert len(scores) == 2
     assert scores == sorted(scores, reverse=True)
 
@@ -258,10 +219,10 @@ def test_las_pujas_salen_ordenadas_por_beneficio():
 # --- Tipos ---------------------------------------------------------------------------
 
 
-def _evaluar(p, j, feats=None, conf=1.0):
+def _evaluar(p, j, feats=None):
     f = feats or contexto([j])
-    o = oferta(p.jugador_id, salida=2_000_000)
-    return evaluar_oferta(o, p, j, f, conf, MIS, PRECIO, 10**9, CONFIG)
+    o = oferta_mercado(p.jugador_id, salida=2_000_000)
+    return evaluar_oferta(o, p, j, f, MIS, PRECIO, 10**9, CONFIG)
 
 
 def _sin_aporte(jid, delta_7d=0, valor=3_000_000):
@@ -327,9 +288,11 @@ def test_tipo_calendario_con_rivales_faciles():
 
 def test_sin_tipo_concreto_es_una_oportunidad():
     p = _sin_aporte(20)
-    o = oferta(20, salida=1_000_000)  # muy barato: merece la pena aunque no puntúe
+    o = oferta_mercado(
+        20, salida=1_000_000
+    )  # muy barato: merece la pena aunque no puntúe
     j = features_jugador(jugador_id=20, nombre="X")
-    c = evaluar_oferta(o, p, j, contexto([j]), 1.0, MIS, PRECIO, 10**9, CONFIG)
+    c = evaluar_oferta(o, p, j, contexto([j]), MIS, PRECIO, 10**9, CONFIG)
     assert c.tipos == ("oportunidad",)
 
 
@@ -354,7 +317,9 @@ def test_el_paso_de_puja_sale_de_config():
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["paso_puja"] = 250_000
     perfiles = {20: delantero(20)}
-    (p,) = pujas(correr([oferta(20, salida=3_100_000)], perfiles, config=cfg))
+    (p,) = correr_compras(
+        [oferta_mercado(20, salida=3_100_000)], perfiles, config=cfg
+    ).pujas
     assert p.importe == 3_100_000 or p.importe % 250_000 == 0
 
 
@@ -362,33 +327,33 @@ def test_la_competencia_sale_de_config():
     perfiles = {20: delantero(20)}
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["p_sin_pujas"] = 1.0  # nadie más puja: con la salida basta
-    (p,) = pujas(correr([oferta(20)], perfiles, config=cfg))
+    (p,) = correr_compras([oferta_mercado(20)], perfiles, config=cfg).pujas
     assert p.importe == 3_000_000
     assert p.detalle["p_ganar"] == pytest.approx(1.0)
 
 
 def test_el_margen_y_la_reserva_salen_de_config():
     perfiles = {20: delantero(20)}
-    (base,) = pujas(correr([oferta(20)], perfiles))
+    (base,) = correr_compras([oferta_mercado(20)], perfiles).pujas
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["margen_seguridad"] = 0.5
-    (menos,) = pujas(correr([oferta(20)], perfiles, config=cfg))
+    (menos,) = correr_compras([oferta_mercado(20)], perfiles, config=cfg).pujas
     assert menos.detalle["puja_maxima"] < base.detalle["puja_maxima"]
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["reserva_minima"] = 39_000_000
-    assert pujas(correr([oferta(20)], perfiles, config=cfg)) == []
+    assert correr_compras([oferta_mercado(20)], perfiles, config=cfg).pujas == ()
 
 
 def test_top_n_informe_limita_el_contexto():
     perfiles = {j: perfil(j, "POR", 0.0, 3_000_000, p=0.0) for j in range(20, 30)}
     cfg = deepcopy(CONFIG)
     cfg["mercado"]["top_n_informe"] = 3
-    r = correr([oferta(j) for j in perfiles], perfiles, config=cfg)
-    assert len(r.contexto) == 3
+    r = correr_compras([oferta_mercado(j) for j in perfiles], perfiles, config=cfg)
+    assert len(r.inputs["contexto"]) == 3
 
 
 def test_el_inputs_se_puede_guardar_como_json():
-    r = correr([oferta(20)], {20: delantero(20)})
+    r = correr_compras([oferta_mercado(20)], {20: delantero(20)})
     guardado = json.loads(json.dumps(r.inputs))
     assert guardado["pujas"][0]["jugador_id"] == 20
     assert guardado["plazas_libres"] == 7
@@ -453,16 +418,16 @@ def test_la_mochila_sin_hueco_o_sin_saldo_no_elige_nada():
 def test_con_varias_buenas_se_respetan_las_plazas_libres():
     perfiles = {j: delantero(j) for j in (20, 21, 22, 23)}
     mis = [*MIS, *[perfil(100 + i, "DEF", 4.0) for i in range(5)]]  # 23: 2 plazas
-    r = correr([oferta(j) for j in perfiles], perfiles, mis=mis)
-    assert len(pujas(r)) == 2
+    r = correr_compras([oferta_mercado(j) for j in perfiles], perfiles, mis=mis)
+    assert len(r.pujas) == 2
 
 
 def test_las_pujas_combinadas_se_valoran_en_conjunto():
     # Dos delanteros baratos y buenos: por separado los dos serían mi capitán x3,
     # pero juntos solo uno puede serlo, así que el segundo vale menos.
-    sola = pujas(correr([oferta(20)], {20: delantero(20)}))
+    sola = correr_compras([oferta_mercado(20)], {20: delantero(20)}).pujas
     perfiles = {20: delantero(20), 21: delantero(21)}
-    juntas = pujas(correr([oferta(20), oferta(21)], perfiles))
+    juntas = correr_compras([oferta_mercado(20), oferta_mercado(21)], perfiles).pujas
     assert len(sola) == 1 and len(juntas) == 2
     primera, segunda = sorted(juntas, key=lambda r: -r.score)
     assert primera.score == pytest.approx(sola[0].score)
@@ -480,11 +445,13 @@ def riesgo(jid, total, **componentes):
 
 def test_el_riesgo_recorta_la_puja_maxima_con_lambda():
     perfiles = {20: delantero(20, valor=3_000_000)}
-    (normal,) = pujas(correr([oferta(20)], perfiles))
-    r = correr(
-        [oferta(20)], perfiles, riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)}
+    (normal,) = correr_compras([oferta_mercado(20)], perfiles).pujas
+    r = correr_compras(
+        [oferta_mercado(20)],
+        perfiles,
+        riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)},
     )
-    (arriesgada,) = pujas(r)
+    (arriesgada,) = r.pujas
     # lambda 0,3 × riesgo 0,5 = 15 % menos
     assert arriesgada.detalle["puja_maxima"] == int(
         normal.detalle["puja_maxima"] * 0.85
@@ -496,10 +463,12 @@ def test_el_riesgo_recorta_la_puja_maxima_con_lambda():
 
 def test_explica_el_recorte_por_riesgo():
     perfiles = {20: delantero(20, valor=3_000_000)}
-    r = correr(
-        [oferta(20)], perfiles, riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)}
+    r = correr_compras(
+        [oferta_mercado(20)],
+        perfiles,
+        riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)},
     )
-    (p,) = pujas(r)
+    (p,) = r.pujas
     texto = "Riesgo alto (lesión, rol): puja máxima −15 %"
     assert p.detalle["texto_riesgo"] == texto
     assert texto in [f.descripcion for f in p.factores]
@@ -508,16 +477,18 @@ def test_explica_el_recorte_por_riesgo():
 
 def test_un_riesgo_despreciable_no_recorta_nada_apreciable_ni_se_menciona():
     perfiles = {20: delantero(20, valor=3_000_000)}
-    r = correr([oferta(20)], perfiles, riesgos={20: riesgo(20, 0.01, rol=0.1)})
-    (p,) = pujas(r)
+    r = correr_compras(
+        [oferta_mercado(20)], perfiles, riesgos={20: riesgo(20, 0.01, rol=0.1)}
+    )
+    (p,) = r.pujas
     assert p.detalle["texto_riesgo"] is None
     assert not any("Riesgo" in f.descripcion for f in p.factores)
 
 
 def test_sin_riesgo_la_puja_no_cambia():
     perfiles = {20: delantero(20, valor=3_000_000)}
-    (a,) = pujas(correr([oferta(20)], perfiles))
-    (b,) = pujas(correr([oferta(20)], perfiles, riesgos={}))
+    (a,) = correr_compras([oferta_mercado(20)], perfiles).pujas
+    (b,) = correr_compras([oferta_mercado(20)], perfiles, riesgos={}).pujas
     assert a.detalle == b.detalle
     assert a.detalle["riesgo"] == 0.0
 
@@ -526,6 +497,8 @@ def test_lambda_sale_de_config():
     perfiles = {20: delantero(20, valor=3_000_000)}
     otra = deepcopy(CONFIG)
     otra["riesgo"]["lambda"] = 0.6
-    r = correr([oferta(20)], perfiles, config=otra, riesgos={20: riesgo(20, 0.5)})
-    (p,) = pujas(r)
+    r = correr_compras(
+        [oferta_mercado(20)], perfiles, config=otra, riesgos={20: riesgo(20, 0.5)}
+    )
+    (p,) = r.pujas
     assert p.detalle["recorte_riesgo"] == pytest.approx(0.3)

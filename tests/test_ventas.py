@@ -6,10 +6,9 @@ from itertools import combinations
 
 import pytest
 
-from logic.features import PartidoFuturo, Situacion
-from logic.optimizer import mejores_onces
+from logic.features import PartidoFuturo
 from logic.rules import problemas_plantilla, validar_ventas
-from logic.valuation import candidatos_jornada, precio_punto
+from logic.valuation import ep_mejor_once, precio_punto
 from logic.ventas import (
     ANTES_ACTUALIZACION,
     EN_MERCADO,
@@ -22,27 +21,23 @@ from logic.ventas import (
     vender_para,
 )
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import CORTE, contexto, features_jugador
-from tests.test_valuation import mi_plantilla, perfil
+from tests.builders import (
+    PRECIO,
+    contexto,
+    contexto_de,
+    features_jugador,
+    mi_plantilla,
+    perfil,
+    plantilla_chica,
+    situacion,
+)
 
-PRECIO = precio_punto(CONFIG, 5, None)  # 250.000 € por punto, el dinero vale 1
 MIS = mi_plantilla((8.0, 6.0, 5.0, 1.0))  # 1-2 POR, 3-8 DEF, 9-14 MED, 15-18 DEL
 NEUTRAL = Senales(1.0, 0.9, 0.0, 0.0, False)
 
 
 def con(mis, jid, **cambios):
     return [replace(p, **cambios) if p.jugador_id == jid else p for p in mis]
-
-
-def situacion(mis, *, saldo=1_000_000, mercado=()):
-    return Situacion(
-        CORTE,
-        mi_id=99,
-        mis_jugadores=tuple(p.jugador_id for p in mis),
-        saldo=saldo,
-        saldo_futuro=saldo,
-        mercado=tuple(mercado),
-    )
 
 
 def correr(
@@ -374,34 +369,12 @@ def test_nunca_recomienda_una_venta_que_deje_la_plantilla_invalida(semilla):
 # --- Vender para conseguir X ---------------------------------------------------------
 
 
-def plantilla_chica():
-    """16 jugadores: 2 POR, 5 DEF, 5 MED, 4 DEL, con EP y valores distintos."""
-    return [
-        perfil(1, "POR", 5.0, 4_000_000),
-        perfil(2, "POR", 2.0, 3_000_000, delta_7d=-300_000),
-        *[perfil(3 + i, "DEF", ep, 5_000_000) for i, ep in enumerate((4, 4, 4, 3, 3))],
-        *[perfil(8 + i, "MED", ep, 5_000_000) for i, ep in enumerate((5, 4, 4, 3, 3))],
-        perfil(13, "DEL", 7.0, 8_000_000),
-        perfil(14, "DEL", 5.0, 6_000_000),
-        perfil(15, "DEL", 3.0, 4_000_000, delta_7d=-100_000),
-        perfil(16, "DEL", 1.0, 2_000_000),
-    ]
-
-
 def plan_para(mis, objetivo, *, saldo=1_000_000, mercado=(), config=CONFIG, excluir=()):
-    feats = contexto(
-        [
-            features_jugador(
-                jugador_id=p.jugador_id, nombre=f"J{p.jugador_id}", posicion=p.posicion
-            )
-            for p in mis
-        ]
-    )
     return vender_para(
         objetivo,
         situacion(mis, saldo=saldo, mercado=mercado),
         {p.jugador_id: p for p in mis},
-        feats,
+        contexto_de(mis),
         PRECIO,
         config,
         excluir,
@@ -442,13 +415,12 @@ def test_el_plan_elegido_es_el_de_menor_perdida_comparado_con_fuerza_bruta():
     falta = 9_000_000
     planes = plan_para(mis, 1_000_000 + falta)
 
-    def ep(plantilla, k):
-        onces = mejores_onces(candidatos_jornada(plantilla, k), CONFIG, n=1)
-        return onces[0].ep_total if onces else 0.0
-
     def perdida(vendidos):
         resto = [p for p in mis if p.jugador_id not in vendidos]
-        return sum(0.85**k * (ep(mis, k) - ep(resto, k)) for k in range(4))
+        return sum(
+            0.85**k * (ep_mejor_once(mis, k, CONFIG) - ep_mejor_once(resto, k, CONFIG))
+            for k in range(4)
+        )
 
     validos = []
     for n in range(1, CONFIG["venta"]["max_ventas_plan"] + 1):

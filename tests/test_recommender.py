@@ -4,98 +4,24 @@ from datetime import date, timedelta
 
 import pytest
 
-from logic.features import DatosLiga, DatosMotor, JornadaProxima, Situacion
+from logic.features import JornadaProxima
 from logic.optimizer import multiplicador_capitan
 from logic.recommender import ejecutar_motor
-from tests.builders import CONFIG, CORTE, fin, inicio
-from tests.builders import CONFIG_MODELOS as MODELOS
-
-CONFIG_MOTOR = {**CONFIG, **MODELOS}
-POSICIONES = ["POR"] * 2 + ["DEF"] * 5 + ["MED"] * 5 + ["DEL"] * 3  # ids 1-15
-NOMBRES = {i + 1: f"Jugador {i + 1}" for i in range(15)}
-# Puntos por jornada de cada jugador (el resto, 4): 13 es el mejor delantero.
-PUNTOS = {13: 7, 14: 5}
-VALOR = {14: 3_000_000}  # el resto vale 6M (x2); 13 vale 4,99M y sube (x3 → x2)
-
-
-def _valores(jid, sube):
-    if jid == 13 and sube:
-        serie = [4_990_000 / 1.02 ** (7 - i) for i in range(8)]
-    else:
-        serie = [4_990_000 if jid == 13 else VALOR.get(jid, 6_000_000)] * 8
-    return [
-        {"jugador_id": jid, "fecha": date(2026, 10, 11 + i), "valor": round(v)}
-        for i, v in enumerate(serie)
-    ]
-
-
-def mini_liga(sube=True, estados=()) -> DatosMotor:
-    """15 jugadores del equipo 10, 7 jornadas jugadas y 4 por jugar (8-11)."""
-    jugadores = [
-        {
-            "jugador_id": i + 1,
-            "nombre": NOMBRES[i + 1],
-            "posicion": pos,
-            "equipo_id": 10,
-        }
-        for i, pos in enumerate(POSICIONES)
-    ]
-    jornadas = [
-        {"jornada_id": 100 + k, "numero": k, "inicio": inicio(k), "fin": fin(k)}
-        for k in range(1, 13)
-    ]
-    calendario = [
-        {
-            "jornada_id": 100 + k,
-            "equipo_id": 10,
-            "rival_id": 40 + k,
-            "inicio": inicio(k),
-            "local": True,
-        }
-        for k in range(8, 12)
-    ]
-    puntos = [
-        {
-            "jugador_id": j["jugador_id"],
-            "jornada_id": 100 + k,
-            "numero": k,
-            "puntos": PUNTOS.get(j["jugador_id"], 4),
-            "jugo": True,
-            "titular": True,
-            "lesionado": False,
-            "rival_id": 20 + k,
-        }
-        for j in jugadores
-        for k in range(1, 8)
-    ]
-    valores = [v for j in jugadores for v in _valores(j["jugador_id"], sube)]
-    return DatosMotor(
-        jugadores=jugadores,
-        jornadas=jornadas,
-        calendario=calendario,
-        puntos=puntos,
-        valores=valores,
-        estados=list(estados),
-    )
-
-
-def situacion(**cambios) -> Situacion:
-    base = {
-        "fecha_corte": CORTE,
-        "mi_id": 99,
-        "mis_jugadores": tuple(range(1, 16)),
-        "saldo": 5_000_000,
-        "saldo_futuro": 5_000_000,
-        "mis_puntos": 100,
-        "puntos_lider": 112,
-        "proxima_jornada": JornadaProxima(108, 8, inicio(8)),
-        "datos_leidos_en": CORTE - timedelta(hours=2),
-    }
-    return Situacion(**{**base, **cambios})
-
-
-def motor(datos=None, sit=None, config=CONFIG_MOTOR, ayer=None):
-    return ejecutar_motor(datos or mini_liga(), ayer, sit or situacion(), config, CORTE)
+from tests.builders import (
+    CONFIG_CLAUSULAS,
+    CONFIG_MOTOR,
+    CORTE,
+    con_clausulas,
+    con_liga,
+    con_mercado,
+    inicio,
+    liga_con_fichable,
+    mini_liga,
+    motor,
+    oferta_fichable,
+    oferta_por,
+    situacion_motor,
+)
 
 
 def test_de_punta_a_punta_el_barato_que_no_cruza_5m_es_el_capitan():
@@ -153,7 +79,7 @@ def test_un_lesionado_nunca_se_alinea():
 
 
 def test_datos_no_frescos_no_recomienda_y_avisa():
-    sit = situacion(datos_leidos_en=CORTE - timedelta(hours=31))
+    sit = situacion_motor(datos_leidos_en=CORTE - timedelta(hours=31))
     r = motor(sit=sit)
     assert r.recomendaciones == ()
     assert r.once is None
@@ -162,18 +88,18 @@ def test_datos_no_frescos_no_recomienda_y_avisa():
 
 
 def test_sin_ninguna_lectura_no_recomienda():
-    r = motor(sit=situacion(datos_leidos_en=None))
+    r = motor(sit=situacion_motor(datos_leidos_en=None))
     assert r.recomendaciones == ()
     assert "No hay datos" in r.alertas[0]
 
 
 def test_sin_jornada_proxima_o_sin_plantilla_no_recomienda():
-    assert motor(sit=situacion(proxima_jornada=None)).recomendaciones == ()
-    assert motor(sit=situacion(mis_jugadores=())).recomendaciones == ()
+    assert motor(sit=situacion_motor(proxima_jornada=None)).recomendaciones == ()
+    assert motor(sit=situacion_motor(mis_jugadores=())).recomendaciones == ()
 
 
 def test_plantilla_corta_no_forma_once_y_lo_dice():
-    r = motor(sit=situacion(mis_jugadores=tuple(range(1, 9))))
+    r = motor(sit=situacion_motor(mis_jugadores=tuple(range(1, 9))))
     assert r.once is None
     assert r.recomendaciones == ()
     assert r.precio is not None
@@ -181,7 +107,7 @@ def test_plantilla_corta_no_forma_once_y_lo_dice():
 
 
 def test_plantilla_justa_de_14_jugadores_forma_un_once():
-    sit = situacion(mis_jugadores=tuple(range(2, 16)))  # sin el portero 1
+    sit = situacion_motor(mis_jugadores=tuple(range(2, 16)))  # sin el portero 1
     r = motor(sit=sit)
     assert r.once is not None
     assert 1 not in r.once.titulares
@@ -218,7 +144,7 @@ def test_no_mira_al_futuro():
 
 
 def test_el_precio_usa_el_numero_de_la_jornada_y_la_distancia():
-    sit = situacion(
+    sit = situacion_motor(
         proxima_jornada=JornadaProxima(115, 15, inicio(8)), puntos_lider=100
     )
     r = motor(sit=sit)
@@ -237,7 +163,7 @@ def test_las_horas_y_las_formaciones_salen_de_config():
 
 
 def test_jugador_desconocido_se_avisa_y_se_ignora():
-    sit = situacion(mis_jugadores=(*range(1, 16), 777))
+    sit = situacion_motor(mis_jugadores=(*range(1, 16), 777))
     r = motor(sit=sit)
     assert any("777" in a for a in r.alertas)
     assert r.once is not None
@@ -248,43 +174,6 @@ def test_es_determinista():
 
 
 # --- Mercado (D1) ---------------------------------------------------------------
-
-
-def liga_con_fichable() -> DatosMotor:
-    """La mini-liga más un delantero (id 16) mejor que los míos, que no es mío."""
-    datos = mini_liga()
-    datos.jugadores.append(
-        {"jugador_id": 16, "nombre": "Fichable", "posicion": "DEL", "equipo_id": 10}
-    )
-    datos.puntos += [
-        {
-            "jugador_id": 16,
-            "jornada_id": 100 + k,
-            "numero": k,
-            "puntos": 9,
-            "jugo": True,
-            "titular": True,
-            "lesionado": False,
-            "rival_id": 20 + k,
-        }
-        for k in range(1, 8)
-    ]
-    datos.valores += _valores(16, False)
-    return datos
-
-
-def oferta_fichable(vendedor=None):
-    return {
-        "jugador_id": 16,
-        "precio_salida": 5_000_000,
-        "valor": 6_000_000,
-        "vendedor_id": vendedor,
-        "fecha_cierre": CORTE + timedelta(hours=10),
-    }
-
-
-def con_mercado(*ofertas, saldo=30_000_000, **cambios):
-    return situacion(saldo=saldo, saldo_futuro=saldo, mercado=tuple(ofertas), **cambios)
 
 
 def test_sin_ofertas_dice_que_hoy_no_se_puja():
@@ -356,7 +245,7 @@ def test_con_saldo_suficiente_el_saldo_no_da_alertas():
 
 
 def test_saldo_negativo_da_alerta_urgente_con_plan_de_venta():
-    sit = situacion(saldo=-1_000_000, saldo_futuro=-1_000_000)
+    sit = situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000)
     r = motor(sit=sit)
     (urgente,) = (x for x in r.recomendaciones if x.tipo == "saldo")
     assert urgente.accion == "cubrir_saldo"
@@ -376,7 +265,9 @@ def test_las_pujas_recomendadas_entran_en_el_saldo_proyectado():
 
 
 def test_vender_para_un_objetivo_devuelve_los_planes():
-    r = ejecutar_motor(mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 8_000_000)
+    r = ejecutar_motor(
+        mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE, 8_000_000
+    )
     assert r.planes_venta
     assert r.planes_venta[0].jugadores == (1,)  # 5M + 6M ≥ 8M, sin tocar los mínimos
     assert motor().planes_venta == ()
@@ -390,44 +281,6 @@ def test_las_ventas_usan_la_config():
 
 
 # --- Ofertas directas (D5) ------------------------------------------------------------
-
-
-def oferta_por(jid, importe, oid=1, ofertante=5):
-    return {
-        "oferta_id": oid,
-        "jugador_id": jid,
-        "ofertante_id": ofertante,
-        "importe": importe,
-        "tipo": "normal",
-        "dias_cesion": 0,
-        "trueque": (),
-        "publica": False,
-        "caduca": None,
-        "vista_en": CORTE - timedelta(hours=1),
-    }
-
-
-def con_liga(*, rival_posee=(), puntos_rival=112, **cambios):
-    """Un rival (id 5) a 12 pts de mí (directo) salvo que se aleje con `puntos_rival`;
-    `rival_posee`: ids de jugadores suyos."""
-    liga = DatosLiga(
-        managers=(
-            {"id": 99, "nombre": "Yo", "es_yo": True},
-            {"id": 5, "nombre": "Rival", "es_yo": False},
-        ),
-        puntos={99: 100, 5: puntos_rival},
-        jugadores_rivales={
-            5: tuple(
-                {
-                    "jugador_id": jid,
-                    "posicion": "DEL",
-                    "protegido_hasta": CORTE - timedelta(days=1),
-                }
-                for jid in rival_posee
-            )
-        },
-    )
-    return situacion(liga=liga, **cambios)
 
 
 def test_recomienda_aceptar_una_oferta_buena_y_rechazar_una_mala():
@@ -459,7 +312,7 @@ def test_vender_a_un_rival_directo_cuesta_mas_y_puede_cambiar_la_recomendacion()
 
 
 def test_las_ofertas_aceptadas_cuentan_como_ingreso_en_el_saldo():
-    sin_ofertas = motor(sit=situacion(saldo=-1_000_000, saldo_futuro=-1_000_000))
+    sin_ofertas = motor(sit=situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000))
     assert [x.accion for x in sin_ofertas.recomendaciones if x.tipo == "saldo"] == [
         "cubrir_saldo"
     ]
@@ -523,74 +376,6 @@ def test_los_parametros_de_ofertas_salen_de_config():
 
 
 # --- Riesgo (M4) y cláusulas (D4) ----------------------------------------------------
-
-
-def clausula_de(jid, floor=6_000_000) -> dict:
-    return {
-        "jugador_id": jid,
-        "valor": floor,
-        "clausula": round(floor * 1.5),
-        "clausula_floor": floor,
-        "clausula_multiplicador": 1.5,
-        "clausula_paso": 0,
-        "escudo": False,
-        "protegido_hasta": CORTE - timedelta(days=1),
-    }
-
-
-def clausulazo(eid, antes, comprador=5, vendedor=6):
-    return {
-        "evento_id": eid,
-        "jugador_id": 500,
-        "fecha": CORTE - antes,
-        "tipo": "clausulazo",
-        "comprador_id": comprador,
-        "vendedor_id": vendedor,
-        "precio": 9_000_000,
-    }
-
-
-# En los escenarios de cláusulas D5 no sugiere ofertas a rivales: si no, propondría
-# ofrecer por el 16 (más barato si el rival acepta) y ya no se probaría el clausulazo.
-CONFIG_CLAUSULAS = deepcopy(CONFIG_MOTOR)
-CONFIG_CLAUSULAS["ofertas"]["max_sugerencias"] = 0
-
-
-def con_clausulas(*, eventos=None, hoy_me_clausulan=False, **cambios):
-    """Rival 5 con el 16 (floor 3M: cláusula 4,5M, a precio de ganga). Mi 14 tiene
-    floor 3M (cláusula 4,5M) pero para mí vale 10M; el resto, floor 6M."""
-    eventos = [clausulazo(i, timedelta(days=2 + i)) for i in range(9)]
-    if hoy_me_clausulan:
-        eventos.append(clausulazo(99, timedelta(hours=2), vendedor=99))
-    else:
-        eventos.append(clausulazo(99, timedelta(hours=20), vendedor=99))  # ayer
-    liga = DatosLiga(
-        managers=(
-            {"id": 99, "nombre": "Yo", "es_yo": True},
-            {"id": 5, "nombre": "Rival", "es_yo": False},
-        ),
-        puntos={99: 100, 5: 300},
-        eventos=tuple(eventos),
-        jugadores_rivales={
-            5: (
-                {
-                    "jugador_id": 16,
-                    "posicion": "DEL",
-                    **clausula_de(16, 3_000_000),
-                },
-            )
-        },
-    )
-    mis = tuple(
-        clausula_de(j, 3_000_000 if j == 14 else 6_000_000) for j in range(1, 16)
-    )
-    return situacion(
-        liga=liga,
-        saldo=30_000_000,
-        saldo_futuro=30_000_000,
-        mis_clausulas=mis,
-        **cambios,
-    )
 
 
 def clausulas(r, accion):
@@ -677,3 +462,10 @@ def test_el_plan_de_emergencia_no_incluye_al_jugador_de_una_oferta_aceptada():
     assert oferta.accion == "aceptar"
     (urgente,) = (x for x in r.recomendaciones if x.tipo == "saldo")
     assert 1 not in urgente.detalle["plan"]["jugadores"]
+
+
+def test_las_decisiones_encadenadas_dejan_un_plan_coherente():
+    # Pujas, blindaje y clausulazo a la vez: el plan del día no da avisos.
+    r = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
+    assert clausulas(r, "blindar") and clausulas(r, "clausular")
+    assert not [a for a in r.alertas if "Plan del día" in a]

@@ -5,10 +5,10 @@ import pytest
 
 import main
 from logic.recommender import ejecutar_motor
-from tests.builders import CORTE
-from tests.test_recommender import (
+from tests.builders import (
     CONFIG_CLAUSULAS,
     CONFIG_MOTOR,
+    CORTE,
     con_clausulas,
     con_liga,
     con_mercado,
@@ -17,7 +17,7 @@ from tests.test_recommender import (
     motor,
     oferta_fichable,
     oferta_por,
-    situacion,
+    situacion_motor,
 )
 
 
@@ -35,7 +35,7 @@ def test_texto_del_resultado_en_castellano():
 
 
 def test_texto_sin_recomendacion_solo_muestra_el_aviso():
-    texto = main.texto_resultado(motor(sit=situacion(datos_leidos_en=None)))
+    texto = main.texto_resultado(motor(sit=situacion_motor(datos_leidos_en=None)))
     assert "Once recomendado" not in texto
     assert "Precio del punto" not in texto
     assert "No hay datos de la liga" in texto
@@ -138,14 +138,16 @@ def test_texto_sin_ventas_dice_nada_que_vender():
 
 
 def test_texto_con_saldo_negativo_muestra_la_alerta_y_el_plan():
-    sit = situacion(saldo=-1_000_000, saldo_futuro=-1_000_000)
+    sit = situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000)
     texto = main.texto_resultado(motor(sit=sit))
     assert "! URGENTE: tu saldo al empezar la jornada sería -1.000.000 €" in texto
     assert "Plan de venta: Jugador 1 · ingresas 6.000.000 €" in texto
 
 
 def test_texto_del_plan_de_venta():
-    r = ejecutar_motor(mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 8_000_000)
+    r = ejecutar_motor(
+        mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE, 8_000_000
+    )
     texto = main.texto_plan_venta(r, 8_000_000)
     assert "Vender para conseguir 8.000.000 €:" in texto
     assert "Plan recomendado: Jugador 1 · ingresas 6.000.000 €" in texto
@@ -154,11 +156,11 @@ def test_texto_del_plan_de_venta():
 
 def test_texto_del_plan_cuando_el_saldo_ya_llega_o_es_imposible():
     llega = ejecutar_motor(
-        mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 1_000_000
+        mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE, 1_000_000
     )
     assert "ya llega" in main.texto_plan_venta(llega, 1_000_000)
     imposible = ejecutar_motor(
-        mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 90_000_000
+        mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE, 90_000_000
     )
     assert "No se llega a 90,0M" in main.texto_plan_venta(imposible, 90_000_000)
 
@@ -167,7 +169,7 @@ def test_texto_del_plan_sin_datos_frescos_muestra_el_aviso():
     r = ejecutar_motor(
         mini_liga(),
         None,
-        situacion(datos_leidos_en=None),
+        situacion_motor(datos_leidos_en=None),
         CONFIG_MOTOR,
         CORTE,
         5_000_000,
@@ -179,7 +181,7 @@ def test_texto_del_plan_sin_datos_frescos_muestra_el_aviso():
 
 def test_la_orden_vender_imprime_el_plan_y_no_guarda(monkeypatch, tmp_path, capsys):
     previsto = ejecutar_motor(
-        mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 8_000_000
+        mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE, 8_000_000
     )
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -216,7 +218,7 @@ def test_vender_sin_importe_es_un_error_de_uso(capsys):
 
 
 def situacion_sin_datos():
-    return situacion(datos_leidos_en=None)
+    return situacion_motor(datos_leidos_en=None)
 
 
 # --- Ofertas ------------------------------------------------------------------------

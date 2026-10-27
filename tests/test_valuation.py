@@ -1,30 +1,23 @@
 from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
 from logic.valuation import (
     PerfilJugador,
+    ep_horizonte,
     ep_marginal,
+    ep_mejor_once,
+    perdida_ep,
+    perfil_jugador,
     precio_punto,
     valor_para_mi,
 )
 from tests.builders import CONFIG_MODELOS as CONFIG
+from tests.builders import disponibilidad, features_jugador, mi_plantilla, perfil
 
 GAMMA_4 = sum(0.85**k for k in range(4))  # Σ γ^k del horizonte de 4 jornadas
-
-
-def perfil(jid, posicion, ep, valor=6_000_000, delta_7d=0, p=1.0, jornadas=4):
-    return PerfilJugador(
-        jid, posicion, valor, delta_7d, p, ep - 2, (ep,) * jornadas, valor
-    )
-
-
-def mi_plantilla(delanteros=(6.0, 4.0, 4.0, 1.0)):
-    """2 POR, 6 DEF, 6 MED (todos EP 4, 6M: x2) y los delanteros indicados (ids 15+)."""
-    posiciones = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6
-    jugadores = [perfil(i + 1, pos, 4.0) for i, pos in enumerate(posiciones)]
-    jugadores += [perfil(15 + i, "DEL", ep) for i, ep in enumerate(delanteros)]
-    return jugadores
 
 
 def precio(jornada, distancia=None, config=CONFIG):
@@ -200,3 +193,46 @@ def test_los_parametros_de_la_valoracion_salen_de_config():
     otra = deepcopy(CONFIG)
     otra["liga"]["capitan"] = [{"valor_max": None, "mult": 1.0}]
     assert valor_para_mi(nuevo, mi_plantilla(), precio(5), otra) != base
+
+
+# --- EP del once ------------------------------------------------------------------
+
+
+def test_ep_mejor_once_suma_el_once_y_el_capitan():
+    # 10 de campo de EP 4 + el delantero de EP 6 (capitán x2, vale 6M) + el portero 4.
+    assert ep_mejor_once(mi_plantilla(), 0, CONFIG) == pytest.approx(46 + 6)
+
+
+def test_ep_mejor_once_sin_once_posible_es_cero():
+    assert ep_mejor_once(mi_plantilla()[:5], 0, CONFIG) == 0.0
+
+
+def test_ep_horizonte_descuenta_cada_jornada_y_acepta_negativos():
+    j = perfil(40, "DEL", 5.0)
+    assert ep_horizonte(j, CONFIG) == pytest.approx(5.0 * GAMMA_4)
+    assert ep_horizonte(j, CONFIG, ks=[0, 2]) == pytest.approx(5.0 * (1 + 0.85**2))
+    assert ep_horizonte(j, CONFIG, ks=[0, 9]) == pytest.approx(5.0)  # sin partido: 0
+    assert ep_horizonte(perfil(41, "DEL", -2.0), CONFIG) < 0
+
+
+def test_perdida_ep_es_lo_que_se_pierde_sin_ellos_y_ep_marginal_su_envoltorio():
+    plantilla = mi_plantilla()
+    mejor = plantilla[14]  # el delantero de EP 6
+    # Con él: 46 + 6 de capitán; sin él: 44 + 4 de capitán.
+    esperada = 4 * GAMMA_4
+    assert perdida_ep(plantilla, [mejor.jugador_id], CONFIG) == pytest.approx(esperada)
+    assert perdida_ep(plantilla, [mejor.jugador_id], CONFIG, ks=[0]) == pytest.approx(4)
+    assert perdida_ep(plantilla, [], CONFIG) == 0
+    assert ep_marginal(mejor, plantilla, CONFIG) == pytest.approx(esperada)
+
+
+def test_la_confianza_del_perfil_es_la_menor_de_m1_y_m2():
+    disp = replace(disponibilidad(1), confianza=0.8)
+    pts = SimpleNamespace(
+        p20=3.0, ep_jornadas=(SimpleNamespace(ep=4.0),), confianza=0.5
+    )
+    valor = SimpleNamespace(valor=5_000_000, delta_7d=0)
+    args = (features_jugador(), disp, pts, valor, 5_000_000)
+    assert perfil_jugador(*args).confianza == 0.5
+    pts.confianza = 0.9
+    assert perfil_jugador(*args).confianza == 0.8

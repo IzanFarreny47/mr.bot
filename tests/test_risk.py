@@ -4,13 +4,11 @@ from logic.availability import PrediccionDisponibilidad
 from logic.market_trend import PrediccionValor
 from logic.risk import motivos, predecir, predecir_todos
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import features_jugador
+from tests.builders import disponibilidad, features_jugador
 
 
 def disp(p_disponible=1.0, p_titular=0.8) -> PrediccionDisponibilidad:
-    return PrediccionDisponibilidad(
-        1, p_disponible, p_titular, p_titular, 80.0, 1.0, ()
-    )
+    return disponibilidad(1, p_disponible, p_titular)
 
 
 def valor(techo=False) -> PrediccionValor:

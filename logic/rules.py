@@ -2,19 +2,24 @@
 
 Este archivo cubre los del once (3), los datos desactualizados (5) y los de las pujas
 (1 saldo y 6 exposición, con D1). El 4 (recorte por confianza) lo aplica `compras.py`
-al calcular la puja máxima. El 2 (ventas) es `validar_ventas`, con D2.
+al calcular la puja máxima. El 2 (ventas) es `validar_ventas`, con D2. Al final de
+todo, `validar_plan` comprueba el plan del día entero (dinero, plazas y clausulazos).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from logic.availability import PrediccionDisponibilidad
 from logic.features import Situacion
 from logic.optimizer import Once
 from logic.tipos import Recomendacion
 from logic.valuation import PerfilJugador, mejor_once
+
+if TYPE_CHECKING:
+    from logic.plan import PlanDia
 
 
 def validar_once(
@@ -89,13 +94,12 @@ def plazas_libres(situacion: Situacion, config: dict) -> int:
 
 
 def validar_pujas(
-    recomendaciones: list[Recomendacion], situacion: Situacion, config: dict
+    pujas: list[Recomendacion], situacion: Situacion, config: dict
 ) -> list[str]:
     """Problemas de las pujas recomendadas (lista vacía = válidas). Cada una: entre el
     precio de salida y su máxima (y bajo el tope de exposición). Todas juntas, contando
     que se ganan todas: caben en el saldo disponible, sin dejar el saldo proyectado
     negativo, y en las plazas libres."""
-    pujas = [r for r in recomendaciones if r.tipo == "puja"]
     problemas: list[str] = []
     for r in pujas:
         d = r.detalle
@@ -164,3 +168,26 @@ def validar_ventas(
     return problemas_plantilla(
         resto, config, antes is not None and antes.completo, antes=plantilla
     )
+
+
+def validar_plan(plan: PlanDia, config: dict) -> list[str]:
+    """Problemas del plan del día entero (lista vacía = coherente): las cláusulas
+    dejarían el saldo de hoy o el de la jornada en negativo, entran más jugadores que
+    plazas libres hay o se gastan más clausulazos de los permitidos al día.
+
+    El saldo solo es problema si el plan paga cláusulas: si ya era negativo antes de
+    decidir nada, no es culpa de las decisiones y lo gestiona D6 (cubrir el saldo)."""
+    problemas: list[str] = []
+    if plan.gasto_clausulas:
+        if plan.saldo_hoy is not None and plan.saldo_hoy < 0:
+            problemas.append("Las cláusulas dejarían el saldo de hoy en negativo")
+        if plan.saldo_jornada < 0:
+            problemas.append(
+                "Las cláusulas dejarían el saldo al empezar la jornada en negativo"
+            )
+    if plan.plazas < 0:
+        maximo = config["liga"]["plantilla_max"]
+        problemas.append(f"Entran más jugadores de los que caben (máximo {maximo})")
+    if plan.clausulazos_restantes < 0:
+        problemas.append("Hay más clausulazos que el máximo permitido al día")
+    return problemas

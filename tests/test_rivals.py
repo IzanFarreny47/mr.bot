@@ -23,18 +23,25 @@ from logic.rivals import (
 )
 from logic.valuation import PerfilJugador
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import CORTE, contexto, features_jugador
-from tests.test_compras import MIS, PRECIO, correr, delantero, oferta, pujas
-from tests.test_recommender import (
+from tests.builders import (
     CONFIG_MOTOR,
+    CORTE,
+    PRECIO,
     con_mercado,
+    contexto,
+    correr_compras,
+    delantero,
+    features_jugador,
     liga_con_fichable,
+    mi_plantilla,
     mini_liga,
     oferta_fichable,
-    situacion,
+    oferta_mercado,
+    situacion_motor,
 )
 
 YO = 99
+MIS = mi_plantilla()
 DEL = {"POR": 0.2, "DEF": 0.2, "MED": 0.2, "DEL": 1.0}
 BASE = {"POR": 0.2, "DEF": 0.2, "MED": 0.2, "DEL": 0.2}  # necesidad_base en todas
 
@@ -567,32 +574,34 @@ def _sin_aporte(jid, valor=3_000_000):
 
 def test_d1_con_modelo_informa_de_las_pujas_rivales():
     m = modelo(perfil(1, mediana=1.1), perfil(2, mediana=1.1))
-    (p,) = pujas(correr([oferta(20)], {20: delantero(20)}, modelo=m))
+    (p,) = correr_compras([oferta_mercado(20)], {20: delantero(20)}, modelo=m).pujas
     d = p.detalle
     assert 0 < d["pujas_rivales_p50"] <= d["pujas_rivales_p80"]
     assert d["rival_probable"] in (1, 2)
     assert d["rivales_esperados"] > 0
     assert d["valor_defensivo"] == 0
+    oferta = {**oferta_mercado(20), "posicion": "DEL"}
     assert d["p_ganar"] == pytest.approx(
-        competencia.p_ganar({**oferta(20), "posicion": "DEL"}, p.importe, CONFIG, m)
+        competencia.p_ganar(oferta, p.importe, CONFIG, m)
     )
     json.dumps(d)
 
 
 def test_d1_sin_modelo_no_cambia_y_el_detalle_no_trae_cifras_de_rivales():
-    (p,) = pujas(correr([oferta(20)], {20: delantero(20)}))
+    (p,) = correr_compras([oferta_mercado(20)], {20: delantero(20)}).pujas
     assert p.detalle["pujas_rivales_p50"] is None
     assert p.detalle["rival_probable"] is None
-    assert p.detalle["p_ganar"] == pytest.approx(
-        competencia.p_ganar(oferta(20), p.importe, CONFIG)
-    )
+    esperada = competencia.p_ganar(oferta_mercado(20), p.importe, CONFIG)
+    assert p.detalle["p_ganar"] == pytest.approx(esperada)
 
 
 def test_d1_el_modelo_cambia_la_puja_si_los_rivales_sobrepagan():
     barato = modelo(perfil(1, mediana=1.0), perfil(2, mediana=1.0))
     caro = modelo(perfil(1, mediana=1.5), perfil(2, mediana=1.5))
-    (pb,) = pujas(correr([oferta(20)], {20: delantero(20)}, modelo=barato))
-    (pc,) = pujas(correr([oferta(20)], {20: delantero(20)}, modelo=caro))
+    (pb,) = correr_compras(
+        [oferta_mercado(20)], {20: delantero(20)}, modelo=barato
+    ).pujas
+    (pc,) = correr_compras([oferta_mercado(20)], {20: delantero(20)}, modelo=caro).pujas
     assert pc.importe != pb.importe
     assert pc.detalle["pujas_rivales_p50"] > pb.detalle["pujas_rivales_p50"]
 
@@ -600,10 +609,10 @@ def test_d1_el_modelo_cambia_la_puja_si_los_rivales_sobrepagan():
 def test_d1_la_defensiva_suma_valor_y_es_el_tipo_si_no_hay_otro():
     p = _sin_aporte(20)
     j = features_jugador(jugador_id=20, nombre="X")
-    o = oferta(20, salida=2_000_000)
+    o = oferta_mercado(20, salida=2_000_000)
     directo = modelo(perfil(1, necesidades=DEL, distancia=10))
     lejos = modelo(perfil(1, necesidades=DEL, distancia=300))
-    args = (o, p, j, contexto([j]), 1.0, MIS, PRECIO, 10**9, CONFIG)
+    args = (o, p, j, contexto([j]), MIS, PRECIO, 10**9, CONFIG)
     con = evaluar_oferta(*args, modelo=directo)
     sin = evaluar_oferta(*args, modelo=lejos)
     ep_h = sum(0.85**k * 0.5 for k in range(4))
@@ -675,7 +684,7 @@ def test_el_recomendador_guarda_un_resumen_por_rival_sin_nombres():
 
 
 def test_el_recomendador_sin_rivales_conocidos_sigue_funcionando():
-    r = ejecutar_motor(mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE)
+    r = ejecutar_motor(mini_liga(), None, situacion_motor(), CONFIG_MOTOR, CORTE)
     assert r.inputs["rivales"]["rivales"] == {}
     assert r.once is not None
 

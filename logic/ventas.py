@@ -13,6 +13,7 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 
 from logic.features import Features, FeaturesJugador, Situacion
+from logic.formato import coma, millones, pct
 from logic.rules import (
     problemas_plantilla,
     saldo_proyectado,
@@ -24,7 +25,7 @@ from logic.valuation import (
     PrecioPunto,
     ep_marginal,
     mejor_once,
-    millones,
+    perdida_ep,
     valor_para_mi,
 )
 
@@ -45,7 +46,6 @@ class Senales:
     pct_1d: float
     pct_7d: float
     techo_probable: bool
-    confianza: float = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,14 +85,6 @@ class PlanVenta:
     valor_futuro_perdido: int  # Σ delta_7d esperado de los vendidos
     factores: tuple[Factor, ...]
     suficiente: bool = True  # False: ningún plan llega al objetivo
-
-
-def _coma(x: float, decimales: int = 1) -> str:
-    return f"{x:.{decimales}f}".replace(".", ",")
-
-
-def _pct(x: float) -> str:
-    return f"{_coma(x * 100)} %"
 
 
 def precio_venta_esperado(
@@ -136,10 +128,10 @@ def _detectar(
         if baja and sen.techo_probable:
             texto = (
                 "Está en su techo de valor y se espera que baje un "
-                f"{_pct(-sen.pct_7d)} esta semana"
+                f"{pct(-sen.pct_7d, 1)} esta semana"
             )
         elif baja:
-            texto = f"Se espera que baje un {_pct(-sen.pct_7d)} esta semana"
+            texto = f"Se espera que baje un {pct(-sen.pct_7d, 1)} esta semana"
         else:
             texto = "Está en su techo de valor: es probable que deje de subir"
         evitado = max(0, -perfil.delta_7d) * precio.valor_dinero
@@ -166,7 +158,7 @@ def _detectar(
             (
                 "prescindible",
                 Factor(
-                    f"No entra en tu once: aporta {_coma(max(marginal, 0.0))} pts en "
+                    f"No entra en tu once: aporta {coma(max(marginal, 0.0))} pts en "
                     f"las próximas {config['horizonte_jornadas']} jornadas "
                     "(dinero parado)",
                     float(precio_venta),
@@ -231,9 +223,7 @@ def _evaluar(
             f"umbral ({millones(cfg['umbral_venta'])})"
         )
     else:
-        motivo = (
-            f"Sin señales de venta; aporta {_coma(val.ep_marginal_h)} pts a tu once"
-        )
+        motivo = f"Sin señales de venta; aporta {coma(val.ep_marginal_h)} pts a tu once"
     if ya_en_mercado:
         motivo += " (ya en el mercado)"
 
@@ -253,7 +243,7 @@ def _evaluar(
         senales=tuple(k for k, _ in señales),
         ya_en_mercado=ya_en_mercado,
         cuando=cuando,
-        confianza=sen.confianza,
+        confianza=perfil.confianza,
         factores=tuple(f for _, f in señales),
         motivo=motivo,
     )
@@ -404,14 +394,6 @@ def evaluar_ventas(
     )
 
 
-def _ep_por_jornada(plantilla: list[PerfilJugador], config: dict) -> list[float]:
-    ep = []
-    for k in range(config["horizonte_jornadas"]):
-        once = mejor_once(plantilla, k, config)
-        ep.append(once.ep_total if once else 0.0)
-    return ep
-
-
 def vender_para(
     objetivo: int,
     situacion: Situacion,
@@ -477,8 +459,6 @@ def vender_para(
         vendibles, key=lambda p: (marginales[p.jugador_id], p.jugador_id)
     )[: cfg["candidatos_plan"]]
     ingresos = {p.jugador_id: precio_venta_esperado(p, precio, config) for p in mis}
-    base = _ep_por_jornada(mis, config)
-    gamma = config["descuento_jornadas"]
 
     planes: list[tuple[tuple[float, int, tuple[int, ...]], PlanVenta]] = []
     suficientes: list[frozenset[int]] = []
@@ -494,11 +474,7 @@ def vender_para(
             resto = [p for p in mis if p.jugador_id not in ids]
             if problemas_plantilla(resto, config, exigir_completo, antes=mis):
                 continue
-            ep = _ep_por_jornada(resto, config)
-            perdida = sum(
-                gamma**k * (b - e)
-                for k, (b, e) in enumerate(zip(base, ep, strict=True))
-            )
+            perdida = perdida_ep(mis, ids, config)
             futuro = round(sum(p.delta_7d for p in combo) * precio.valor_dinero)
             orden = tuple(sorted(ids))
             plan = PlanVenta(
@@ -549,7 +525,7 @@ def _factores_plan(
             float(ingreso),
         ),
         Factor(
-            f"Pierdes {_coma(perdida)} pts esperados en tu once en las próximas "
+            f"Pierdes {coma(perdida)} pts esperados en tu once en las próximas "
             f"{config['horizonte_jornadas']} jornadas",
             -perdida,
         ),

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from core.tiempo import dia_madrid
 from logic.features import Features, FeaturesJugador
+from logic.formato import pct
 from logic.tipos import Factor, principales
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
@@ -26,10 +27,6 @@ class PrediccionDisponibilidad:
     minutos_esperados: float  # 0-90
     confianza: float  # 0-1
     factores: tuple[Factor, ...]  # aportes en probabilidad
-
-
-def _pct(x: float) -> str:
-    return f"{x * 100:.0f} %"
 
 
 def _p_disponible(j: FeaturesJugador, cfg: dict) -> float:
@@ -86,7 +83,7 @@ def predecir(
         if j.estado_externo in _ESTADOS_BAJA and j.prob_disponible_externa is None:
             nombre = "Lesionado" if j.estado_externo == "lesion" else "Sancionado"
         else:
-            nombre = f"Disponible al {_pct(p_disp)}"
+            nombre = f"Disponible al {pct(p_disp)}"
         vuelta = f" (vuelta: {j.vuelta_externa})" if j.vuelta_externa else ""
         factores.append(Factor(f"{nombre} según la fuente externa{vuelta}", p_disp - 1))
 
@@ -94,11 +91,11 @@ def predecir(
     for nombre, peso, valor in señales:
         if nombre == "alineacion":
             rol = j.rol_alineacion or "titular"
-            texto = f"Alineación probable: {rol} ({_pct(valor)})"
+            texto = f"Alineación probable: {rol} ({pct(valor)})"
         elif nombre == "titularidades":
-            texto = f"Titular en el {_pct(valor)} de sus últimas jornadas"
+            texto = f"Titular en el {pct(valor)} de sus últimas jornadas"
         else:
-            texto = f"Juega de media el {_pct(valor)} de los minutos"
+            texto = f"Juega de media el {pct(valor)} de los minutos"
         factores.append(Factor(texto, peso * valor))
     if not señales:
         factores.append(
@@ -133,7 +130,7 @@ def predecir(
         )
     confianza = max(cfg["confianza_minima"], confianza)
 
-    factores.append(Factor(f"Probabilidad de jugar {_pct(p_juega)}", p_juega))
+    factores.append(Factor(f"Probabilidad de jugar {pct(p_juega)}", p_juega))
     return PrediccionDisponibilidad(
         jugador_id=j.jugador_id,
         p_disponible=p_disp,

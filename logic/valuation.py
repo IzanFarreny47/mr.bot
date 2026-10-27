@@ -7,7 +7,7 @@ que en las últimas jornadas de cada mitad el dinero sobrante vale menos que los
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
 from logic.features import FeaturesJugador
+from logic.formato import coma, millones
 from logic.market_trend import PrediccionValor
 from logic.optimizer import CandidatoOnce, Once, mejores_onces
 from logic.tipos import Factor, principales
@@ -40,6 +41,7 @@ class PerfilJugador:
     p20: float
     eps: tuple[float, ...]  # EP de cada jornada del horizonte (vacío = sin partidos)
     valor_inicio: int  # valor estimado al empezar la próxima jornada
+    confianza: float = 1.0  # la menor de M1 y M2 (0-1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +52,6 @@ class Valoracion:
     ep_marginal_h: float  # puntos que añade a mi mejor once en el horizonte
     valor_puntos: int
     factores: tuple[Factor, ...]  # aportes en euros
-
-
-def millones(x: float) -> str:
-    return f"{abs(x) / 1_000_000:.1f}".replace(".", ",") + "M"
 
 
 def _fin_de_mitad(config: dict, jornada_proxima: int) -> int:
@@ -130,6 +128,7 @@ def perfil_jugador(
         p20=pts.p20,
         eps=tuple(e.ep for e in pts.ep_jornadas),
         valor_inicio=valor_inicio,
+        confianza=min(disp.confianza, pts.confianza),
     )
 
 
@@ -184,9 +183,41 @@ def mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> Once | No
     return resultado
 
 
-def _ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+def ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+    """Puntos esperados del mejor once de la jornada `k` (0 si no se puede formar)."""
     once = mejor_once(perfiles, k, config)
     return once.ep_total if once else 0.0
+
+
+def ep_horizonte(
+    perfil: PerfilJugador, config: dict, ks: Iterable[int] | None = None
+) -> float:
+    """EP del jugador en las jornadas `ks` (por defecto, todo el horizonte), descontado:
+    Σ γ^k × EP_k (no el marginal). Puede ser negativo; quien lo necesite ≥ 0 lo
+    acota."""
+    gamma = config["descuento_jornadas"]
+    if ks is None:
+        ks = range(config["horizonte_jornadas"])
+    return sum(gamma**k * perfil.eps[k] for k in ks if k < len(perfil.eps))
+
+
+def perdida_ep(
+    plantilla: list[PerfilJugador],
+    quitar: Iterable[int],
+    config: dict,
+    ks: Iterable[int] | None = None,
+) -> float:
+    """Puntos que mi mejor once pierde al quitar de la `plantilla` a los jugadores
+    `quitar` (IDs) en las jornadas `ks` (por defecto, todo el horizonte): Σ γ^k."""
+    fuera = set(quitar)
+    sin = [p for p in plantilla if p.jugador_id not in fuera]
+    gamma = config["descuento_jornadas"]
+    if ks is None:
+        ks = range(config["horizonte_jornadas"])
+    return sum(
+        gamma**k * (ep_mejor_once(plantilla, k, config) - ep_mejor_once(sin, k, config))
+        for k in ks
+    )
 
 
 def ep_marginal(
@@ -196,12 +227,7 @@ def ep_marginal(
     mi mejor once con él menos mi mejor once sin él. Si ya es mío, se compara con mi
     plantilla sin él."""
     sin = [p for p in mi_plantilla if p.jugador_id != jugador.jugador_id]
-    con = [*sin, jugador]
-    gamma = config["descuento_jornadas"]
-    return sum(
-        gamma**k * (_ep_mejor_once(con, k, config) - _ep_mejor_once(sin, k, config))
-        for k in range(config["horizonte_jornadas"])
-    )
+    return perdida_ep([*sin, jugador], [jugador.jugador_id], config)
 
 
 def valor_para_mi(
@@ -220,8 +246,8 @@ def valor_para_mi(
 
     factores = [
         Factor(
-            f"{marginal:+.1f} pts esperados sobre tu once en "
-            f"{config['horizonte_jornadas']} jornadas".replace(".", ","),
+            f"{coma(marginal, signo=True)} pts esperados sobre tu once en "
+            f"{config['horizonte_jornadas']} jornadas",
             valor_puntos,
         ),
         Factor(

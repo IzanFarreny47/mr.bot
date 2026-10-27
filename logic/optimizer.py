@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from heapq import nsmallest
 from operator import itemgetter
 
+from logic.formato import mult
 from logic.market_trend import PrediccionValor
 from logic.tipos import Factor
 
@@ -99,7 +100,7 @@ def _construir(
     multiplicador = multiplicador_capitan(capitan.valor_inicio, config)
     ep_sin = sum(c.ep for c in titulares)
     extra = (multiplicador - 1) * capitan.ep
-    factores = [Factor(f"Capitán x{_numero(multiplicador)}", extra)]
+    factores = [Factor(f"Capitán {mult(multiplicador)}", extra)]
     if not completo:
         factores.append(Factor("Hay titulares con P(jugar) por debajo del umbral", 0.0))
     return Once(
@@ -113,10 +114,6 @@ def _construir(
         completo=completo,
         factores=tuple(factores),
     )
-
-
-def _numero(x: float) -> str:
-    return f"{x:g}".replace(".", ",")
 
 
 def mejores_onces(
