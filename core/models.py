@@ -151,3 +151,8 @@ class EventoLiga:
     jornada_id: int | None = None
     traspasos: tuple[Traspaso, ...] = ()
     resultados: tuple[ResultadoJornada, ...] = ()
+
+    @property
+    def fecha_efectiva(self) -> datetime:
+        """Cuándo aparece en el feed: `final_date` (su orden) o, si no, `created`."""
+        return self.fecha_final or self.fecha

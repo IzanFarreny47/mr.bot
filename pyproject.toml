@@ -40,3 +40,4 @@ select = ["E", "F", "W", "I", "B", "UP", "PTH", "DTZ"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]  # para importar main.py desde los tests

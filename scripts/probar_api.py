@@ -7,24 +7,15 @@ Solo lee. Hace 4 peticiones a Mister, con las pausas de config.yaml.
 import os
 import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-import yaml
 from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 
 from core.api_client import MisterClient, MisterError  # noqa: E402
-
-MADRID = ZoneInfo("Europe/Madrid")
-
-
-def _config_api() -> dict:
-    ruta = RAIZ / "config.yaml"
-    if not ruta.exists():
-        ruta = RAIZ / "config.example.yaml"
-    return yaml.safe_load(ruta.read_text(encoding="utf-8"))["api"]
+from core.config import cargar_config  # noqa: E402
+from core.tiempo import MADRID  # noqa: E402
 
 
 def _euros(cantidad: int) -> str:
@@ -37,7 +28,7 @@ def main() -> int:
     if not refresh_token:
         print("Falta MISTER_REFRESH_TOKEN en el .env")
         return 1
-    cliente = MisterClient(refresh_token, **_config_api())
+    cliente = MisterClient(refresh_token, **cargar_config()["api"])
     try:
         equipo = cliente.get_mi_equipo()
         mercado = cliente.get_mercado()

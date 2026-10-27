@@ -10,6 +10,14 @@ api:                           # ritmo con Mister (B, Fase 2)
   max_peticiones: 100          # tope por ejecución
   timeout_s: 20
 
+backfill:                      # descarga inicial del histórico (python main.py backfill)
+  pausa_min_s: 2.0
+  pausa_max_s: 4.0
+  max_peticiones: 700          # ~535 fichas + catálogo; se reanuda si se corta
+
+recogida:                      # pasada diaria (python main.py recoger)
+  max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
+
 liga:                          # reglas de la liga (A.10); otros usuarios las cambian
   managers: 8
   puntuacion: sofascore
@@ -28,6 +36,7 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   clausula_minima: 1000000       # confirmado; floor mínimo = clausula_minima / 1,5
   clausula_reembolso_bajada: 0.5  # bajar la cláusula devuelve la mitad del coste del paso (confirmado)
   saldo_negativo_sin_puntos: true
+  reinicio_jornada: 16           # aproximada (por decidir): se reinicia todo (puntos, dinero, equipos); null si no hay
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 

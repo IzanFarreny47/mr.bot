@@ -14,7 +14,6 @@ import time
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
@@ -34,12 +33,11 @@ from core.models import (
     Saldo,
     Traspaso,
 )
+from core.tiempo import MADRID
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://mister.mundodeportivo.com"
-# Las fechas "AAAA-MM-DD HH:MM:SS" de Mister van en hora de Madrid.
-ZONA_MISTER = ZoneInfo("Europe/Madrid")
 
 # Cabeceras de un navegador normal, las mismas en cada ejecución.
 CABECERAS = {
@@ -122,6 +120,11 @@ class MisterClient:
     # --- Sesión ---------------------------------------------------------------
 
     @property
+    def peticiones(self) -> int:
+        """Peticiones hechas en esta ejecución (reintentos incluidos)."""
+        return self._peticiones
+
+    @property
     def manager_id(self) -> int:
         """`id_uc` del usuario en la liga (sale de `_FG_cfg`)."""
         return int(self._sesion()["user"]["id_uc"])
@@ -182,13 +185,21 @@ class MisterClient:
                 time.sleep(espera)
         raise MisterNoDisponible(f"{ruta}: {fallo} tras {self._reintentos} reintentos")
 
-    def _pedir_json(self, ruta: str, datos: dict[str, Any] | None = None) -> Any:
+    def _pedir_json(
+        self,
+        ruta: str,
+        datos: dict[str, Any] | None = None,
+        *,
+        admite_fin: bool = False,
+    ) -> Any:
         self._sesion()
         r = self._request("POST", ruta, datos or {})
         try:
             cuerpo = r.json()
         except ValueError as e:
             raise ContratoRoto(ruta, "la respuesta no es JSON") from e
+        if admite_fin and isinstance(cuerpo, dict) and cuerpo.get("status") == "end":
+            return []  # el feed responde {"status": "end"} pasada la última página
         if not isinstance(cuerpo, dict) or cuerpo.get("status") != "ok":
             estado = cuerpo.get("status") if isinstance(cuerpo, dict) else None
             raise ContratoRoto(ruta, f"status={estado!r}")
@@ -250,9 +261,9 @@ class MisterClient:
     def get_feed(self, desde: datetime | None = None) -> list[EventoLiga]:
         """Eventos de la liga.
 
-        Sin `desde`, solo la primera página; con `desde`, pagina hasta llegar a
-        esa fecha y devuelve los eventos resueltos (`fecha_final`) en ella o
-        después. Mister ordena el feed por `final_date` (>= `created`): una venta
+        Pagina hasta llegar a `desde` y devuelve los eventos cuya fecha efectiva
+        está en ella o después; sin `desde`, pagina todo el histórico hasta el
+        final. Mister ordena el feed por `final_date` (>= `created`): una venta
         creada ayer aparece hoy al cerrarse el mercado.
         """
         eventos: list[EventoLiga] = []
@@ -263,13 +274,16 @@ class MisterClient:
                     "offset": pagina * TARJETAS_POR_PAGINA,
                     "cardsPerPage": TARJETAS_POR_PAGINA,
                 },
+                admite_fin=True,
             )
             nuevos = _con_contrato("feed", _parsear_feed, datos)
-            if desde is None:
-                return nuevos
-            eventos.extend(e for e in nuevos if (e.fecha_final or e.fecha) >= desde)
+            if not nuevos:
+                return eventos
+            eventos.extend(
+                e for e in nuevos if desde is None or e.fecha_efectiva >= desde
+            )
             finales = [e.fecha_final for e in nuevos if e.fecha_final]
-            if not nuevos or (finales and min(finales) < desde):
+            if desde is not None and finales and min(finales) < desde:
                 return eventos
         return eventos
 
@@ -321,8 +335,8 @@ def _id_o_none(valor: Any) -> int | None:
 
 
 def _fecha_mister(texto: str) -> datetime:
-    """'AAAA-MM-DD HH:MM:SS' en hora de Madrid → UTC."""
-    local = datetime.strptime(texto, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZONA_MISTER)
+    """'AAAA-MM-DD HH:MM:SS' (Mister las da en hora de Madrid) → UTC."""
+    local = datetime.strptime(texto, "%Y-%m-%d %H:%M:%S").replace(tzinfo=MADRID)
     return local.astimezone(UTC)
 
 
@@ -434,6 +448,8 @@ def _parsear_alineacion(datos: dict) -> Alineacion | None:
     titulares, capitan = [], None
     for huecos in posiciones.values():
         for jugador in huecos.values():
+            if not jugador["id"]:  # hueco sin nadie alineado: {id: 0, position, slot}
+                continue
             titulares.append(int(jugador["id"]))
             if jugador["captain"]:
                 capitan = int(jugador["id"])
