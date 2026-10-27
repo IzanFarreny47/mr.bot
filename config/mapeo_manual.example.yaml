@@ -1,0 +1,12 @@
+# Emparejamientos manuales entre las fuentes externas y Mister.
+# Cópialo como config/mapeo_manual.yaml (no se sube a git) y añade lo que el bot
+# no pueda emparejar solo: el log de la recogida lista los que faltan.
+# Tienen prioridad sobre el emparejamiento automático.
+
+equipos:
+  futbolfantasy:               # slug del equipo en la fuente: id del equipo en Mister
+    # atletico: 2
+
+jugadores:
+  futbolfantasy:               # slug del jugador en la fuente: id del jugador en Mister
+    # vini-jr: 12345

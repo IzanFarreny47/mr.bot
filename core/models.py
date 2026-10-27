@@ -92,10 +92,19 @@ class PuntosJornada:
     eventos: tuple[str, ...] = ()  # tal cual Mister: "goal", "sub_in", "yellow"...
     rival_id: int | None = None
     lesionado: bool = False
+    inicio: datetime | None = None  # `startDate` de la jornada (UTC)
 
     @property
     def jugo(self) -> bool:
         return self.puntos is not None
+
+
+@dataclass(frozen=True, slots=True)
+class PartidoProximo:
+    jornada_id: int
+    local_id: int
+    visitante_id: int
+    fecha: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +123,7 @@ class JugadorDetalle:
     clausula: int
     historico_valor: tuple[tuple[date, int], ...]
     puntos_jornadas: tuple[PuntosJornada, ...]
+    proximo_partido: PartidoProximo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,3 +176,37 @@ class EventoLiga:
     def fecha_efectiva(self) -> datetime:
         """Cuándo aparece en el feed: `final_date` (su orden) o, si no, `created`."""
         return self.fecha_final or self.fecha
+
+
+@dataclass(frozen=True, slots=True)
+class EquipoLaLiga:
+    equipo_id: int
+    nombre: str
+    activo: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EstadoExterno:
+    """Lesión, duda, sanción o recuperación de un jugador, tal cual la da la fuente."""
+
+    fuente: str
+    id_externo: str  # slug del jugador en la fuente
+    nombre: str
+    equipo_externo: str  # slug del equipo en la fuente
+    estado: str  # "lesion" | "duda" | "disponible" | "sancion"
+    probabilidad: float | None = None  # de jugar, entre 0 y 1
+    detalle: str | None = None
+    desde: str | None = None
+    vuelta: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AlineacionExterna:
+    """Un jugador del once o del banquillo probable de un partido."""
+
+    fuente: str
+    partido_externo: str  # "<id>-<slug>" del partido
+    id_externo: str
+    equipo_externo: str
+    rol: str  # "titular" | "suplente"
+    probabilidad: float | None = None

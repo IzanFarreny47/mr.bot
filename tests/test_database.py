@@ -14,7 +14,14 @@ from core.api_client import (
     _parsear_plantilla,
 )
 from core.database import MIGRACIONES, BaseDatos, tipo_traspaso
-from core.models import EventoLiga, Saldo, Traspaso
+from core.models import (
+    AlineacionExterna,
+    EquipoLaLiga,
+    EstadoExterno,
+    EventoLiga,
+    Saldo,
+    Traspaso,
+)
 from core.tiempo import dia_madrid
 from tests.util import contar, datos, texto
 
@@ -41,7 +48,8 @@ def test_bd_nueva_tiene_todas_las_tablas(bd):
         "alineaciones_probables", "mercado_snapshot", "managers",
         "clasificacion_snapshot", "plantillas_snapshot", "saldo_snapshot",
         "eventos_liga", "resultados_jornada", "mis_pujas", "recomendaciones",
-        "resultado_recomendaciones", "ejecuciones",
+        "resultado_recomendaciones", "ejecuciones", "mapeo_equipos",
+        "mapeo_jugadores", "calendario",
     }  # fmt: skip
     assert esperadas <= tablas
     assert not {"version_esquema", "backfill_hecho"} & tablas
@@ -102,11 +110,39 @@ def test_migracion_2_conserva_los_datos_y_pide_otra_vez_las_fichas(
     monkeypatch.undo()
 
     with BaseDatos(ruta) as bd:
-        assert bd.version == 2
+        assert bd.version == len(MIGRACIONES)
         assert bd.puntos_ultimas(59415, 5) == [(9, 14)]
         leida = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()[0]
         assert leida is None  # el próximo backfill la vuelve a bajar
     assert (tmp_path / "mister.db.v1.bak").is_file()
+
+
+def test_migracion_3_recrea_las_tablas_externas_y_conserva_los_datos(
+    tmp_path, monkeypatch
+):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:2])
+    with BaseDatos(ruta) as bd, bd._con:  # filas como las dejaba la versión 2
+        bd._con.execute(
+            "INSERT INTO jugadores (id, nombre, posicion, puntos_ficha, "
+            "ficha_leida_en, actualizado_en) VALUES (59415, 'X', 'MED', 59, 'a', 'a')"
+        )
+        bd._con.execute(
+            "INSERT INTO equipos_laliga (id, nombre) VALUES (3, 'Barcelona')"
+        )
+    monkeypatch.undo()
+
+    with BaseDatos(ruta) as bd:
+        assert bd.version == 3
+        assert contar(bd, "jugadores") == 1
+        assert bd.equipos() == [EquipoLaLiga(3, "Barcelona", False)]  # activo nulo
+        columnas = {
+            f["name"] for f in bd._con.execute("PRAGMA table_info(estado_jugador)")
+        }
+        assert {"fuente", "id_externo", "probabilidad", "vuelta"} <= columnas
+        assert "jugador_id" not in columnas
+        assert contar(bd, "calendario") == 0
+    assert (tmp_path / "mister.db.v2.bak").is_file()
 
 
 # --- Fechas -------------------------------------------------------------------
@@ -443,3 +479,148 @@ def test_ejecucion_se_inicia_y_se_termina(bd):
         "TokenCaducado: x",
     )
     assert fila["fin"] == "2026-10-27T17:10:00+00:00"
+
+
+# --- Calendario y equipos ------------------------------------------------------
+
+
+def _calendario(bd) -> dict[tuple[int, int], tuple]:
+    filas = bd._con.execute(
+        "SELECT jornada_id, equipo_id, jornada, rival_id, inicio, local FROM calendario"
+    )
+    return {(f[0], f[1]): tuple(f)[2:] for f in filas}
+
+
+def test_guardar_ficha_rellena_el_calendario_con_las_jornadas_futuras(bd):
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_ficha(ficha, T0)
+    bd.guardar_ficha(ficha, T1)
+
+    calendario = _calendario(bd)
+    assert len(calendario) == 4
+    # Su equipo (3): las tres jornadas de la ficha; local solo en el próximo partido.
+    assert calendario[(4050, 3)] == (9, 4, "2026-10-16T19:00:00+00:00", None)
+    assert calendario[(4051, 3)] == (10, 15, "2026-10-23T19:00:00+00:00", None)
+    assert calendario[(4052, 3)] == (11, 48, "2026-10-30T20:00:00+00:00", 1)
+    # El rival del próximo partido (48) queda en la lista como visitante.
+    assert calendario[(4052, 48)] == (11, 3, "2026-10-30T20:00:00+00:00", 0)
+
+
+def test_la_ficha_de_otro_jugador_no_borra_el_local_del_calendario(bd):
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_ficha(ficha, T0)
+    sin_proximo = dataclasses.replace(ficha, jugador_id=1, proximo_partido=None)
+    bd.guardar_ficha(sin_proximo, T1)
+    assert _calendario(bd)[(4052, 3)][-1] == 1
+
+
+def test_guardar_equipos_es_idempotente_y_se_lee(bd):
+    equipos = [EquipoLaLiga(3, "Barcelona", True), EquipoLaLiga(99, "Antiguo", False)]
+    bd.guardar_equipos(equipos, T0)
+    bd.guardar_equipos([EquipoLaLiga(3, "FC Barcelona", True)], T1)
+    assert bd.equipos() == [
+        EquipoLaLiga(3, "FC Barcelona", True),
+        EquipoLaLiga(99, "Antiguo", False),
+    ]
+
+
+def test_equipos_sin_calendario_solo_activos_y_desde_la_jornada(bd):
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_equipos(
+        [
+            EquipoLaLiga(3, "Barcelona", True),
+            EquipoLaLiga(48, "Alavés", True),
+            EquipoLaLiga(7, "Otro", True),
+            EquipoLaLiga(99, "Antiguo", False),
+        ],
+        T0,
+    )
+    assert bd.equipos_sin_calendario(0) == [3, 7, 48]
+    bd.guardar_ficha(ficha, T0)
+    assert bd.equipos_sin_calendario(4052) == [7]
+    assert bd.equipos_sin_calendario(4053) == [3, 7, 48]
+    assert bd.ultima_jornada_jugada() == 4051
+
+
+def test_jugadores_por_equipo_solo_activos(bd):
+    catalogo = [
+        dataclasses.replace(j, equipo_id=i % 2 + 1, nombre=f"J{i}")
+        for i, j in enumerate(_catalogo_de(3))
+    ]
+    bd.guardar_jugadores(catalogo, T0)
+    bd._con.execute("UPDATE jugadores SET activo = 0 WHERE id = 1002")
+    assert bd.jugadores_por_equipo() == {1: [(1000, "J0")], 2: [(1001, "J1")]}
+
+
+# --- Fuentes externas -----------------------------------------------------------
+
+
+def _estado(id_externo: str, estado: str = "lesion", **extra) -> EstadoExterno:
+    return EstadoExterno(
+        "futbolfantasy", id_externo, id_externo.title(), "barcelona", estado, **extra
+    )
+
+
+def test_guardar_estados_externos_idempotente_y_rehace_el_dia(bd):
+    kounde = _estado("jules-kounde", "disponible", probabilidad=0.6, vuelta="octubre")
+    bd.guardar_estados_externos([kounde, _estado("pedri")], T0)
+    bd.guardar_estados_externos([kounde, _estado("pedri")], T0)
+    assert contar(bd, "estado_jugador") == 2
+
+    fila = bd._con.execute(
+        "SELECT * FROM estado_jugador WHERE id_externo = 'jules-kounde'"
+    ).fetchone()
+    assert (fila["fecha"], fila["estado"], fila["probabilidad"]) == (
+        "2026-10-27",
+        "disponible",
+        0.6,
+    )
+    assert fila["vuelta"] == "octubre"
+    assert fila["leido_en"] == "2026-10-27T05:10:00+00:00"
+
+    # Pedri se recupera y ya no sale en la lista del mismo día: su fila desaparece.
+    bd.guardar_estados_externos([kounde], T1)
+    ids = [f[0] for f in bd._con.execute("SELECT id_externo FROM estado_jugador")]
+    assert ids == ["jules-kounde"]
+
+    # Otro día: el histórico se conserva.
+    bd.guardar_estados_externos([kounde], T1 + timedelta(days=1))
+    assert contar(bd, "estado_jugador") == 2
+
+
+def _alineacion(partido: str, id_externo: str, rol: str = "titular"):
+    return AlineacionExterna(
+        "futbolfantasy", partido, id_externo, "villarreal", rol, 0.9
+    )
+
+
+def test_guardar_alineaciones_externas_rehace_cada_partido_del_dia(bd):
+    a = [_alineacion("1-a-b", "uno"), _alineacion("1-a-b", "dos", "suplente")]
+    otro = [_alineacion("2-c-d", "tres")]
+    bd.guardar_alineaciones_externas([*a, *otro], T0)
+    bd.guardar_alineaciones_externas([*a, *otro], T0)
+    assert contar(bd, "alineaciones_probables") == 3
+
+    bd.guardar_alineaciones_externas([_alineacion("1-a-b", "uno")], T1)
+    filas = bd._con.execute(
+        "SELECT partido_externo, id_externo, rol, probabilidad "
+        "FROM alineaciones_probables ORDER BY partido_externo, id_externo"
+    ).fetchall()
+    assert [tuple(f) for f in filas] == [
+        ("1-a-b", "uno", "titular", 0.9),
+        ("2-c-d", "tres", "titular", 0.9),
+    ]
+
+
+def test_mapeos_se_guardan_se_actualizan_y_se_leen_por_fuente(bd):
+    bd.guardar_mapeo_equipos("futbolfantasy", {"atletico": (2, "manual")}, T0)
+    bd.guardar_mapeo_equipos("otra", {"atletico": (9, "automatico")}, T0)
+    bd.guardar_mapeo_equipos("futbolfantasy", {"atletico": (3, "manual")}, T1)
+    assert bd.mapeo_equipos("futbolfantasy") == {"atletico": 3}
+    assert bd.mapeo_equipos("otra") == {"atletico": 9}
+
+    bd.guardar_mapeo_jugadores("futbolfantasy", {"pedri": (31, "exacto", 1.0)}, T0)
+    bd.guardar_mapeo_jugadores("futbolfantasy", {"pedri": (31, "exacto", 1.0)}, T1)
+    assert bd.mapeo_jugadores("futbolfantasy") == {"pedri": 31}
+    assert bd.mapeo_jugadores("otra") == {}
+    assert contar(bd, "mapeo_jugadores") == 1

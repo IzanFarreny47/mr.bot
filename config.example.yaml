@@ -18,6 +18,15 @@ backfill:                      # descarga inicial del histórico (python main.py
 recogida:                      # pasada diaria (python main.py recoger)
   max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
 
+fuentes:                       # fuentes externas opcionales (el bot funciona sin ellas)
+  futbolfantasy:
+    activa: true
+    alineaciones: true         # 1 petición por partido de la jornada (~10)
+    pausa_s: 4
+    user_agent: "mister-bot/0.1 (bot personal de solo lectura; pocas peticiones al dia)"
+  mapeo:
+    umbral_similitud: 0.85     # emparejamiento aproximado de nombres (0-1)
+
 liga:                          # reglas de la liga (A.10); otros usuarios las cambian
   managers: 8
   puntuacion: sofascore

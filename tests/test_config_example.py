@@ -13,6 +13,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "api",
         "backfill",
         "recogida",
+        "fuentes",
         "liga",
         "venta",
         "horizonte_jornadas",

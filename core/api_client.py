@@ -21,12 +21,14 @@ from bs4 import BeautifulSoup
 from core.models import (
     POSICIONES,
     Alineacion,
+    EquipoLaLiga,
     EventoLiga,
     JugadorCatalogo,
     JugadorDetalle,
     JugadorPlantilla,
     Manager,
     OfertaMercado,
+    PartidoProximo,
     Plantilla,
     PuntosJornada,
     ResultadoJornada,
@@ -210,6 +212,10 @@ class MisterClient:
         return self._request("POST", ruta).text
 
     # --- Métodos públicos -----------------------------------------------------
+
+    def get_equipos(self) -> list[EquipoLaLiga]:
+        """Equipos de LaLiga (de `_FG_cfg`, sin peticiones extra)."""
+        return _con_contrato("equipos", _parsear_equipos, self._sesion()["teams"])
 
     def get_saldo(self) -> Saldo:
         return _con_contrato("saldo", _parsear_saldo, self._pedir_json("/ajax/balance"))
@@ -477,6 +483,26 @@ def _parsear_plantilla(datos: dict) -> Plantilla:
     )
 
 
+def _parsear_equipos(datos: dict) -> list[EquipoLaLiga]:
+    return [
+        EquipoLaLiga(int(e["id"]), e["name"], bool(e["active"]))
+        for e in datos.values()
+        if int(e["id"]) != 0  # el 0 es "void"
+    ]
+
+
+def _parsear_proximo_partido(datos: dict, jugador_id: int) -> PartidoProximo | None:
+    p = (datos.get("next_match") or {}).get(str(jugador_id))
+    if not p:
+        return None
+    return PartidoProximo(
+        jornada_id=int(p["id_gameweek"]),
+        local_id=int(p["id_home"]),
+        visitante_id=int(p["id_away"]),
+        fecha=datetime.fromtimestamp(int(p["date"]["ts"]), UTC),
+    )
+
+
 def _parsear_jugador(datos: dict) -> JugadorDetalle:
     p = datos["player"]
     lesion = p["injury"].get("description") if isinstance(p["injury"], dict) else None
@@ -498,6 +524,7 @@ def _parsear_jugador(datos: dict) -> JugadorDetalle:
             for v in datos["values_chart"]["points"]
         ),
         puntos_jornadas=tuple(_parsear_puntos_jornada(j) for j in datos["points"]),
+        proximo_partido=_parsear_proximo_partido(datos, int(p["id"])),
     )
 
 
@@ -515,6 +542,7 @@ def _parsear_puntos_jornada(j: dict) -> PuntosJornada:
         eventos=eventos,
         rival_id=_id_o_none(j["rivalId"]),
         lesionado=bool(j["injury"]),
+        inicio=_fecha_mister(j["startDate"]) if j.get("startDate") else None,
     )
 
 

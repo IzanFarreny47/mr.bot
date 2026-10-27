@@ -17,13 +17,14 @@ from core.api_client import (
     _fecha_mister,
     _parsear_catalogo,
     _parsear_clasificacion,
+    _parsear_equipos,
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
     _parsear_plantilla,
     _parsear_saldo,
 )
-from core.models import PuntosJornada, Saldo
+from core.models import EquipoLaLiga, PartidoProximo, PuntosJornada, Saldo
 from tests.util import datos, texto
 
 BASE = "https://mister.mundodeportivo.com"
@@ -150,7 +151,7 @@ def test_ficha_de_jugador_se_parsea():
     # J9: entró desde el banquillo y marcó.
     assert jugador.puntos_jornadas[0] == PuntosJornada(
         4050, 9, 14, equipo_jugo=True, titular=False, eventos=("sub_in", "goal"),
-        rival_id=4,
+        rival_id=4, inicio=datetime(2026, 10, 16, 19, 0, tzinfo=UTC),
     )  # fmt: skip
     # J10: su equipo jugó y él no (lesionado).
     j10 = jugador.puntos_jornadas[1]
@@ -159,6 +160,36 @@ def test_ficha_de_jugador_se_parsea():
     )  # fmt: skip
     # J11: aún no se ha jugado.
     assert not jugador.puntos_jornadas[2].equipo_jugo
+    assert jugador.puntos_jornadas[2].inicio == datetime(
+        2026, 10, 30, 20, 0, tzinfo=UTC
+    )  # CET
+    assert jugador.proximo_partido == PartidoProximo(
+        4052, 3, 48, datetime.fromtimestamp(1793476800, UTC)
+    )
+
+
+def test_ficha_sin_proximo_partido_lo_deja_en_none():
+    for vacio in ({}, [], None):
+        datos_ficha = copy.deepcopy(datos("ficha_jugador.json"))
+        datos_ficha["next_match"] = vacio
+        assert _parsear_jugador(datos_ficha).proximo_partido is None
+    sin_clave = copy.deepcopy(datos("ficha_jugador.json"))
+    del sin_clave["next_match"]
+    assert _parsear_jugador(sin_clave).proximo_partido is None
+
+
+def test_equipos_ignoran_el_id_cero():
+    equipos = _parsear_equipos(
+        {
+            "0": {"id": 0, "name": "void", "active": False},
+            "3": {"id": 3, "name": "Barcelona", "active": True},
+            "99": {"id": 99, "name": "Descendido", "active": False},
+        }
+    )
+    assert equipos == [
+        EquipoLaLiga(3, "Barcelona", True),
+        EquipoLaLiga(99, "Descendido", False),
+    ]
 
 
 def _ficha_propia() -> dict:
@@ -359,6 +390,14 @@ def test_sesion_toma_x_auth_y_manager_de_la_pagina_inicial(red):
     assert cliente.manager_id == 900001
     assert cliente._session.headers["X-Auth"] == "0" * 32
     assert red.llamadas[0][:2] == ("GET", URL_INICIO)
+
+
+def test_get_equipos_sale_de_la_configuracion_sin_peticiones_extra(red):
+    cliente = red.cliente(_servidor({}))
+    cliente.manager_id  # noqa: B018 - abre la sesión (1 petición)
+    cliente._cfg["teams"] = {"3": {"id": 3, "name": "Barcelona", "active": True}}
+    assert cliente.get_equipos() == [EquipoLaLiga(3, "Barcelona", True)]
+    assert len(red.llamadas) == 1
 
 
 def test_get_saldo_hace_dos_peticiones_y_una_pausa(red):

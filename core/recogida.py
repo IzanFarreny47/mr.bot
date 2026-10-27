@@ -9,12 +9,27 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 
 from core.api_client import ContratoRoto, LimitePeticiones, MisterNoDisponible
 from core.database import BaseDatos
 from core.models import JugadorCatalogo
+from core.paths import RAIZ
+from core.sources import futbolfantasy
+from core.sources.base import FuenteNoDisponible, crear_sesion
+from core.sources.mapeo import (
+    cargar_mapeo_manual,
+    emparejar_equipos,
+    emparejar_jugadores,
+    nombre_de_slug,
+)
 
 log = logging.getLogger(__name__)
+
+RUTA_MAPEO_MANUAL = RAIZ / "config" / "mapeo_manual.yaml"
+UMBRAL_SIMILITUD = 0.85
+MAX_EN_LOG = 10
+FICHAS_POR_EQUIPO = 3  # candidatos que se prueban si la ficha de uno es ilegible
 
 
 def _ahora() -> datetime:
@@ -41,6 +56,10 @@ class ResumenRecogida:
     fichas: int
     fichas_pendientes: int
     completo: bool
+    estados_externos: int = 0
+    alineaciones_externas: int = 0
+    sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
+    fuentes_caidas: tuple[str, ...] = ()
 
 
 def _guardar_catalogo(
@@ -86,13 +105,42 @@ def _descargar_fichas(
     return descargadas, sin_incidencias
 
 
+def _descargar_calendario(
+    cliente, bd: BaseDatos, ahora: Callable[[], datetime]
+) -> tuple[int, bool]:
+    """Un equipo sin partidos futuros en el calendario se completa con la ficha de
+    uno de sus jugadores (la ficha trae todas las jornadas de su equipo)."""
+    desde = (bd.ultima_jornada_jugada() or 0) + 1
+    por_equipo = bd.jugadores_por_equipo()
+    descargadas, sin_incidencias = 0, True
+    for equipo_id in bd.equipos_sin_calendario(desde):
+        if equipo_id not in bd.equipos_sin_calendario(desde):
+            continue  # la ficha de otro equipo ya trajo su partido (el rival)
+        for jugador_id, _ in por_equipo.get(equipo_id, [])[:FICHAS_POR_EQUIPO]:
+            try:
+                ficha = cliente.get_jugador(jugador_id)
+            except ContratoRoto as e:
+                log.warning("ficha de %d ilegible, se prueba otra: %s", jugador_id, e)
+                sin_incidencias = False
+                continue
+            except (LimitePeticiones, MisterNoDisponible) as e:
+                log.warning("calendario interrumpido (%s)", type(e).__name__)
+                return descargadas, False
+            bd.guardar_ficha(ficha, ahora())
+            descargadas += 1
+            break
+    return descargadas, sin_incidencias
+
+
 def recoger(
     cliente,
     bd: BaseDatos,
     config: dict,
     *,
     ahora: Callable[[], datetime] = _ahora,
+    ruta_mapeo_manual: Path = RUTA_MAPEO_MANUAL,
 ) -> ResumenRecogida:
+    bd.guardar_equipos(cliente.get_equipos(), ahora())
     catalogo = _guardar_catalogo(cliente, bd, ahora)
 
     ofertas = cliente.get_mercado()
@@ -118,16 +166,125 @@ def recoger(
     eventos = cliente.get_feed(bd.ultima_fecha_evento())
     bd.guardar_eventos(eventos)
 
+    # El calendario y las fichas comparten el tope de fichas por ejecución.
+    max_fichas = config["recogida"]["max_fichas"]
+    de_calendario, completo = _descargar_calendario(cliente, bd, ahora)
     por_actualizar = bd.fichas_pendientes(catalogo)
-    lote = por_actualizar[: config["recogida"]["max_fichas"]]
-    fichas, completo = _descargar_fichas(cliente, bd, lote, ahora)
+    lote = por_actualizar[: max(0, max_fichas - de_calendario)]
+    fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)
+
+    externo = _recoger_fuentes_externas(bd, config, ahora, ruta_mapeo_manual)
     return ResumenRecogida(
         jugadores=len(catalogo),
         mercado=len(ofertas),
         managers=len(managers),
         plantillas=plantillas,
         eventos=len(eventos),
-        fichas=fichas,
+        fichas=de_calendario + fichas,
         fichas_pendientes=len(por_actualizar) - fichas,
-        completo=completo,
+        completo=completo and limpio,
+        **externo,
     )
+
+
+# --- Fuentes externas ---------------------------------------------------------
+
+
+def _recoger_fuentes_externas(
+    bd: BaseDatos,
+    config: dict,
+    ahora: Callable[[], datetime],
+    ruta_mapeo_manual: Path,
+) -> dict:
+    """Nunca lanza: una fuente caída solo deja la recogida de Mister sin sus datos."""
+    ajustes = config.get("fuentes", {})
+    ff = ajustes.get("futbolfantasy", {})
+    resultado = {
+        "estados_externos": 0,
+        "alineaciones_externas": 0,
+        "sin_emparejar": 0,
+        "fuentes_caidas": (),
+    }
+    if not ff.get("activa", False):
+        return resultado
+
+    pausa = ff["pausa_s"]
+    sesion = crear_sesion(ff["user_agent"])
+    estados, alineaciones = [], []
+    try:
+        estados, partidos = futbolfantasy.obtener_estados(sesion, pausa)
+        bd.guardar_estados_externos(estados, ahora())
+        if ff.get("alineaciones", False) and partidos:
+            alineaciones = futbolfantasy.obtener_alineaciones(sesion, partidos, pausa)
+            bd.guardar_alineaciones_externas(alineaciones, ahora())
+    except FuenteNoDisponible as e:
+        log.warning("fuente no disponible, se sigue sin esos datos: %s", e)
+        resultado["fuentes_caidas"] = (futbolfantasy.FUENTE,)
+
+    umbral = ajustes.get("mapeo", {}).get("umbral_similitud", UMBRAL_SIMILITUD)
+    resultado["estados_externos"] = len(estados)
+    resultado["alineaciones_externas"] = len(alineaciones)
+    resultado["sin_emparejar"] = _emparejar(
+        bd, estados, alineaciones, umbral, ruta_mapeo_manual, ahora
+    )
+    return resultado
+
+
+def _listar(nombres: list[str]) -> str:
+    resto = len(nombres) - MAX_EN_LOG
+    texto = ", ".join(nombres[:MAX_EN_LOG])
+    return f"{texto} (y {resto} más)" if resto > 0 else texto
+
+
+def _emparejar(bd, estados, alineaciones, umbral, ruta_manual, ahora) -> int:
+    """Empareja los equipos y jugadores externos nuevos y devuelve cuántos faltan."""
+    fuente = futbolfantasy.FUENTE
+    manual = cargar_mapeo_manual(ruta_manual)
+    manual_equipos = manual["equipos"].get(fuente) or {}
+    manual_jugadores = manual["jugadores"].get(fuente) or {}
+
+    # Los manuales se reaplican siempre: mandan sobre lo automático ya guardado.
+    equipos_guardados = bd.mapeo_equipos(fuente)
+    externos = sorted({x.equipo_externo for x in [*estados, *alineaciones]})
+    nuevos = [e for e in externos if e not in equipos_guardados or e in manual_equipos]
+    pareados = emparejar_equipos(nuevos, bd.equipos(), manual_equipos, umbral)
+    bd.guardar_mapeo_equipos(
+        fuente,
+        {
+            e: (equipo, "manual" if e in manual_equipos else "automatico")
+            for e, equipo in pareados.items()
+        },
+        ahora(),
+    )
+    equipos_guardados.update(pareados)
+    equipos_sin = [e for e in nuevos if e not in pareados]
+    if equipos_sin:
+        log.warning(
+            "%d equipos de %s sin emparejar (añádelos a mapeo_manual.yaml): %s",
+            len(equipos_sin),
+            fuente,
+            _listar(equipos_sin),
+        )
+
+    jugadores_guardados = bd.mapeo_jugadores(fuente)
+    nombres = {e.id_externo: e.nombre for e in estados}
+    equipo_de = {x.id_externo: x.equipo_externo for x in [*estados, *alineaciones]}
+    candidatos = [
+        (i, nombres.get(i) or nombre_de_slug(i), equipos_guardados.get(equipo))
+        for i, equipo in sorted(equipo_de.items())
+        if i not in jugadores_guardados or i in manual_jugadores
+    ]
+    pareados_j = emparejar_jugadores(
+        candidatos, bd.jugadores_por_equipo(), manual_jugadores, umbral
+    )
+    bd.guardar_mapeo_jugadores(fuente, pareados_j, ahora())
+    # Sin equipo emparejado no se puede ni intentar: ya se avisó por el equipo.
+    jugadores_sin = [i for i, _, eq in candidatos if i not in pareados_j and eq]
+    if jugadores_sin:
+        log.warning(
+            "%d jugadores de %s sin emparejar (añádelos a mapeo_manual.yaml): %s",
+            len(jugadores_sin),
+            fuente,
+            _listar(jugadores_sin),
+        )
+    return len(equipos_sin) + len(jugadores_sin)
