@@ -8,6 +8,7 @@ se recomienda venderlo. `vender_para` resuelve "necesito X millones" (HU-05).
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from itertools import combinations
 
@@ -419,10 +420,12 @@ def vender_para(
     features: Features,
     precio: PrecioPunto,
     config: dict,
+    excluir: Collection[int] = (),
 ) -> list[PlanVenta]:
     """HU-05: planes de venta para llegar a `objetivo` € de saldo (el saldo cuenta
     como `rules.saldo_proyectado`; sin saldo conocido, 0). El mejor primero, seguido de
-    `alineacion.alternativas` alternativos.
+    `alineacion.alternativas` alternativos. Los jugadores en `excluir` ya se van (otra
+    recomendación los vende): ni se proponen ni cuentan en la plantilla de partida.
 
     Un plan es un conjunto de jugadores míos cuyo `precio_venta_esperado` suma al menos
     lo que falta, que deja un once válido y los `liga.minimos_posicion`. Se elige el de
@@ -456,7 +459,11 @@ def vender_para(
             )
         ]
 
-    mis = [perfiles[j] for j in situacion.mis_jugadores if j in perfiles]
+    mis = [
+        perfiles[j]
+        for j in situacion.mis_jugadores
+        if j in perfiles and j not in excluir
+    ]
     onces = mejores_onces(candidatos_jornada(mis, 0), config, n=1)
     exigir_completo = bool(onces) and onces[0].completo
     vendibles = [

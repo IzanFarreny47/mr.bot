@@ -42,7 +42,7 @@ def situacion(
     )
 
 
-def gestionar(sit, pujas=(), mis=MIS, config=CONFIG):
+def gestionar(sit, pujas=(), mis=MIS, config=CONFIG, *args):
     feats = contexto(
         [
             features_jugador(
@@ -52,7 +52,7 @@ def gestionar(sit, pujas=(), mis=MIS, config=CONFIG):
         ]
     )
     return gestionar_saldo(
-        sit, pujas, {p.jugador_id: p for p in mis}, feats, PRECIO, config
+        sit, pujas, {p.jugador_id: p for p in mis}, feats, PRECIO, config, *args
     )
 
 
@@ -256,3 +256,46 @@ def test_sin_jornada_proxima_no_calcula_mercados_pero_sigue_avisando():
     assert r.inputs["mercados_antes_de_jornada"] is None
     assert r.alertas[0].startswith("URGENTE")
     assert "actúa hoy" not in r.alertas[0]
+
+
+# --- Sin doble cuenta y blindajes ---
+
+
+def test_el_plan_de_emergencia_no_incluye_a_quien_ya_sale():
+    sit = situacion(5_000_000)
+    plan = gestionar(sit, [puja(8_000_000)]).plan[0].jugadores
+    assert plan
+    # El mismo escenario, con esos jugadores ya vendidos por otra recomendación.
+    r = gestionar(sit, [puja(8_000_000)], MIS, CONFIG, 0, 0, 0, set(plan))
+    assert not set(plan) & set(r.plan[0].jugadores)
+    assert not set(plan) & set(r.recomendaciones[0].detalle["plan"]["jugadores"])
+
+
+def test_los_blindajes_no_disparan_el_aviso_de_reponer_la_reserva():
+    # 5M − 4M de blindajes = 1M, bajo la reserva de 2M; pero blindar puede usarla.
+    r = gestionar(situacion(5_000_000), (), MIS, CONFIG, 0, 4_000_000, 4_000_000)
+    assert r.saldo_proyectado == 1_000_000
+    assert r.alertas == ()
+    assert r.recomendaciones == ()
+    assert r.inputs["blindajes"] == 4_000_000
+
+
+def test_los_clausulazos_si_disparan_el_aviso_de_reponer_la_reserva():
+    # Mismo gasto, pero en clausulazos (que respetan la reserva): sí avisa.
+    r = gestionar(situacion(5_000_000), (), MIS, CONFIG, 0, 4_000_000, 0)
+    assert r.recomendaciones[0].accion == "reponer_reserva"
+
+
+def test_el_aviso_de_la_reserva_cuenta_los_clausulazos_pero_no_los_blindajes():
+    # 5M − 3,5M de gasto, 1M de ellos en blindajes: sin blindajes quedan 2,5M (> 2M).
+    r = gestionar(situacion(5_000_000), (), MIS, CONFIG, 0, 3_500_000, 1_000_000)
+    assert r.alertas == ()
+    # Con 4M de clausulazos quedarían 1M sin contar blindajes.
+    r = gestionar(situacion(5_000_000), (), MIS, CONFIG, 0, 5_000_000, 1_000_000)
+    assert r.recomendaciones[0].importe == 1_000_000
+
+
+def test_con_los_blindajes_el_saldo_negativo_sigue_dando_la_alerta_urgente():
+    r = gestionar(situacion(5_000_000), (), MIS, CONFIG, 0, 6_000_000, 6_000_000)
+    assert r.saldo_proyectado == -1_000_000
+    assert r.alertas[0].startswith("URGENTE")

@@ -49,11 +49,15 @@ def clausulazo(eid, comprador, vendedor, antes=AYER, jugador=500):
     }
 
 
-def historial(n):
-    """`n` clausulazos entre rivales en los últimos días (ninguno hoy ni contra mí)."""
-    return [
+def historial(n, dias_feed=40):
+    """`n` clausulazos entre rivales en los últimos días (ninguno hoy ni contra mí) y
+    un fichaje antiguo que da `dias_feed` días de feed conocido (la tasa se mide sobre
+    la ventana completa si el feed la cubre)."""
+    clausulazos = [
         clausulazo(100 + i, OTRO, RIVAL, antes=timedelta(days=2 + i)) for i in range(n)
     ]
+    antiguo = clausulazo(999, OTRO, RIVAL, antes=timedelta(days=dias_feed))
+    return [*clausulazos, antiguo | {"tipo": "fichaje"}]
 
 
 def datos_clausula(jid, floor=FLOOR, paso=0, escudo=False, protegido=False, **extra):
@@ -106,6 +110,7 @@ class Escena:
         mis_cl=None,
         rivales=None,
         saldo=40_000_000,
+        saldo_futuro=...,
         mis=MIS,
         distancias=None,
         config=CONFIG,
@@ -119,7 +124,7 @@ class Escena:
             mi_id=99,
             mis_jugadores=tuple(p.jugador_id for p in mis),
             saldo=saldo,
-            saldo_futuro=saldo,
+            saldo_futuro=saldo if saldo_futuro is ... else saldo_futuro,
             liga=liga(
                 eventos, {m: [d for _, d in js] for m, js in self.rivales.items()}
             ),
@@ -143,7 +148,7 @@ class Escena:
             self.sit, self.perfiles, self.feats, PRECIO, self.config
         )
 
-    def correr(self, pujas=(), ingresos=0):
+    def correr(self, pujas=(), ingresos=0, ofertas_rivales=(), excluir_defensa=()):
         return recomendar_clausulas(
             self.sit,
             self.defensa(),
@@ -157,6 +162,8 @@ class Escena:
             list(pujas),
             ingresos,
             self.config,
+            list(ofertas_rivales),
+            set(excluir_defensa),
         )
 
 
@@ -185,7 +192,17 @@ def test_todos_los_pasos_y_el_fichaje_de_la_fixture():
 def test_la_clausula_nunca_baja_de_1m():
     assert clausula(500_000, 0, CONFIG) == 1_000_000
     assert clausula(1_000, 0, CONFIG) == 1_000_000
-    assert coste_subir(500_000, 1, CONFIG) == round(0.2 * 1_000_000 / 1.5)
+    # Mister trunca: floor 666.666,67 → 133.333 por paso (no 133.334).
+    assert coste_subir(500_000, 1, CONFIG) == 133_333
+    assert coste_subir(500_000, 3, CONFIG) == 400_000
+
+
+def test_el_coste_de_subir_se_trunca_a_euros_como_mister():
+    # 0,2 × 10.543.259 = 2.108.651,8: se paga 2.108.651, no 2.108.652.
+    assert coste_subir(10_543_259, 1, CONFIG) == 2_108_651
+    assert (
+        coste_subir(5_000_000, 3, CONFIG) == 3_000_000
+    )  # sin perder 1 € por coma flotante
 
 
 def test_la_formula_sale_de_config():
@@ -242,13 +259,56 @@ def un_dia(config=CONFIG):
     return otra
 
 
-def test_un_jugador_protegido_o_con_escudo_no_tiene_riesgo():
+def test_un_jugador_con_escudo_no_tiene_riesgo():
     eventos = historial(9)
-    for kwargs in ({"protegido": True}, {"escudo": True}):
-        e = Escena(eventos=eventos, mis_cl={15: datos_clausula(15, **kwargs)})
-        assert riesgos_clausula(e.defensa(), CONFIG) == {15: 0.0}
+    e = Escena(eventos=eventos, mis_cl={15: datos_clausula(15, escudo=True)})
+    assert riesgos_clausula(e.defensa(), CONFIG) == {15: 0.0}
     libre = Escena(eventos=eventos)
     assert riesgos_clausula(libre.defensa(), CONFIG)[15] > 0
+
+
+def test_la_proteccion_temporal_solo_quita_los_dias_que_dura():
+    eventos = historial(9)
+    p = p_robo(Escena(eventos=eventos), 15, 9 / (30 * 4))
+    libre = Escena(eventos=eventos)
+    assert riesgos_clausula(libre.defensa(), CONFIG)[15] == pytest.approx(
+        1 - (1 - p) ** 7
+    )
+    # Protegido 5 h: quedan 6 días enteros del horizonte de 7.
+    unas_horas = Escena(
+        eventos=eventos, mis_cl={15: datos_clausula(15, protegido=True)}
+    )
+    (v,) = unas_horas.defensa().jugadores
+    assert (v.protegido, v.dias_expuesto) == (True, 6)
+    assert riesgos_clausula(unas_horas.defensa(), CONFIG)[15] == pytest.approx(
+        1 - (1 - p) ** 6
+    )
+    # Protegido 3 días: quedan 4.
+    tres_dias = Escena(
+        eventos=eventos,
+        mis_cl={15: datos_clausula(15, protegido_hasta=CORTE + timedelta(days=3))},
+    )
+    assert riesgos_clausula(tres_dias.defensa(), CONFIG)[15] == pytest.approx(
+        1 - (1 - p) ** 4
+    )
+    # Protegido más que el horizonte: sin riesgo.
+    largo = Escena(
+        eventos=eventos,
+        mis_cl={15: datos_clausula(15, protegido_hasta=CORTE + timedelta(days=9))},
+    )
+    assert riesgos_clausula(largo.defensa(), CONFIG) == {15: 0.0}
+
+
+def test_si_hoy_ya_me_han_clausulado_el_horizonte_cuenta_desde_manana():
+    eventos = [*historial(9), clausulazo(1, RIVAL, 99, antes=HACE_UN_RATO)]
+    e = Escena(eventos=eventos)
+    (v,) = e.defensa().jugadores
+    assert v.dias_expuesto == 6
+    p = p_robo(e, 15, e.defensa().contexto.tasa)
+    assert riesgos_clausula(e.defensa(), CONFIG)[15] == pytest.approx(1 - (1 - p) ** 6)
+    # Las pérdidas esperadas también cuentan 6 días.
+    perdida = cl._perdida_total(e.defensa(), {15: p}, {15: v.clausula}, CONFIG)
+    assert perdida == pytest.approx((1 - (1 - p) ** 6) * (v.valor_justo - v.clausula))
 
 
 def test_su_riesgo_es_la_formula_del_plan():
@@ -356,10 +416,21 @@ def test_no_blinda_si_no_hay_riesgo_o_si_no_compensa():
     assert r.inputs["defensa"]["blindajes"] == []
 
 
-def test_no_blinda_a_un_protegido_ni_con_escudo():
-    for kwargs in ({"protegido": True}, {"escudo": True}):
-        e = Escena(eventos=historial(9), mis_cl={15: datos_clausula(15, **kwargs)})
-        assert acciones(e.correr(), "blindar") == []
+def test_no_blinda_a_un_jugador_con_escudo():
+    e = Escena(eventos=historial(9), mis_cl={15: datos_clausula(15, escudo=True)})
+    assert acciones(e.correr(), "blindar") == []
+
+
+def test_blinda_a_un_protegido_unas_horas_y_dice_cuando_acaba_su_proteccion():
+    e = Escena(eventos=historial(9), mis_cl={15: datos_clausula(15, protegido=True)})
+    (b,) = acciones(e.correr(), "blindar")
+    textos = [f.descripcion for f in b.factores]
+    # CORTE + 5 h = 19:00 en Madrid (CEST).
+    assert "Su protección acaba el 18/10 a las 19:00" in textos
+    assert any("en 6 días" in t for t in textos)
+    # Sin protección temporal no hay ese factor.
+    (libre,) = acciones(Escena(eventos=historial(9)).correr(), "blindar")
+    assert not any("protección" in f.descripcion for f in libre.factores)
 
 
 def test_no_blinda_si_no_hay_saldo_para_pagarlo():
@@ -524,10 +595,73 @@ def test_las_pujas_recomendadas_reducen_el_saldo_para_clausular():
     assert acciones(e.correr(pujas=[puja]), "clausular") == []
 
 
-def test_las_ofertas_que_se_aceptan_suman_al_saldo_disponible():
+def test_los_ingresos_futuros_no_pagan_una_clausula_de_hoy():
     e = escena_ataque(saldo=7_000_000)  # 7M − 2M de reserva no llega a 9M
     assert acciones(e.correr(), "clausular") == []
-    assert acciones(e.correr(ingresos=5_000_000), "clausular")
+    # Una oferta aceptada o una venta pendiente aún no han entrado en caja.
+    assert acciones(e.correr(ingresos=5_000_000), "clausular") == []
+    futura = escena_ataque(saldo=7_000_000, saldo_futuro=20_000_000)
+    assert acciones(futura.correr(), "clausular") == []
+    assert futura.correr().inputs["contexto"]["presupuesto"] == 7_000_000
+
+
+def test_el_presupuesto_es_lo_menor_entre_el_saldo_de_hoy_y_el_de_la_jornada():
+    # Hoy hay 20M, pero hay pujas ya puestas que bajarán el saldo a 7M.
+    pendiente = escena_ataque(saldo=20_000_000, saldo_futuro=7_000_000)
+    r = pendiente.correr()
+    assert r.inputs["contexto"]["presupuesto"] == 7_000_000
+    assert acciones(r, "clausular") == []
+    # Las pujas recomendadas se descuentan de ambos.
+    puja = Recomendacion("puja", "pujar", 20, 3_000_000, 0.0, 1.0, (), {})
+    sobrado = escena_ataque(saldo=20_000_000)
+    assert sobrado.correr(pujas=[puja]).inputs["contexto"]["presupuesto"] == 17_000_000
+
+
+def test_no_se_blinda_con_dinero_que_aun_no_ha_llegado():
+    e = Escena(eventos=historial(3), saldo=500_000, saldo_futuro=40_000_000)
+    assert acciones(e.correr(ingresos=10_000_000), "blindar") == []
+
+
+def test_no_se_blinda_a_quien_se_va():
+    e = Escena(eventos=historial(9))
+    assert acciones(e.correr(), "blindar")
+    r = e.correr(excluir_defensa={15})
+    assert acciones(r, "blindar") == []
+    assert r.inputs["defensa"]["jugadores"] == []
+    assert r.inputs["gasto"] == 0
+
+
+def oferta_a_rival(importe, jid=40):
+    return Recomendacion("oferta_rival", "ofrecer", jid, importe, 0.0, 1.0, (), {})
+
+
+def test_las_ofertas_a_rivales_ocupan_la_plaza_libre_que_necesitaria_un_clausulazo():
+    pocas = [*MIS, *[perfil(100 + i, "DEF", 4.0) for i in range(24 - len(MIS))]]
+    e = escena_ataque(mis=pocas)  # una sola plaza libre
+    assert len(acciones(e.correr(), "clausular")) == 1
+    r = e.correr(ofertas_rivales=[oferta_a_rival(1_000_000)])
+    assert acciones(r, "clausular") == []
+    assert r.inputs["ataque"]["maximo"] == 0
+    assert r.inputs["contexto"]["ofertas_rivales"] == 1
+
+
+def test_las_ofertas_a_rivales_gastan_el_dinero_que_necesitaria_un_clausulazo():
+    e = escena_ataque(saldo=12_000_000)  # 9M de cláusula + 2M de reserva caben
+    assert len(acciones(e.correr(), "clausular")) == 1
+    r = e.correr(ofertas_rivales=[oferta_a_rival(2_000_000)])
+    assert acciones(r, "clausular") == []
+    assert r.inputs["contexto"]["presupuesto"] == 10_000_000
+    assert r.inputs["contexto"]["importe_ofertas_rivales"] == 2_000_000
+
+
+def test_con_una_plaza_y_dinero_para_una_cosa_solo_se_recomienda_una():
+    pocas = [*MIS, *[perfil(100 + i, "DEF", 4.0) for i in range(24 - len(MIS))]]
+    e = escena_ataque(mis=pocas, saldo=11_500_000)
+    oferta = oferta_a_rival(1_000_000)
+    r = e.correr(ofertas_rivales=[oferta])
+    hechas = [*acciones(r, "clausular")] + [oferta]
+    assert len(hechas) == 1
+    assert r.inputs["gasto"] + oferta.importe <= 11_500_000
 
 
 def test_sin_plazas_libres_no_se_clausula():
@@ -616,6 +750,25 @@ def test_defensa_y_ataque_comparten_el_saldo_y_se_guardan_como_json():
     json.dumps(sobrado.inputs)
     assert sobrado.inputs["contexto"]["presupuesto"] == 30_000_000
     assert sobrado.inputs["ataque"]["maximo"] == 3
+
+
+def test_la_tasa_se_mide_sobre_los_dias_de_feed_conocidos_si_son_menos_que_la_ventana():
+    # El feed empieza hace 6 días: 3 clausulazos en 6 días y 4 managers, no en 30.
+    eventos = [
+        clausulazo(i, OTRO, RIVAL, antes=timedelta(days=d))
+        for i, d in enumerate((2, 4, 6))
+    ]
+    ctx = contexto_liga(Escena(eventos=eventos).sit, CONFIG)
+    assert ctx.tasa == pytest.approx(3 / (6 * 4))
+    # Con feed de sobra (40 días) se usa la ventana de 30.
+    ctx = contexto_liga(Escena(eventos=historial(3)).sit, CONFIG)
+    assert ctx.tasa == pytest.approx(3 / (30 * 4))
+
+
+def test_la_tasa_divide_por_un_dia_como_minimo():
+    eventos = [clausulazo(1, OTRO, RIVAL, antes=timedelta(hours=1))]
+    ctx = contexto_liga(Escena(eventos=eventos).sit, CONFIG)
+    assert ctx.tasa == pytest.approx(1 / (1 * 4))
 
 
 def test_sin_datos_de_clausula_de_mi_plantilla_no_hay_defensa():

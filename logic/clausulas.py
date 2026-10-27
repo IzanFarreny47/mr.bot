@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass
-from datetime import datetime
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 from itertools import combinations
 
 from core.tiempo import MADRID, dia_madrid
@@ -59,7 +60,12 @@ class Vulnerable:
     clausula: int
     valor_justo: int  # para mí
     valor_rival: float  # aproximación de lo que vale para un rival cualquiera
-    protegido: bool  # protegido por la compra reciente o con escudo
+    protegido: bool  # protegido ahora por la compra reciente o con escudo
+    # Días del horizonte en que se le puede clausular: todos si no hay protección, los
+    # que quedan tras acabar la protección temporal, ninguno con escudo (o si ya me han
+    # clausulado hoy, el horizonte cuenta desde mañana).
+    dias_expuesto: int
+    protegido_hasta: datetime | None = None  # solo si la protección temporal sigue
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,8 +127,11 @@ def clausula(floor: float, paso: int, config: dict) -> int:
 
 
 def coste_subir(floor: float, pasos: int, config: dict) -> int:
-    """Euros de subir `pasos` pasos la cláusula (cada uno, `coste_paso` × floor)."""
-    return round(config["liga"]["clausula_coste_paso"] * _floor(floor, config) * pasos)
+    """Euros de subir `pasos` pasos la cláusula (cada uno, `coste_paso` × floor),
+    truncados a euros como hace Mister (el `round(…, 6)` quita el error de coma
+    flotante, que podría dejar 1.199.999,9999 donde son 1.200.000)."""
+    coste = config["liga"]["clausula_coste_paso"] * _floor(floor, config) * pasos
+    return math.floor(round(coste, 6))
 
 
 def _pasos_maximos(config: dict) -> int:
@@ -136,13 +145,15 @@ def contexto_liga(situacion: Situacion, config: dict) -> ContextoClausulas:
     cfg = config["clausulas"]
     corte = situacion.fecha_corte
     dias = cfg["dias_historial"]
-    clausulazos = [
-        e
-        for e in situacion.liga.eventos
-        if e["tipo"] == "clausulazo" and e["fecha"] <= corte
-    ]
+    conocidos = [e for e in situacion.liga.eventos if e["fecha"] <= corte]
+    clausulazos = [e for e in conocidos if e["tipo"] == "clausulazo"]
     managers = len(situacion.liga.managers)
     recientes = [e for e in clausulazos if (corte - e["fecha"]).days < dias]
+    # Si el feed conocido es más corto que la ventana, se divide por lo que dura: si no,
+    # una liga recién empezada parecería mucho más tranquila de lo que es.
+    if conocidos:
+        visto = (corte - min(e["fecha"] for e in conocidos)) / timedelta(days=1)
+        dias = min(dias, max(1.0, visto))
     tasa = len(recientes) / (dias * managers) if managers else 0.0
     de_hoy = [e for e in clausulazos if dia_madrid(e["fecha"]) == dia_madrid(corte)]
     recibidos = Counter(e["vendedor_id"] for e in de_hoy)
@@ -204,15 +215,35 @@ def _riesgos_dia(p: dict[int, float]) -> dict[int, float]:
     return {jid: total * v / suma for jid, v in p.items()}
 
 
-def _perdida(riesgo_dia: float, valor_justo: int, cl: int, config: dict) -> float:
-    """Pérdida esperada en el horizonte: P(robo) × lo que vale para mí menos lo que
+def _perdida(riesgo_dia: float, valor_justo: int, cl: int, dias: int) -> float:
+    """Pérdida esperada en `dias` días: P(robo) × lo que vale para mí menos lo que
     me pagarían de cláusula."""
-    return _en_horizonte(riesgo_dia, config) * max(0, valor_justo - cl)
+    return _en_horizonte(riesgo_dia, dias) * max(0, valor_justo - cl)
 
 
-def _en_horizonte(riesgo_dia: float, config: dict) -> float:
-    """P(robo en `dias_horizonte` días) = 1 − (1 − p_día)^días (no p × días)."""
-    return 1.0 - (1.0 - riesgo_dia) ** config["clausulas"]["dias_horizonte"]
+def _en_horizonte(riesgo_dia: float, dias: int) -> float:
+    """P(robo en `dias` días) = 1 − (1 − p_día)^días (no p × días)."""
+    return 1.0 - (1.0 - riesgo_dia) ** dias
+
+
+def _dias_expuesto(
+    escudo: bool,
+    protegido_hasta: datetime | None,
+    clausulado_hoy: bool,
+    situacion: Situacion,
+    config: dict,
+) -> int:
+    """Días enteros del horizonte en que pueden clausularle: el horizonte menos lo que
+    dura la protección temporal (o el día de hoy si ya me han clausulado). El escudo
+    cuenta como protección de todo el horizonte."""
+    horizonte = config["clausulas"]["dias_horizonte"]
+    if escudo:
+        return 0
+    perdidos = 1.0 if clausulado_hoy else 0.0
+    if protegido_hasta is not None:
+        protegido = (protegido_hasta - situacion.fecha_corte) / timedelta(days=1)
+        perdidos = max(perdidos, protegido)
+    return max(0, math.floor(horizonte - perdidos))
 
 
 def _datos_clausula(d: dict, config: dict) -> tuple[int, int, int]:
@@ -233,6 +264,9 @@ def preparar_defensa(
 ) -> Defensa:
     """Mis jugadores con lo necesario para su riesgo de robo (`perfiles`: los míos)."""
     ctx = contexto_liga(situacion, config)
+    clausulado_hoy = (
+        ctx.recibidos_hoy >= config["liga"]["clausulazos_recibidos_max_dia"]
+    )
     mi_plantilla = list(perfiles.values())
     jugadores = []
     for d in situacion.mis_clausulas:
@@ -241,6 +275,12 @@ def preparar_defensa(
         if perfil is None or jid not in features.jugadores or d["clausula"] <= 0:
             continue
         floor, paso, cl = _datos_clausula(d, config)
+        escudo = bool(d.get("escudo"))
+        hasta = (
+            d["protegido_hasta"]
+            if d["protegido_hasta"] > situacion.fecha_corte
+            else None
+        )
         jugadores.append(
             Vulnerable(
                 jugador_id=jid,
@@ -252,8 +292,11 @@ def preparar_defensa(
                     perfil, mi_plantilla, precio, config
                 ).valor_justo,
                 valor_rival=valor_para_rival(perfil, config),
-                protegido=bool(d.get("escudo"))
-                or d["protegido_hasta"] > situacion.fecha_corte,
+                protegido=escudo or hasta is not None,
+                dias_expuesto=_dias_expuesto(
+                    escudo, hasta, clausulado_hoy, situacion, config
+                ),
+                protegido_hasta=None if escudo else hasta,
             )
         )
     return Defensa(ctx, tuple(jugadores))
@@ -262,7 +305,7 @@ def preparar_defensa(
 def _p_inicial(defensa: Defensa, config: dict) -> dict[int, float]:
     return {
         v.jugador_id: 0.0
-        if v.protegido
+        if v.dias_expuesto == 0
         else _p_robo_dia(v.valor_rival, v.clausula, defensa.contexto, config)
         for v in defensa.jugadores
     }
@@ -270,9 +313,15 @@ def _p_inicial(defensa: Defensa, config: dict) -> dict[int, float]:
 
 def riesgos_clausula(defensa: Defensa, config: dict) -> dict[int, float]:
     """Probabilidad de que me roben a cada jugador mío en `dias_horizonte` días
-    (la que usa M4 como componente `clausula`)."""
+    (la que usa M4 como componente `clausula`). Solo cuentan los días en que puede
+    ser clausulado (`dias_expuesto`); el reparto diario entre jugadores supone a todos
+    clausulables, una aproximación para quien tiene una protección que acaba pronto."""
     riesgos = _riesgos_dia(_p_inicial(defensa, config))
-    return {jid: _en_horizonte(r, config) for jid, r in riesgos.items()}
+    por_jugador = {v.jugador_id: v for v in defensa.jugadores}
+    return {
+        jid: _en_horizonte(r, por_jugador[jid].dias_expuesto)
+        for jid, r in riesgos.items()
+    }
 
 
 # --- Defensa: qué blindar -------------------------------------------------------------
@@ -283,7 +332,12 @@ def _perdida_total(
 ) -> float:
     riesgos = _riesgos_dia(p)
     return sum(
-        _perdida(riesgos[v.jugador_id], v.valor_justo, clausulas[v.jugador_id], config)
+        _perdida(
+            riesgos[v.jugador_id],
+            v.valor_justo,
+            clausulas[v.jugador_id],
+            v.dias_expuesto,
+        )
         for v in defensa.jugadores
     )
 
@@ -301,7 +355,7 @@ def elegir_blindajes(
     p = _p_inicial(defensa, config)
     clausulas = {v.jugador_id: v.clausula for v in defensa.jugadores}
     pasos = {v.jugador_id: v.paso for v in defensa.jugadores}
-    pendientes = {v.jugador_id: v for v in defensa.jugadores if not v.protegido}
+    pendientes = {v.jugador_id: v for v in defensa.jugadores if v.dias_expuesto > 0}
     hechos: list[Blindaje] = []
     while pendientes:
         base = _perdida_total(defensa, p, clausulas, config)
@@ -329,9 +383,9 @@ def elegir_blindajes(
                         coste=coste,
                         clausula_antes=clausulas[jid],
                         clausula_despues=nueva,
-                        riesgo_antes=_en_horizonte(riesgo_antes[jid], config),
+                        riesgo_antes=_en_horizonte(riesgo_antes[jid], v.dias_expuesto),
                         riesgo_despues=_en_horizonte(
-                            _riesgos_dia(p_nueva)[jid], config
+                            _riesgos_dia(p_nueva)[jid], v.dias_expuesto
                         ),
                         perdida_evitada=evitada,
                     )
@@ -467,8 +521,30 @@ def _pasos(n: int) -> str:
 
 
 def _recomendacion_blindar(
-    b: Blindaje, v: Vulnerable, confianza: float, dias: int
+    b: Blindaje, v: Vulnerable, confianza: float
 ) -> Recomendacion:
+    factores = [
+        Factor(
+            f"Subir {_pasos(b.pasos)}: cláusula de "
+            f"{millones(b.clausula_antes)} a {millones(b.clausula_despues)} "
+            f"por {millones(b.coste)}",
+            -float(b.coste),
+        ),
+        Factor(
+            f"Riesgo de clausulazo: {_coma(b.riesgo_antes * 100)} % en "
+            f"{v.dias_expuesto} días ({_coma(b.riesgo_despues * 100)} % tras subirla)",
+            b.perdida_evitada,
+        ),
+        Factor(
+            f"Para ti vale {millones(v.valor_justo)}: evitas una pérdida "
+            f"esperada de {millones(b.perdida_evitada)}",
+            b.perdida_evitada,
+        ),
+    ]
+    if v.protegido_hasta is not None:
+        factores.append(
+            Factor(f"Su protección acaba el {_fecha_madrid(v.protegido_hasta)}", 0.0)
+        )
     return Recomendacion(
         tipo="clausula",
         accion="blindar",
@@ -476,27 +552,7 @@ def _recomendacion_blindar(
         importe=b.coste,
         score=b.perdida_evitada - b.coste,
         confianza=confianza,
-        factores=principales(
-            [
-                Factor(
-                    f"Subir {_pasos(b.pasos)}: cláusula de "
-                    f"{millones(b.clausula_antes)} a {millones(b.clausula_despues)} "
-                    f"por {millones(b.coste)}",
-                    -float(b.coste),
-                ),
-                Factor(
-                    f"Riesgo de clausulazo: {_coma(b.riesgo_antes * 100)} % en "
-                    f"{dias} días ({_coma(b.riesgo_despues * 100)} % tras subirla)",
-                    b.perdida_evitada,
-                ),
-                Factor(
-                    f"Para ti vale {millones(v.valor_justo)}: evitas una pérdida "
-                    f"esperada de {millones(b.perdida_evitada)}",
-                    b.perdida_evitada,
-                ),
-            ],
-            n=3,
-        ),
+        factores=principales(factores, n=len(factores)),
         detalle={
             "nombre": v.nombre,
             "pasos": b.pasos,
@@ -566,29 +622,40 @@ def recomendar_clausulas(
     pujas: list[Recomendacion],
     ingresos: int,
     config: dict,
+    ofertas_rivales: Iterable[Recomendacion] = (),
+    excluir_defensa: Collection[int] = (),
 ) -> ResultadoClausulas:
-    """Blindajes y clausulazos recomendados hoy. El presupuesto es el saldo al empezar
-    la jornada con las `pujas` recomendadas (D1) y los `ingresos` de las ofertas que se
-    recomienda aceptar (D5): los blindajes primero, y el ataque con lo que sobre, sin
-    dejar el saldo negativo."""
+    """Blindajes y clausulazos recomendados hoy. Las cláusulas se pagan hoy, así que el
+    presupuesto es lo menor entre el saldo actual sin las `pujas` recomendadas (D1) y el
+    saldo al empezar la jornada (con los `ingresos` de las ofertas que se recomienda
+    aceptar, D5): los ingresos futuros no pagan una cláusula de hoy, pero sí cuentan
+    para no acabar en negativo. De ahí se descuentan las `ofertas_rivales` sugeridas
+    (D5), que compiten por el mismo dinero y las mismas plazas libres. Los blindajes
+    van primero y el ataque con lo que sobre. `excluir_defensa`: jugadores que ya se
+    van (oferta aceptada o venta), a los que no se blinda."""
     cfg = config["clausulas"]
     ctx = defensa.contexto
-    presupuesto = max(
-        0,
-        saldo_proyectado_jornada(
-            situacion, [r for r in pujas if r.tipo == "puja"], config, ingresos
-        ),
-    )
+    pujas_reales = [r for r in pujas if r.tipo == "puja"]
+    ofertas = [r for r in ofertas_rivales if r.tipo == "oferta_rival"]
+    if excluir_defensa:
+        quedan = tuple(
+            v for v in defensa.jugadores if v.jugador_id not in excluir_defensa
+        )
+        defensa = replace(defensa, jugadores=quedan)
+    saldo_hoy = situacion.saldo
+    proyectado = saldo_proyectado_jornada(situacion, pujas_reales, config, ingresos)
+    if saldo_hoy is not None:
+        saldo_hoy -= sum(r.importe or 0 for r in pujas_reales)
+        proyectado = min(proyectado, saldo_hoy)
+    comprometido_ofertas = sum(r.importe or 0 for r in ofertas)
+    presupuesto = max(0, proyectado - comprometido_ofertas)
 
     blindajes = elegir_blindajes(defensa, presupuesto, config)
     por_jugador = {v.jugador_id: v for v in defensa.jugadores}
     recomendaciones = [
         _recomendacion_blindar(
-            b,
-            por_jugador[b.jugador_id],
-            confianzas.get(b.jugador_id, 1.0),
-            cfg["dias_horizonte"],
-        )  # fmt: skip
+            b, por_jugador[b.jugador_id], confianzas.get(b.jugador_id, 1.0)
+        )
         for b in blindajes
     ]
     gasto_defensa = sum(b.coste for b in blindajes)
@@ -598,9 +665,7 @@ def recomendar_clausulas(
         precio, modelo, config,
     )  # fmt: skip
     maximo = max(0, config["liga"]["clausulazos_hechos_max_dia"] - ctx.hechos_hoy)
-    plazas = plazas_libres(situacion, config) - sum(
-        1 for r in pujas if r.tipo == "puja"
-    )
+    plazas = plazas_libres(situacion, config) - len(pujas_reales) - len(ofertas)
     # Blindar puede tirar de la reserva (es para defenderse); atacar no.
     presupuesto_ataque = (
         presupuesto - gasto_defensa - config["mercado"]["reserva_minima"]
@@ -626,6 +691,8 @@ def recomendar_clausulas(
             "hechos_hoy": ctx.hechos_hoy,
             "rivales_con_clausulazo_hoy": sorted(ctx.rivales_con_clausulazo_hoy),
             "presupuesto": presupuesto,
+            "ofertas_rivales": len(ofertas),
+            "importe_ofertas_rivales": comprometido_ofertas,
         },
         "defensa": {
             "motivo": motivo_defensa,
@@ -636,6 +703,7 @@ def recomendar_clausulas(
                     "paso": v.paso,
                     "valor_justo": v.valor_justo,
                     "protegido": v.protegido,
+                    "dias_expuesto": v.dias_expuesto,
                     "riesgo": riesgos[v.jugador_id],
                 }
                 for v in defensa.jugadores
@@ -660,5 +728,6 @@ def recomendar_clausulas(
             "maximo": min(maximo, max(0, plazas)),
         },
         "gasto": gasto_defensa + sum(a.clausula for a in elegidos),
+        "gasto_blindajes": gasto_defensa,
     }
     return ResultadoClausulas(tuple(recomendaciones), inputs)

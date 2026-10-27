@@ -388,7 +388,7 @@ def plantilla_chica():
     ]
 
 
-def plan_para(mis, objetivo, *, saldo=1_000_000, mercado=(), config=CONFIG):
+def plan_para(mis, objetivo, *, saldo=1_000_000, mercado=(), config=CONFIG, excluir=()):
     feats = contexto(
         [
             features_jugador(
@@ -404,7 +404,21 @@ def plan_para(mis, objetivo, *, saldo=1_000_000, mercado=(), config=CONFIG):
         feats,
         PRECIO,
         config,
+        excluir,
     )
+
+
+def test_vender_para_no_propone_a_quien_ya_sale():
+    mis = plantilla_chica()
+    mejor = plan_para(mis, 3_000_000)[0].jugadores
+    assert mejor
+    otros = plan_para(mis, 3_000_000, excluir=set(mejor))
+    for plan in otros:
+        assert plan.suficiente
+        assert not set(mejor) & set(plan.jugadores)
+        # Los que ya salen no cuentan como plantilla: se sigue dejando un once válido.
+        restantes = [p for p in mis if p.jugador_id not in {*plan.jugadores, *mejor}]
+        assert problemas_plantilla(restantes, CONFIG) == []
 
 
 def test_vender_para_alcanza_el_objetivo_deja_once_valido_y_minimos():

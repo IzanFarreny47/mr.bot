@@ -639,3 +639,33 @@ def test_el_riesgo_del_mercado_llega_a_la_puja():
     (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
     assert 0 <= puja.detalle["riesgo"] <= 1
     assert puja.detalle["recorte_riesgo"] == pytest.approx(0.3 * puja.detalle["riesgo"])
+
+
+def test_no_se_blinda_a_un_jugador_cuya_oferta_se_recomienda_aceptar():
+    sit = con_clausulas(ofertas_recibidas=(oferta_por(14, 100_000_000, ofertante=5),))
+    otra = deepcopy(CONFIG_MOTOR)
+    otra["liga"]["minimos_posicion"]["DEL"] = 2  # vender al 14 no rompe los mínimos
+    sin_oferta = motor(liga_con_fichable(), con_clausulas(), config=otra)
+    assert 14 in [x.jugador_id for x in clausulas(sin_oferta, "blindar")]
+    r = motor(liga_con_fichable(), sit, config=otra)
+    (oferta,) = (x for x in r.recomendaciones if x.tipo == "oferta_recibida")
+    assert (oferta.jugador_id, oferta.accion) == (14, "aceptar")
+    assert 14 not in [x.jugador_id for x in clausulas(r, "blindar")]
+    defensa = r.inputs["clausulas"]["defensa"]["jugadores"]
+    assert 14 not in [j["jugador_id"] for j in defensa]
+
+
+def test_el_plan_de_emergencia_no_incluye_al_jugador_de_una_oferta_aceptada():
+    # La oferta por el 2.º portero (7M) se acepta, pero con -20M no basta: el plan de
+    # emergencia debe buscar el resto en otros jugadores, no volver a vender al 1.
+    sit = con_liga(
+        puntos_rival=300,
+        saldo=-20_000_000,
+        saldo_futuro=-20_000_000,
+        ofertas_recibidas=(oferta_por(1, 7_000_000),),
+    )
+    r = motor(sit=sit)
+    (oferta,) = (x for x in r.recomendaciones if x.tipo == "oferta_recibida")
+    assert oferta.accion == "aceptar"
+    (urgente,) = (x for x in r.recomendaciones if x.tipo == "saldo")
+    assert 1 not in urgente.detalle["plan"]["jugadores"]

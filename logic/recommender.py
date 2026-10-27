@@ -384,6 +384,14 @@ def ejecutar_motor(
         config,
     )
     inputs["ofertas"] = ofertas.inputs
+    # Los que ya se van (oferta que se acepta, venta recomendada) ni se blindan ni
+    # entran en el plan de venta de emergencia; "poner en mercado" no es salir seguro.
+    ya_salen = {
+        r.jugador_id
+        for r in (*ofertas.recomendaciones, *ventas.recomendaciones)
+        if (r.tipo == "oferta_recibida" and r.accion == "aceptar")
+        or (r.tipo == "venta" and r.accion == "vender")
+    }
     clausulas = recomendar_clausulas(
         situacion,
         defensa,
@@ -397,6 +405,8 @@ def ejecutar_motor(
         list(compras.recomendaciones),
         ofertas.inputs["ingreso_aceptado"],
         config,
+        [r for r in ofertas.recomendaciones if r.tipo == "oferta_rival"],
+        ya_salen,
     )
     inputs["clausulas"] = clausulas.inputs
     # Las ofertas que se recomienda aceptar entran en el saldo como ingreso y los
@@ -410,6 +420,8 @@ def ejecutar_motor(
         config,
         ofertas.inputs["ingreso_aceptado"],
         clausulas.inputs["gasto"],
+        clausulas.inputs["gasto_blindajes"],
+        ya_salen,
     )
     inputs["saldo"] = saldo.inputs
     planes: tuple[PlanVenta, ...] = ()
