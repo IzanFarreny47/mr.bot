@@ -1,0 +1,153 @@
+"""Modelos de datos que devuelve MisterClient.
+
+Convenciones: IDs `int`, dinero en euros enteros, fechas `datetime` en UTC.
+Las posiciones usan las claves de `config.yaml`: POR, DEF, MED, DEL.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime
+
+# Mister numera las posiciones 1 PT, 2 DF, 3 MC, 4 DL.
+POSICIONES = {1: "POR", 2: "DEF", 3: "MED", 4: "DEL"}
+
+
+@dataclass(frozen=True, slots=True)
+class Saldo:
+    actual: int
+    futuro: int  # tras resolverse las pujas y ventas pendientes
+    deuda_maxima: int
+
+
+@dataclass(frozen=True, slots=True)
+class OfertaMercado:
+    jugador_id: int
+    nombre: str
+    posicion: str
+    precio_salida: int
+    valor: int
+    puntos: int
+    vendedor_id: int | None  # id_uc del manager; None si lo vende Mister
+    fecha_cierre: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class JugadorPlantilla:
+    jugador_id: int
+    nombre: str
+    posicion: str
+    equipo_id: int
+    valor: int
+    valor_anterior: int
+    puntos: int
+    media: float
+    estado: str | None  # p. ej. "injury"; None si está disponible
+    fecha_compra: datetime
+    clausula: int
+    clausula_floor: int
+    clausula_multiplicador: float
+    escudo: bool
+    origen: str | None  # cómo llegó: None (mercado), "clause" (clausulazo), ...
+    en_venta: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Alineacion:
+    jornada_id: int
+    formacion: str | None  # sin el portero: "4-4-2"
+    titulares: tuple[int, ...]
+    capitan_id: int | None
+
+
+@dataclass(frozen=True, slots=True)
+class Plantilla:
+    manager_id: int
+    jugadores: tuple[JugadorPlantilla, ...]
+    valor_equipo: int
+    alineacion: Alineacion | None
+    saldo: Saldo | None  # solo en la plantilla propia
+
+
+@dataclass(frozen=True, slots=True)
+class Manager:
+    manager_id: int
+    nombre: str
+    posicion: int
+    puntos: int
+    valor_equipo: int
+    num_jugadores: int
+    puntos_jornada: int | None  # None si no aparece en el panel de la jornada
+    activo: bool  # False: dejó la liga (sin equipo), pero sigue en la general
+
+
+@dataclass(frozen=True, slots=True)
+class PuntosJornada:
+    jornada_id: int
+    numero: int
+    puntos: int | None  # None si aún no se ha jugado
+
+
+@dataclass(frozen=True, slots=True)
+class JugadorDetalle:
+    jugador_id: int
+    nombre: str
+    posicion: str
+    equipo_id: int
+    valor: int
+    valor_anterior: int
+    puntos: int
+    media: float
+    estado: str | None
+    lesion: str | None  # descripción de la lesión, si la hay
+    dueno_id: int | None
+    clausula: int
+    historico_valor: tuple[tuple[date, int], ...]
+    puntos_jornadas: tuple[PuntosJornada, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class JugadorCatalogo:
+    jugador_id: int
+    nombre: str
+    posicion: str
+    equipo_id: int
+    valor: int
+    valor_anterior: int
+    puntos: int
+    media: float
+    estado: str | None
+    dueno_id: int | None
+    clausula: int | None  # None si es libre (el listado da el valor, no una cláusula)
+
+
+@dataclass(frozen=True, slots=True)
+class Traspaso:
+    jugador_id: int
+    nombre: str
+    origen_id: int | None  # None = Mister
+    destino_id: int | None
+    precio: int
+    tipo: str  # "normal", ... (tal cual lo da Mister)
+    dias_cesion: int
+
+
+@dataclass(frozen=True, slots=True)
+class ResultadoJornada:
+    manager_id: int
+    posicion: int
+    puntos: int
+    valor_equipo: int
+    saldo_negativo: bool
+    cobro: int  # dinero recibido al acabar la jornada (`payment`)
+
+
+@dataclass(frozen=True, slots=True)
+class EventoLiga:
+    evento_id: int
+    categoria: str
+    fecha: datetime  # creación (`created`)
+    fecha_final: datetime | None  # resolución (`final_date`); None en la tarjeta fija
+    jornada_id: int | None = None
+    traspasos: tuple[Traspaso, ...] = ()
+    resultados: tuple[ResultadoJornada, ...] = ()
