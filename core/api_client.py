@@ -587,7 +587,8 @@ def _parsear_estadisticas_jornada(datos: dict) -> EstadisticasJornada:
         nota = datos["mainProvider"]["rating"]
     local_id, visitante_id = int(datos["id_home"]), int(datos["id_away"])
     equipo_id = int(datos["match_team_id"])
-    puntos, valor = datos["points"], datos["value"]
+    # En jornadas antiguas de jugadores que aún no estaban en Mister falta "value".
+    puntos, valor = datos["points"], datos.get("value")
     return EstadisticasJornada(
         jugador_id=int(datos["id_player"]),
         jornada_id=int(datos["id_gameweek"]),

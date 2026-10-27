@@ -706,3 +706,12 @@ def test_los_errores_no_filtran_la_cookie_ni_x_auth(red, respuesta):
         cliente.get_saldo()
     assert COOKIE not in str(e.value)
     assert secreto_auth not in str(e.value)
+
+
+def test_estadisticas_sin_valor_de_inicio_no_son_contrato_roto():
+    # Jornadas antiguas de fichajes recientes: Mister no da "value".
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    del contenido["value"]
+    est = _parsear_estadisticas_jornada(contenido)
+    assert est.valor_inicio is None
+    assert est.minutos == 90
