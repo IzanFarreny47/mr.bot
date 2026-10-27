@@ -664,6 +664,10 @@ def recomendar_clausulas(
         situacion, ctx, perfiles, perfiles_rivales, confianzas_rivales, features,
         precio, modelo, config,
     )  # fmt: skip
+    # Si D5 ya sugiere ofrecerle al rival por él (más barato si acepta), no se propone
+    # además clausularlo: serían dos caminos para el mismo jugador.
+    con_oferta = {r.jugador_id for r in ofertas}
+    candidatos = [c for c in candidatos if c.jugador_id not in con_oferta]
     maximo = max(0, config["liga"]["clausulazos_hechos_max_dia"] - ctx.hechos_hoy)
     plazas = plazas_libres(situacion, config) - len(pujas_reales) - len(ofertas)
     # Blindar puede tirar de la reserva (es para defenderse); atacar no.

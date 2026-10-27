@@ -794,3 +794,13 @@ def test_clausular_respeta_la_reserva_minima_y_blindar_puede_usarla():
     # 9M de cláusula: con 10M el ataque dejaría 1M (< 2M de reserva) y no se propone.
     assert acciones(escena_ataque(saldo=10_000_000).correr(), "clausular") == []
     assert acciones(escena_ataque(saldo=11_000_000).correr(), "clausular")
+
+
+def test_no_se_propone_clausular_al_jugador_al_que_ya_se_sugiere_ofrecer():
+    # D5 propone ofrecer por el 30 (más barato si acepta): no se repite como
+    # clausulazo, pero el otro candidato (31) sigue disponible.
+    rivales = rivales_con(a=[del_rival(30, ep=16)], b=[del_rival(31, ep=14)])
+    e = escena_ataque(rivales=rivales, saldo=40_000_000)
+    assert {c.jugador_id for c in acciones(e.correr(), "clausular")} == {30, 31}
+    r = e.correr(ofertas_rivales=[oferta_a_rival(1_000_000, jid=30)])
+    assert {c.jugador_id for c in acciones(r, "clausular")} == {31}
