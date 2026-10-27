@@ -1,0 +1,505 @@
+import copy
+import json
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import pytest
+import requests
+
+import core.api_client as api
+from core.api_client import (
+    ContratoRoto,
+    LimitePeticiones,
+    MisterClient,
+    MisterNoDisponible,
+    TokenCaducado,
+    _con_contrato,
+    _extraer_fg_cfg,
+    _fecha_es,
+    _fecha_mister,
+    _parsear_catalogo,
+    _parsear_clasificacion,
+    _parsear_feed,
+    _parsear_jugador,
+    _parsear_mercado,
+    _parsear_plantilla,
+    _parsear_saldo,
+)
+from core.models import PuntosJornada, Saldo
+
+FIXTURES = Path(__file__).parent / "fixtures" / "mister"
+BASE = "https://mister.mundodeportivo.com"
+URL_INICIO = BASE + "/feed"
+COOKIE = "cookie-falsa"
+
+
+def _texto(nombre: str) -> str:
+    return (FIXTURES / nombre).read_text(encoding="utf-8")
+
+
+def _datos(nombre: str):
+    return json.loads(_texto(nombre))["data"]
+
+
+# --- Parsers ------------------------------------------------------------------
+
+
+def test_saldo_se_parsea_con_sus_tres_cifras():
+    saldo = _parsear_saldo(_datos("saldo.json"))
+    assert saldo == Saldo(actual=3000000, futuro=3000000, deuda_maxima=25000000)
+
+
+def test_mercado_se_parsea_con_dos_ofertas():
+    ofertas = _parsear_mercado(_texto("mercado.html"))
+    assert len(ofertas) == 2
+
+    primera, segunda = ofertas
+    assert primera.jugador_id == 67870
+    assert primera.nombre == "A. Boayar"
+    assert primera.posicion == "DEL"
+    assert primera.precio_salida == 210000
+    assert primera.valor == 210000
+    assert primera.puntos == 0
+    assert primera.vendedor_id is None
+    assert primera.fecha_cierre == datetime(2026, 10, 27, 16, 0, tzinfo=UTC)
+
+    assert segunda.jugador_id == 69889
+    assert segunda.posicion == "DEF"
+    assert segunda.precio_salida == 8783800
+    assert segunda.valor == 8760000
+    assert segunda.puntos == 46
+    assert segunda.vendedor_id == 900007
+
+
+def test_mercado_sin_ofertas_es_contrato_roto():
+    with pytest.raises(ContratoRoto):
+        _parsear_mercado("<html><body><ul></ul></body></html>")
+
+
+def test_clasificacion_se_parsea_con_puntos_de_jornada():
+    managers = _parsear_clasificacion(_texto("clasificacion.html"))
+    assert len(managers) == 2
+
+    primero, segundo = managers
+    assert primero.manager_id == 900005
+    assert primero.nombre == "Manager 5"
+    assert primero.posicion == 1
+    assert primero.puntos == 574  # sin el "+88" del .diff
+    assert primero.valor_equipo == 132955000
+    assert primero.num_jugadores == 12
+    assert primero.puntos_jornada == 75
+
+    assert segundo.manager_id == 900008
+    assert segundo.puntos_jornada is None
+
+
+def test_clasificacion_sin_panel_general_es_contrato_roto():
+    with pytest.raises(ContratoRoto):
+        _parsear_clasificacion("<html><body></body></html>")
+
+
+def test_plantilla_se_parsea_con_jugadores_y_alineacion():
+    plantilla = _parsear_plantilla(_datos("perfil_manager.json"))
+    assert plantilla.manager_id == 900006
+    assert plantilla.valor_equipo == 102094000
+    assert plantilla.saldo is None
+    assert len(plantilla.jugadores) == 2
+
+    jugador = next(j for j in plantilla.jugadores if j.jugador_id == 28773)
+    assert jugador.posicion == "DEF"
+    assert jugador.clausula == 23829000
+    assert jugador.clausula_floor == 7943000
+    assert jugador.clausula_multiplicador == 3.0
+    assert jugador.origen == "clause"
+    assert jugador.en_venta is False
+    # "2026-09-07 00:26:17" es hora de Madrid (CEST, +2).
+    assert jugador.fecha_compra == datetime(2026, 9, 6, 22, 26, 17, tzinfo=UTC)
+
+    alineacion = plantilla.alineacion
+    assert alineacion.jornada_id == 4050
+    assert alineacion.formacion == "4-4-2"
+    assert alineacion.titulares == (7893, 28773)
+    assert alineacion.capitan_id is None
+
+
+def test_plantilla_sin_once_tiene_alineacion_none():
+    datos = copy.deepcopy(_datos("perfil_manager.json"))
+    datos["lineup"]["positions"] = []
+    assert _parsear_plantilla(datos).alineacion is None
+
+
+def test_plantilla_detecta_al_capitan():
+    datos = copy.deepcopy(_datos("perfil_manager.json"))
+    datos["lineup"]["positions"]["2"]["2"]["captain"] = 1
+    assert _parsear_plantilla(datos).alineacion.capitan_id == 28773
+
+
+def test_ficha_de_jugador_se_parsea():
+    jugador = _parsear_jugador(_datos("ficha_jugador.json"))
+    assert jugador.jugador_id == 59415
+    assert jugador.posicion == "MED"
+    assert jugador.lesion == "Rotura fibrilar"
+    assert jugador.dueno_id is None
+    assert jugador.clausula == 21991500
+    assert len(jugador.historico_valor) == 5
+    assert jugador.historico_valor[0] == (date(2026, 10, 22), 15107000)
+    assert jugador.puntos_jornadas[0] == PuntosJornada(4050, 9, 14)
+    assert jugador.puntos_jornadas[1].puntos is None
+
+
+def _ficha_propia() -> dict:
+    return {
+        "player": copy.deepcopy(_datos("info_jugador_propio.json")),
+        "values_chart": {"points": []},
+        "points": [],
+    }
+
+
+def test_ficha_propia_sin_lesion_con_dueno_y_floor_decimal():
+    datos = _ficha_propia()
+    assert datos["player"]["injury"] == []
+    jugador = _parsear_jugador(datos)
+    assert jugador.lesion is None
+    assert jugador.dueno_id == 900001
+    assert jugador.clausula == 1000000
+    assert jugador.historico_valor == ()
+
+
+def test_euros_redondea_los_decimales_de_mister():
+    assert api._euros(666666.6666666666) == 666667
+
+
+def test_catalogo_libres_no_tienen_dueno_ni_clausula():
+    jugadores = _parsear_catalogo(_datos("lista_jugadores.json"))
+    assert len(jugadores) == 3
+    assert all(j.clausula is None and j.dueno_id is None for j in jugadores)
+    assert jugadores[0].posicion == "DEF"
+    assert jugadores[0].valor == 11994000
+
+
+def test_catalogo_con_dueno_trae_clausula_redondeada():
+    datos = copy.deepcopy(_datos("lista_jugadores.json"))
+    datos["players"][0]["id_uc"] = 900001
+    datos["players"][0]["clause"] = 15814885.5
+    jugador = _parsear_catalogo(datos)[0]
+    assert jugador.dueno_id == 900001
+    assert jugador.clausula == 15814886
+
+
+def test_feed_se_parsea_con_traspasos_y_jornadas():
+    eventos = _parsear_feed(_datos("feed_pagina.json"))
+    assert len(eventos) == 3
+
+    traspaso = eventos[0]
+    assert traspaso.categoria == "transfer"
+    assert traspaso.fecha == datetime(2026, 10, 21, 15, 24, 57, tzinfo=UTC)
+    assert len(traspaso.traspasos) == 1
+    t = traspaso.traspasos[0]
+    assert t.jugador_id == 609
+    assert t.origen_id == 900008
+    assert t.destino_id == 900001
+    assert t.precio == 10543257
+    assert t.tipo == "normal"
+    assert t.dias_cesion == 0
+
+    pools = eventos[1]
+    assert pools.categoria == "gameweek_end_pools"
+    assert pools.jornada_id == 4050
+    assert pools.traspasos == ()
+
+    fin = eventos[2]
+    assert fin.categoria == "gameweek_end"
+    assert fin.jornada_id == 4050
+    assert len(fin.resultados) == 2
+    r = fin.resultados[0]
+    assert r.manager_id == 900006
+    assert r.posicion == 1
+    assert r.puntos == 66
+    assert r.cobro == 6700000
+    assert r.saldo_negativo is False
+
+
+def test_traspaso_desde_mister_tiene_origen_none():
+    datos = copy.deepcopy(_datos("feed_pagina.json"))
+    datos[0]["data"][0]["id_uc_from"] = 0
+    assert _parsear_feed(datos)[0].traspasos[0].origen_id is None
+
+
+def test_fecha_es_acepta_meses_abreviados_y_sept():
+    assert _fecha_es("26 oct 2026") == date(2026, 10, 26)
+    assert _fecha_es("27 sept 2026") == date(2026, 9, 27)
+
+
+def test_fecha_es_con_mes_desconocido_lanza_keyerror():
+    with pytest.raises(KeyError):
+        _fecha_es("1 xyz 2026")
+
+
+def test_fecha_mister_pasa_de_madrid_a_utc():
+    assert _fecha_mister("2026-01-15 10:00:00") == datetime(
+        2026, 1, 15, 9, 0, tzinfo=UTC
+    )
+
+
+def test_extraer_fg_cfg_lee_el_json_de_la_pagina():
+    cfg = _extraer_fg_cfg(_texto("fg_cfg.html"))
+    assert cfg["user"]["id_uc"] == 900001
+
+
+def test_extraer_fg_cfg_sin_configuracion_devuelve_none():
+    assert _extraer_fg_cfg("<html><body>login</body></html>") is None
+
+
+# --- Contrato -----------------------------------------------------------------
+
+
+def test_perfil_con_clave_obligatoria_ausente_es_contrato_roto():
+    datos = copy.deepcopy(_datos("perfil_manager.json"))
+    del datos["team_now"][0]["floor"]
+    with pytest.raises(ContratoRoto) as e:
+        _con_contrato("x", _parsear_plantilla, datos)
+    assert e.value.endpoint == "x"
+
+
+def test_ficha_con_clave_obligatoria_ausente_es_contrato_roto():
+    datos = copy.deepcopy(_datos("ficha_jugador.json"))
+    del datos["player"]["value"]
+    with pytest.raises(ContratoRoto) as e:
+        _con_contrato("x", _parsear_jugador, datos)
+    assert e.value.endpoint == "x"
+
+
+def test_con_contrato_deja_pasar_los_datos_correctos():
+    assert _con_contrato("x", _parsear_saldo, _datos("saldo.json")).actual == 3000000
+
+
+# --- Red simulada ---------------------------------------------------------------
+
+
+class RespuestaFalsa:
+    def __init__(self, status_code=200, texto="", cuerpo=None, json_valido=True):
+        self.status_code = status_code
+        self.text = texto
+        self._cuerpo = cuerpo
+        self._json_valido = json_valido
+
+    def json(self):
+        if not self._json_valido:
+            raise ValueError("no es JSON")
+        return self._cuerpo
+
+
+def _ok(data) -> RespuestaFalsa:
+    return RespuestaFalsa(cuerpo={"status": "ok", "data": data})
+
+
+def _pagina_inicio() -> RespuestaFalsa:
+    return RespuestaFalsa(texto=_texto("fg_cfg.html"))
+
+
+class Red:
+    """Sustituye a la red: guarda las llamadas y las esperas."""
+
+    def __init__(self):
+        self.llamadas = []
+        self.esperas = []
+        self.manejador = None
+
+    def cliente(self, monkeypatch, manejador, **kwargs):
+        self.manejador = manejador
+        opciones = {"pausa_min_s": 1, "pausa_max_s": 3, "max_peticiones": 50}
+        opciones.update(kwargs)
+        cliente = MisterClient(COOKIE, **opciones)
+        monkeypatch.setattr(cliente._session, "request", self._request)
+        return cliente
+
+    def _request(self, metodo, url, data=None, **kwargs):
+        self.llamadas.append((metodo, url, data))
+        return self.manejador(metodo, url, data)
+
+
+@pytest.fixture
+def red(monkeypatch):
+    r = Red()
+    monkeypatch.setattr(api.time, "sleep", r.esperas.append)
+    monkeypatch.setattr(api.random, "uniform", lambda a, b: 2.0)
+    original = r.cliente
+    r.cliente = lambda manejador, **kw: original(monkeypatch, manejador, **kw)
+    return r
+
+
+def _servidor(rutas: dict):
+    """Manejador: la página de inicio y, por ruta, la respuesta de cada POST."""
+
+    def manejador(metodo, url, datos):
+        if metodo == "GET" and url == URL_INICIO:
+            return _pagina_inicio()
+        respuesta = rutas[url.removeprefix(BASE)]
+        return respuesta(datos) if callable(respuesta) else respuesta
+
+    return manejador
+
+
+def test_sesion_toma_x_auth_y_manager_de_la_pagina_inicial(red):
+    cliente = red.cliente(_servidor({}))
+    assert cliente.manager_id == 900001
+    assert cliente._session.headers["X-Auth"] == "0" * 32
+    assert red.llamadas[0][:2] == ("GET", URL_INICIO)
+
+
+def test_x_auth_del_constructor_se_conserva(red):
+    cliente = red.cliente(_servidor({}), x_auth="abc")
+    assert cliente.manager_id == 900001
+    assert cliente._session.headers["X-Auth"] == "abc"
+
+
+def test_get_saldo_hace_dos_peticiones_y_una_pausa(red):
+    cliente = red.cliente(_servidor({"/ajax/balance": _ok(_datos("saldo.json"))}))
+    saldo = cliente.get_saldo()
+
+    assert saldo == Saldo(3000000, 3000000, 25000000)
+    assert [(m, u.removeprefix(BASE)) for m, u, _ in red.llamadas] == [
+        ("GET", "/feed"),
+        ("POST", "/ajax/balance"),
+    ]
+    assert red.esperas == [2.0]
+
+
+def test_401_es_token_caducado(red):
+    cliente = red.cliente(lambda *a: RespuestaFalsa(401))
+    with pytest.raises(TokenCaducado):
+        cliente.get_saldo()
+
+
+def test_redireccion_es_token_caducado(red):
+    cliente = red.cliente(lambda *a: RespuestaFalsa(302))
+    with pytest.raises(TokenCaducado):
+        cliente.get_saldo()
+
+
+def test_pagina_inicial_sin_sesion_es_token_caducado(red):
+    cliente = red.cliente(lambda *a: RespuestaFalsa(texto="<html>login</html>"))
+    with pytest.raises(TokenCaducado):
+        cliente.get_saldo()
+
+
+def test_500_siempre_agota_los_reintentos_con_espera_exponencial(red):
+    cliente = red.cliente(lambda *a: RespuestaFalsa(500))
+    with pytest.raises(MisterNoDisponible):
+        cliente.get_saldo()
+
+    assert len(red.llamadas) == 4
+    # Tras cada fallo, espera exponencial (2, 4, 8); antes de cada reintento, la
+    # pausa aleatoria (2.0 simulada).
+    assert red.esperas == [2, 4, 8]
+
+
+def test_503_seguido_de_200_tiene_exito(red):
+    respuestas = iter(
+        [RespuestaFalsa(503), _pagina_inicio(), _ok(_datos("saldo.json"))]
+    )
+    cliente = red.cliente(lambda *a: next(respuestas))
+    assert cliente.get_saldo().actual == 3000000
+    assert len(red.llamadas) == 3
+
+
+def test_timeout_cuenta_como_fallo_reintentable(red):
+    pendientes = [requests.Timeout("lento")]
+
+    def manejador(metodo, url, datos):
+        if pendientes:
+            raise pendientes.pop()
+        return _pagina_inicio()
+
+    cliente = red.cliente(manejador)
+    assert cliente.manager_id == 900001
+    assert len(red.llamadas) == 2
+
+
+def test_timeout_permanente_es_mister_no_disponible(red):
+    def manejador(metodo, url, datos):
+        raise requests.Timeout("lento")
+
+    cliente = red.cliente(manejador)
+    with pytest.raises(MisterNoDisponible):
+        cliente.get_saldo()
+    assert len(red.llamadas) == 4
+
+
+def test_404_es_contrato_roto(red):
+    cliente = red.cliente(_servidor({"/ajax/balance": RespuestaFalsa(404)}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_saldo()
+
+
+def test_status_error_es_contrato_roto(red):
+    error = RespuestaFalsa(cuerpo={"status": "error"})
+    cliente = red.cliente(_servidor({"/ajax/balance": error}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_saldo()
+
+
+def test_respuesta_no_json_es_contrato_roto(red):
+    rota = RespuestaFalsa(json_valido=False)
+    cliente = red.cliente(_servidor({"/ajax/balance": rota}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_saldo()
+
+
+def test_el_tope_de_peticiones_se_respeta(red):
+    cliente = red.cliente(
+        _servidor({"/ajax/balance": _ok(_datos("saldo.json"))}), max_peticiones=2
+    )
+    cliente.get_saldo()
+    with pytest.raises(LimitePeticiones):
+        cliente.get_saldo()
+    assert len(red.llamadas) == 2
+
+
+def test_catalogo_pagina_hasta_recibir_una_pagina_vacia(red):
+    def listado(datos):
+        if datos["offset"] == 0:
+            return _ok(_datos("lista_jugadores.json"))
+        return _ok({"players": []})
+
+    cliente = red.cliente(_servidor({"/ajax/sw/players": listado}))
+    jugadores = cliente.get_todos_los_jugadores()
+
+    assert len(jugadores) == 3
+    offsets = [d["offset"] for m, u, d in red.llamadas if m == "POST"]
+    assert offsets == [0, 50]
+
+
+def test_feed_con_desde_devuelve_solo_lo_posterior_y_una_pagina(red):
+    cliente = red.cliente(_servidor({"/ajax/feed": _ok(_datos("feed_pagina.json"))}))
+    eventos = cliente.get_feed(desde=datetime(2026, 10, 20, 12, 0, tzinfo=UTC))
+
+    assert [e.categoria for e in eventos] == ["transfer"]
+    peticiones_feed = [u for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
+    assert len(peticiones_feed) == 1
+
+
+def test_feed_sin_desde_hace_una_sola_peticion(red):
+    cliente = red.cliente(_servidor({"/ajax/feed": _ok(_datos("feed_pagina.json"))}))
+    assert len(cliente.get_feed()) == 3
+    peticiones_feed = [u for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
+    assert len(peticiones_feed) == 1
+
+
+@pytest.mark.parametrize(
+    "respuesta",
+    [
+        RespuestaFalsa(500),
+        RespuestaFalsa(404),
+        RespuestaFalsa(401),
+        RespuestaFalsa(cuerpo={"status": "error"}),
+        RespuestaFalsa(json_valido=False),
+    ],
+)
+def test_los_errores_no_filtran_la_cookie_ni_x_auth(red, respuesta):
+    secreto_auth = "x-auth-secreto"
+    cliente = red.cliente(_servidor({"/ajax/balance": respuesta}), x_auth=secreto_auth)
+    with pytest.raises(api.MisterError) as e:
+        cliente.get_saldo()
+    assert COOKIE not in str(e.value)
+    assert secreto_auth not in str(e.value)

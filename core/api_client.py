@@ -1,0 +1,578 @@
+"""Cliente de solo lectura de Mister Fantasy (ver docs/endpoints.md).
+
+Única pieza que habla con Mister. Traduce sus respuestas (JSON o HTML) a los
+modelos de `core/models.py`. Nunca implementa endpoints de escritura.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import random
+import re
+import time
+from datetime import UTC, date, datetime
+from typing import Any
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import requests
+from bs4 import BeautifulSoup
+
+from core.models import (
+    POSICIONES,
+    Alineacion,
+    EventoLiga,
+    JugadorCatalogo,
+    JugadorDetalle,
+    JugadorPlantilla,
+    Manager,
+    OfertaMercado,
+    Plantilla,
+    PuntosJornada,
+    ResultadoJornada,
+    Saldo,
+    Traspaso,
+)
+
+log = logging.getLogger(__name__)
+
+BASE_URL = "https://mister.mundodeportivo.com"
+# Las fechas "AAAA-MM-DD HH:MM:SS" de Mister van en hora de Madrid.
+ZONA_MISTER = ZoneInfo("Europe/Madrid")
+
+# Cabeceras de un navegador normal, las mismas en cada ejecución.
+CABECERAS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/javascript, text/html, */*; q=0.01",
+    "Accept-Language": "es-ES,es;q=0.9",
+    "X-Requested-With": "XMLHttpRequest",
+}
+
+RUTA_INICIO = "/feed"  # cualquier pantalla trae `_FG_cfg`
+JUGADORES_POR_PAGINA = 50
+TARJETAS_POR_PAGINA = 20
+MAX_PAGINAS_CATALOGO = 40  # ~2.000 jugadores; más indica un bucle
+MAX_PAGINAS_FEED = 25
+
+MESES = {
+    "ene": 1, "feb": 2, "mar": 3, "abr": 4, "may": 5, "jun": 6,
+    "jul": 7, "ago": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dic": 12,
+}  # fmt: skip
+
+
+class MisterError(Exception):
+    """Base de los errores del cliente."""
+
+
+class TokenCaducado(MisterError):
+    """La sesión de Mister no es válida: hay que renovar la cookie del .env."""
+
+
+class ContratoRoto(MisterError):
+    """La respuesta no tiene la forma esperada: Mister ha cambiado la API."""
+
+    def __init__(self, endpoint: str, detalle: str) -> None:
+        super().__init__(f"{endpoint}: {detalle}")
+        self.endpoint = endpoint
+        self.detalle = detalle
+
+
+class MisterNoDisponible(MisterError):
+    """Mister no responde tras los reintentos."""
+
+
+class LimitePeticiones(MisterError):
+    """Se ha llegado al tope de peticiones de esta ejecución."""
+
+
+class MisterClient:
+    def __init__(
+        self,
+        phpsessid: str,
+        *,
+        x_auth: str | None = None,
+        base_url: str = BASE_URL,
+        pausa_min_s: float = 1.0,
+        pausa_max_s: float = 3.0,
+        max_peticiones: int = 100,
+        timeout_s: float = 20.0,
+        reintentos: int = 3,
+        session: requests.Session | None = None,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._pausa = (pausa_min_s, pausa_max_s)
+        self._max_peticiones = max_peticiones
+        self._timeout = timeout_s
+        self._reintentos = reintentos
+        self._peticiones = 0
+        self._cfg: dict[str, Any] | None = None
+
+        self._session = session or requests.Session()
+        self._session.headers.update(CABECERAS)
+        self._session.headers["Referer"] = f"{self._base_url}/"
+        self._session.headers["Origin"] = self._base_url
+        dominio = urlsplit(self._base_url).hostname or ""
+        self._session.cookies.set("PHPSESSID", phpsessid, domain=dominio)
+        if x_auth:
+            self._session.headers["X-Auth"] = x_auth
+
+    # --- Sesión ---------------------------------------------------------------
+
+    @property
+    def manager_id(self) -> int:
+        """`id_uc` del usuario en la liga (sale de `_FG_cfg`)."""
+        return int(self._sesion()["user"]["id_uc"])
+
+    def _sesion(self) -> dict[str, Any]:
+        """Descarga una pantalla la primera vez para sacar `X-Auth` y los IDs."""
+        if self._cfg is None:
+            html = self._request("GET", RUTA_INICIO).text
+            cfg = _extraer_fg_cfg(html)
+            usuario = cfg.get("user") if cfg else None
+            if not isinstance(usuario, dict) or not usuario.get("id_uc"):
+                raise TokenCaducado("Mister no ha devuelto una sesión iniciada")
+            if "X-Auth" not in self._session.headers:
+                auth = cfg.get("auth")
+                if not auth:
+                    raise TokenCaducado("la página no trae el token X-Auth")
+                self._session.headers["X-Auth"] = auth
+            self._cfg = cfg
+        return self._cfg
+
+    # --- Peticiones -----------------------------------------------------------
+
+    def _request(
+        self, metodo: str, ruta: str, datos: dict[str, Any] | None = None
+    ) -> requests.Response:
+        """Única salida a la red: pausa, tope, reintentos y errores."""
+        fallo = ""
+        for intento in range(self._reintentos + 1):
+            if self._peticiones >= self._max_peticiones:
+                raise LimitePeticiones(f"tope de {self._max_peticiones} peticiones")
+            if self._peticiones and intento == 0:  # en reintentos ya espera abajo
+                time.sleep(random.uniform(*self._pausa))
+            self._peticiones += 1
+            log.debug("%s %s", metodo, ruta)  # sin cabeceras: llevan la sesión
+            try:
+                r = self._session.request(
+                    metodo,
+                    self._base_url + ruta,
+                    data=datos,
+                    timeout=self._timeout,
+                    allow_redirects=False,
+                )
+            except (requests.Timeout, requests.ConnectionError) as e:
+                fallo = type(e).__name__
+            else:
+                codigo = r.status_code
+                if codigo in (401, 403):
+                    raise TokenCaducado(f"{ruta}: HTTP {codigo}")
+                if 300 <= codigo < 400:  # Mister manda al login
+                    raise TokenCaducado(f"{ruta}: redirección (HTTP {codigo})")
+                if codigo == 429 or codigo >= 500:
+                    fallo = f"HTTP {codigo}"
+                elif codigo >= 400:
+                    raise ContratoRoto(ruta, f"HTTP {codigo}")
+                else:
+                    return r
+            if intento < self._reintentos:
+                espera = 2 ** (intento + 1)
+                log.warning("%s %s: %s, reintento en %d s", metodo, ruta, fallo, espera)
+                time.sleep(espera)
+        raise MisterNoDisponible(f"{ruta}: {fallo} tras {self._reintentos} reintentos")
+
+    def _pedir_json(self, ruta: str, datos: dict[str, Any] | None = None) -> Any:
+        self._sesion()
+        r = self._request("POST", ruta, datos or {})
+        try:
+            cuerpo = r.json()
+        except ValueError as e:
+            raise ContratoRoto(ruta, "la respuesta no es JSON") from e
+        if not isinstance(cuerpo, dict) or cuerpo.get("status") != "ok":
+            estado = cuerpo.get("status") if isinstance(cuerpo, dict) else None
+            raise ContratoRoto(ruta, f"status={estado!r}")
+        return cuerpo["data"]
+
+    def _pedir_html(self, ruta: str) -> str:
+        self._sesion()
+        return self._request("POST", ruta).text
+
+    # --- Métodos públicos -----------------------------------------------------
+
+    def get_saldo(self) -> Saldo:
+        return _con_contrato("saldo", _parsear_saldo, self._pedir_json("/ajax/balance"))
+
+    def get_mercado(self) -> list[OfertaMercado]:
+        return _con_contrato("mercado", _parsear_mercado, self._pedir_html("/market"))
+
+    def get_clasificacion(self) -> list[Manager]:
+        html = self._pedir_html("/standings")
+        return _con_contrato("clasificación", _parsear_clasificacion, html)
+
+    def get_equipo_manager(self, manager_id: int) -> Plantilla:
+        datos = self._pedir_json(
+            "/ajax/sw/users", {"post": "users", "id": manager_id, "comments": 0}
+        )
+        return _con_contrato("perfil de manager", _parsear_plantilla, datos)
+
+    def get_mi_equipo(self) -> Plantilla:
+        plantilla = self.get_equipo_manager(self.manager_id)
+        return Plantilla(
+            manager_id=plantilla.manager_id,
+            jugadores=plantilla.jugadores,
+            valor_equipo=plantilla.valor_equipo,
+            alineacion=plantilla.alineacion,
+            saldo=self.get_saldo(),
+        )
+
+    def get_jugador(self, jugador_id: int) -> JugadorDetalle:
+        datos = self._pedir_json(
+            "/ajax/sw/players", {"post": "players", "id": jugador_id, "comments": 0}
+        )
+        return _con_contrato("ficha de jugador", _parsear_jugador, datos)
+
+    def get_todos_los_jugadores(self) -> list[JugadorCatalogo]:
+        """Catálogo completo de LaLiga en Mister, paginando de 50 en 50."""
+        jugadores: list[JugadorCatalogo] = []
+        for pagina in range(MAX_PAGINAS_CATALOGO):
+            datos = self._pedir_json(
+                "/ajax/sw/players", _filtros_listado(pagina * JUGADORES_POR_PAGINA)
+            )
+            nuevos = _con_contrato("listado de jugadores", _parsear_catalogo, datos)
+            if not nuevos:
+                return jugadores
+            jugadores.extend(nuevos)
+        raise ContratoRoto(
+            "listado de jugadores", f"más de {MAX_PAGINAS_CATALOGO} páginas"
+        )
+
+    def get_feed(self, desde: datetime | None = None) -> list[EventoLiga]:
+        """Eventos de la liga, del más reciente al más antiguo.
+
+        Sin `desde`, solo la primera página; con `desde`, pagina hasta llegar a
+        esa fecha y devuelve los eventos posteriores o iguales.
+        """
+        eventos: list[EventoLiga] = []
+        for pagina in range(MAX_PAGINAS_FEED):
+            datos = self._pedir_json(
+                "/ajax/feed",
+                {
+                    "offset": pagina * TARJETAS_POR_PAGINA,
+                    "cardsPerPage": TARJETAS_POR_PAGINA,
+                },
+            )
+            nuevos = _con_contrato("feed", _parsear_feed, datos)
+            if desde is None:
+                return nuevos
+            eventos.extend(e for e in nuevos if e.fecha >= desde)
+            if not nuevos or min(e.fecha for e in nuevos) < desde:
+                return eventos
+        return eventos
+
+
+# --- Parsers (funciones puras, sin red) ---------------------------------------
+
+
+def _con_contrato(endpoint: str, parser, datos):
+    """Convierte cualquier sorpresa en la forma de los datos en ContratoRoto."""
+    try:
+        return parser(datos)
+    except ContratoRoto:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+        raise ContratoRoto(endpoint, f"{type(e).__name__}: {e}") from e
+
+
+def _extraer_fg_cfg(html: str) -> dict[str, Any] | None:
+    inicio = re.search(r"var\s+_FG_cfg\s*=\s*", html)
+    if inicio is None:
+        return None
+    try:
+        cfg, _ = json.JSONDecoder().raw_decode(html, inicio.end())
+    except ValueError:
+        return None
+    return cfg if isinstance(cfg, dict) else None
+
+
+def _euros(valor: Any) -> int:
+    """Dinero a euros enteros; Mister a veces da decimales (`floor`, `clause`)."""
+    return round(float(valor))
+
+
+def _euros_texto(texto: str) -> int:
+    """'€ 8.760.000' → 8760000."""
+    digitos = re.sub(r"\D", "", texto)
+    if not digitos:
+        raise ValueError(f"sin cifra en {texto!r}")
+    return int(digitos)
+
+
+def _posicion(codigo: Any) -> str:
+    return POSICIONES[int(codigo)]
+
+
+def _id_o_none(valor: Any) -> int | None:
+    """Mister marca 'sin dueño' / 'Mister' con None o 0."""
+    return int(valor) if valor else None
+
+
+def _fecha_mister(texto: str) -> datetime:
+    """'AAAA-MM-DD HH:MM:SS' en hora de Madrid → UTC."""
+    local = datetime.strptime(texto, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZONA_MISTER)
+    return local.astimezone(UTC)
+
+
+def _fecha_es(texto: str) -> date:
+    """'26 oct 2026' o '27 sept 2026' → date."""
+    dia, mes, anio = texto.split()
+    return date(int(anio), MESES[mes.rstrip(".").lower()], int(dia))
+
+
+def _parsear_saldo(datos: dict) -> Saldo:
+    return Saldo(
+        actual=_euros(datos["current"]),
+        futuro=_euros(datos["future"]),
+        deuda_maxima=_euros(datos["maxDebt"]),
+    )
+
+
+def _parsear_mercado(html: str) -> list[OfertaMercado]:
+    filas = BeautifulSoup(html, "html.parser").select("li[data-price]")
+    if not filas:
+        raise ContratoRoto("mercado", "no hay jugadores en la página")
+    ofertas = []
+    for li in filas:
+        ofertas.append(
+            OfertaMercado(
+                jugador_id=int(li.select_one("[data-id_player]")["data-id_player"]),
+                nombre=li.select_one(".info .name").get_text(strip=True),
+                posicion=_posicion(li["data-position"]),
+                precio_salida=int(li["data-price"]),
+                valor=_euros_texto(li.select_one(".underName").get_text()),
+                puntos=int(li.select_one(".icons .points").get_text(strip=True)),
+                vendedor_id=_id_o_none(int(li["data-owner"])),
+                fecha_cierre=datetime.fromtimestamp(int(li["data-ends"]), UTC),
+            )
+        )
+    return ofertas
+
+
+def _filas_clasificacion(panel) -> list[tuple[int, Any]]:
+    filas = []
+    for a in panel.select('a[href^="users/"]'):
+        filas.append((int(a["href"].split("/")[1]), a))
+    return filas
+
+
+def _puntos_fila(a) -> int:
+    # `.points` contiene también `.diff` ("574 Pts +88"): solo la primera cifra.
+    return int(re.match(r"\s*(-?\d+)", a.select_one(".points").get_text())[1])
+
+
+def _parsear_clasificacion(html: str) -> list[Manager]:
+    soup = BeautifulSoup(html, "html.parser")
+    total = soup.select_one(".panel-total")
+    if total is None:
+        raise ContratoRoto("clasificación", "falta el panel general")
+    jornada = soup.select_one(".panel-gameweek")
+    puntos_jornada = (
+        {mid: _puntos_fila(a) for mid, a in _filas_clasificacion(jornada)}
+        if jornada
+        else {}
+    )
+    managers = []
+    for manager_id, a in _filas_clasificacion(total):
+        jugados = a.select_one(".played").get_text()  # "12 jugadores · € 132.955.000"
+        num, valor = jugados.split("€")
+        managers.append(
+            Manager(
+                manager_id=manager_id,
+                nombre=a.select_one(".name").get_text(strip=True),
+                posicion=int(a.select_one(".position").get_text(strip=True)),
+                puntos=_puntos_fila(a),
+                valor_equipo=_euros_texto(valor),
+                num_jugadores=int(re.search(r"\d+", num)[0]),
+                puntos_jornada=puntos_jornada.get(manager_id),
+            )
+        )
+    if not managers:
+        raise ContratoRoto("clasificación", "el panel general está vacío")
+    return managers
+
+
+def _parsear_jugador_plantilla(p: dict) -> JugadorPlantilla:
+    return JugadorPlantilla(
+        jugador_id=int(p["id"]),
+        nombre=p["name"],
+        posicion=_posicion(p["position"]),
+        equipo_id=int(p["id_team"]),
+        valor=_euros(p["value"]),
+        valor_anterior=_euros(p["prev_value"]),
+        puntos=int(p["points"]),
+        media=float(p["avg"]),
+        estado=p["status"],
+        fecha_compra=_fecha_mister(p["created"]),
+        clausula=_euros(p["clause"]["value"]),
+        clausula_floor=_euros(p["floor"]),
+        clausula_multiplicador=float(p["multiplier"]),
+        escudo=bool(p["shield"]),
+        origen=p["transfer_origin"],
+        en_venta=p["id_market"] is not None,
+    )
+
+
+def _parsear_alineacion(datos: dict) -> Alineacion | None:
+    posiciones = datos["lineup"]["positions"]
+    if not posiciones:  # PHP devuelve [] en vez de {} si no hay once
+        return None
+    titulares, capitan = [], None
+    for huecos in posiciones.values():
+        for jugador in huecos.values():
+            titulares.append(int(jugador["id"]))
+            if jugador["captain"]:
+                capitan = int(jugador["id"])
+    jornada_id = int(datos["gw"])
+    formacion = (
+        (datos.get("userGameWeeks") or {}).get(str(jornada_id), {}).get("formation")
+    )
+    if formacion:
+        formacion = formacion.removeprefix("1-")  # "1-4-4-2": el 1 es el portero
+    return Alineacion(
+        jornada_id=jornada_id,
+        formacion=formacion,
+        titulares=tuple(titulares),
+        capitan_id=capitan,
+    )
+
+
+def _parsear_plantilla(datos: dict) -> Plantilla:
+    return Plantilla(
+        manager_id=int(datos["id"]),
+        jugadores=tuple(_parsear_jugador_plantilla(p) for p in datos["team_now"]),
+        valor_equipo=_euros(datos["value"]["value"]),
+        alineacion=_parsear_alineacion(datos),
+        saldo=None,
+    )
+
+
+def _parsear_jugador(datos: dict) -> JugadorDetalle:
+    p = datos["player"]
+    lesion = p["injury"].get("description") if isinstance(p["injury"], dict) else None
+    return JugadorDetalle(
+        jugador_id=int(p["id"]),
+        nombre=p["name"],
+        posicion=_posicion(p["position"]),
+        equipo_id=int(p["team"]["id"]),
+        valor=_euros(p["value"]),
+        valor_anterior=_euros(p["previousValue"]),
+        puntos=int(p["points"]),
+        media=float(p["avg"]),
+        estado=p["status"],
+        lesion=lesion,
+        dueno_id=_id_o_none(p["owner"]["id"]),
+        clausula=_euros(p["clause"]["value"]),
+        historico_valor=tuple(
+            (_fecha_es(v["date"]), _euros(v["value"]))
+            for v in datos["values_chart"]["points"]
+        ),
+        puntos_jornadas=tuple(
+            PuntosJornada(
+                jornada_id=int(j["id"]),
+                numero=int(j["number"]),
+                puntos=None
+                if j["points"]["points"] is None
+                else int(j["points"]["points"]),
+            )
+            for j in datos["points"]
+        ),
+    )
+
+
+def _filtros_listado(offset: int) -> dict[str, Any]:
+    filtros = (
+        "position", "value_from", "value_to", "clause_from", "clause_to", "team",
+        "injured", "favs", "owner", "benched", "stealable",
+    )  # fmt: skip
+    cuerpo: dict[str, Any] = {f"filters[{f}]": 0 for f in filtros}
+    cuerpo.update({"post": "players", "offset": offset, "order": 0, "name": ""})
+    return cuerpo
+
+
+def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
+    jugadores = []
+    for p in datos["players"]:
+        dueno = _id_o_none(p["id_uc"])
+        jugadores.append(
+            JugadorCatalogo(
+                jugador_id=int(p["id"]),
+                nombre=p["name"],
+                posicion=_posicion(p["position"]),
+                equipo_id=int(p["id_team"]),
+                valor=_euros(p["value"]),
+                valor_anterior=_euros(p["prev_value"]),
+                puntos=int(p["points"]),
+                media=float(p["avg"]),
+                estado=p["status"],
+                dueno_id=dueno,
+                # En el listado, `clause` de un libre es su valor, no una cláusula.
+                clausula=_euros(p["clause"]) if dueno else None,
+                en_mercado=p["id_market"] is not None,
+            )
+        )
+    return jugadores
+
+
+def _parsear_traspaso(t: dict) -> Traspaso:
+    return Traspaso(
+        jugador_id=int(t["id"]),
+        nombre=t["name"],
+        origen_id=_id_o_none(t["id_uc_from"]),
+        destino_id=_id_o_none(t["id_uc_to"]),
+        precio=_euros(t["price"]),
+        tipo=t["type"],
+        dias_cesion=int(t["days"] or 0),
+    )
+
+
+def _parsear_resultado(r: dict) -> ResultadoJornada:
+    return ResultadoJornada(
+        manager_id=int(r["idUc"]),
+        posicion=int(r["rank"]),
+        puntos=int(r["points"]),
+        valor_equipo=_euros(r["teamValue"]),
+        saldo_negativo=bool(r["negative"]),
+        cobro=_euros(r["payment"]),
+    )
+
+
+def _parsear_feed(datos: list) -> list[EventoLiga]:
+    eventos = []
+    for tarjeta in datos:
+        categoria = tarjeta["category"]
+        contenido = tarjeta["data"]
+        traspasos: tuple[Traspaso, ...] = ()
+        resultados: tuple[ResultadoJornada, ...] = ()
+        jornada_id = None
+        if categoria == "transfer":
+            traspasos = tuple(_parsear_traspaso(t) for t in contenido)
+        elif categoria == "gameweek_end":
+            jornada_id = int(contenido["id_gameweek"])
+            posiciones = contenido["ranking"]["ranking"]["positions"]
+            resultados = tuple(_parsear_resultado(r) for r in posiciones)
+        elif categoria == "gameweek_end_pools":
+            jornada_id = int(contenido["id_gameweek"])
+        eventos.append(
+            EventoLiga(
+                evento_id=int(tarjeta["id"]),
+                categoria=categoria,
+                fecha=_fecha_mister(tarjeta["created"]),
+                jornada_id=jornada_id,
+                traspasos=traspasos,
+                resultados=resultados,
+            )
+        )
+    return eventos

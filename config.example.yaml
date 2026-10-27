@@ -3,6 +3,13 @@
 
 perfil: ganar_liga             # ganar_liga | equilibrado | conservador | especulador
 
+api:                           # ritmo con Mister (B, Fase 2)
+  base_url: "https://mister.mundodeportivo.com"
+  pausa_min_s: 1.0             # pausa aleatoria entre peticiones
+  pausa_max_s: 3.0
+  max_peticiones: 100          # tope por ejecución
+  timeout_s: 20
+
 liga:                          # reglas de la liga (A.10); otros usuarios las cambian
   managers: 8
   puntuacion: sofascore
