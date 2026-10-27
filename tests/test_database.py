@@ -22,6 +22,7 @@ from core.models import (
     EstadoExterno,
     EventoLiga,
     JugadorCatalogo,
+    OfertaRecibida,
     ResultadoJornada,
     Saldo,
     Traspaso,
@@ -55,6 +56,7 @@ def test_bd_nueva_tiene_todas_las_tablas(bd):
         "eventos_liga", "resultados_jornada", "mis_pujas", "recomendaciones",
         "resultado_recomendaciones", "ejecuciones", "mapeo_equipos",
         "mapeo_jugadores", "calendario", "jornadas", "estadisticas_jornada",
+        "ofertas_recibidas",
     }  # fmt: skip
     assert esperadas <= tablas
     assert not {"version_esquema", "backfill_hecho"} & tablas
@@ -170,6 +172,32 @@ def test_migracion_4_crea_las_tablas_de_estadisticas_y_conserva_los_datos(
         assert contar(bd, "estadisticas_jornada") == 0
         assert bd.faltan_jornadas()
     assert (tmp_path / "mister.db.v3.bak").is_file()
+
+
+def test_migracion_5_crea_ofertas_recibidas_y_conserva_los_datos(tmp_path, monkeypatch):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:4])
+    with BaseDatos(ruta) as bd, bd._con:  # filas como las dejaba la versión 4
+        assert bd.version == 4
+        bd._con.execute(
+            "INSERT INTO jugadores (id, nombre, posicion, puntos_ficha, "
+            "ficha_leida_en, actualizado_en) VALUES (59415, 'X', 'MED', 59, 'a', 'a')"
+        )
+    monkeypatch.undo()
+
+    with BaseDatos(ruta) as bd:
+        assert bd.version == len(MIGRACIONES) == 5
+        assert contar(bd, "jugadores") == 1
+        assert contar(bd, "ofertas_recibidas") == 0
+        columnas = {
+            f["name"] for f in bd._con.execute("PRAGMA table_info(ofertas_recibidas)")
+        }
+        assert columnas == {
+            "oferta_id", "jugador_id", "ofertante_id", "importe", "tipo",
+            "dias_cesion", "trueque", "estado", "publica", "caduca", "vista_en",
+            "actualizada_en",
+        }  # fmt: skip
+    assert (tmp_path / "mister.db.v4.bak").is_file()
 
 
 # --- Fechas -------------------------------------------------------------------
@@ -561,11 +589,17 @@ def test_eventos_y_resultados_hasta_el_corte(bd):
 
 
 def test_plantillas_rivales_solo_de_activos_que_no_soy_yo(bd):
-    _, ids = _liga_con_rivales(bd)
+    plantilla, ids = _liga_con_rivales(bd)
     plantillas = bd.plantillas_rivales_hasta(T1)
     assert list(plantillas) == [900005]
     posiciones = {j["jugador_id"]: j["posicion"] for j in plantillas[900005]}
     assert posiciones == {ids[0]: "DEL", ids[1]: "POR"}
+    compras = {j.jugador_id: j.fecha_compra for j in plantilla.jugadores}
+    # Un día de protección desde la compra.
+    assert all(
+        j["protegido_hasta"] == compras[j["jugador_id"]] + timedelta(days=1)
+        for j in plantillas[900005]
+    )
 
 
 def test_plantillas_rivales_usa_la_ultima_leida_y_no_mira_al_futuro(bd):
@@ -578,6 +612,74 @@ def test_plantillas_rivales_usa_la_ultima_leida_y_no_mira_al_futuro(bd):
     tarde = bd.plantillas_rivales_hasta(T1 + timedelta(days=2))
     assert [j["jugador_id"] for j in tarde[900005]] == [ids[0]]
     assert bd.plantillas_rivales_hasta(T0 - timedelta(days=1)) == {}
+
+
+# --- Ofertas recibidas --------------------------------------------------------
+
+
+def _oferta(oferta_id=700021, **cambios) -> OfertaRecibida:
+    base = OfertaRecibida(oferta_id, 48657, 900006, 21_318_000, "normal", 0, (),
+                          "pending", False, None)  # fmt: skip
+    return dataclasses.replace(base, **cambios)
+
+
+def _filas_ofertas(bd) -> dict[int, dict]:
+    filas = bd._con.execute("SELECT * FROM ofertas_recibidas")
+    return {f["oferta_id"]: dict(f) for f in filas}
+
+
+def test_guardar_ofertas_recibidas_guarda_todos_los_campos(bd):
+    oferta = _oferta(trueque=(1, 2), tipo="loan", dias_cesion=3, publica=True,
+                     caduca=T1)  # fmt: skip
+    bd.guardar_ofertas_recibidas([oferta], T0)
+    fila = _filas_ofertas(bd)[700021]
+    assert fila == {
+        "oferta_id": 700021, "jugador_id": 48657, "ofertante_id": 900006,
+        "importe": 21_318_000, "tipo": "loan", "dias_cesion": 3, "trueque": "[1, 2]",
+        "estado": "pending", "publica": 1, "caduca": "2026-10-27T17:10:00+00:00",
+        "vista_en": "2026-10-27T05:10:00+00:00",
+        "actualizada_en": "2026-10-27T05:10:00+00:00",
+    }  # fmt: skip
+    (leida,) = bd.ofertas_pendientes_hasta(T0)
+    assert leida["trueque"] == (1, 2)
+    assert (leida["publica"], leida["caduca"], leida["vista_en"]) == (True, T1, T0)
+
+
+def test_ofertas_recibidas_conservan_vista_en_y_se_actualizan(bd):
+    bd.guardar_ofertas_recibidas([_oferta()], T0)
+    bd.guardar_ofertas_recibidas([_oferta(importe=22_000_000)], T1)
+    assert contar(bd, "ofertas_recibidas") == 1  # idempotente
+    fila = _filas_ofertas(bd)[700021]
+    assert fila["importe"] == 22_000_000
+    assert fila["vista_en"] == "2026-10-27T05:10:00+00:00"
+    assert fila["actualizada_en"] == "2026-10-27T17:10:00+00:00"
+
+
+def test_las_ofertas_que_ya_no_salen_pasan_a_desaparecida(bd):
+    bd.guardar_ofertas_recibidas([_oferta(700021), _oferta(700022)], T0)
+    bd.guardar_ofertas_recibidas([_oferta(700022)], T1)
+    filas = _filas_ofertas(bd)
+    assert filas[700021]["estado"] == "desaparecida"
+    assert filas[700021]["actualizada_en"] == "2026-10-27T17:10:00+00:00"
+    assert filas[700022]["estado"] == "pending"
+    # Una lectura vacía las da por idas a todas; una ya idas no se toca más.
+    bd.guardar_ofertas_recibidas([], T1 + timedelta(hours=12))
+    assert {f["estado"] for f in _filas_ofertas(bd).values()} == {"desaparecida"}
+    assert _filas_ofertas(bd)[700021]["actualizada_en"] == "2026-10-27T17:10:00+00:00"
+
+
+def test_ofertas_pendientes_hasta_no_mira_al_futuro(bd):
+    bd.guardar_ofertas_recibidas([_oferta(700021), _oferta(700022)], T0)
+    bd.guardar_ofertas_recibidas([_oferta(700022), _oferta(700023)], T1)
+
+    def ids(corte):
+        return [o["oferta_id"] for o in bd.ofertas_pendientes_hasta(corte)]
+
+    assert ids(T0 - timedelta(hours=1)) == []
+    assert ids(T0) == [700021, 700022]  # la 700023 aún no se había visto
+    assert ids(T1) == [700022, 700023]  # la 700021 ya no estaba pendiente
+    # La 700021 desapareció en la lectura de T1: a las 10:00 aún seguía ahí.
+    assert ids(T0 + timedelta(hours=5)) == [700021, 700022]
 
 
 # --- Ejecuciones --------------------------------------------------------------

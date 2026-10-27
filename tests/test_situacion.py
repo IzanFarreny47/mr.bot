@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from core.api_client import _parsear_clasificacion, _parsear_mercado, _parsear_plantilla
-from core.models import EventoLiga, JugadorCatalogo, Saldo, Traspaso
+from core.models import EventoLiga, JugadorCatalogo, OfertaRecibida, Saldo, Traspaso
 from logic.features import cargar_situacion
 from tests.builders import LEIDO, inicio, poblar
 from tests.util import datos, texto
@@ -73,6 +73,35 @@ def test_lee_la_liga_y_los_rivales(liga):
     assert s.liga.resultados == ()
     assert s.liga.plantillas_rivales == {900005: ("DEL",)}
     assert s.liga.puntos == {900005: 574, 900008: 564}
+
+
+def test_lee_las_ofertas_pendientes_y_los_jugadores_de_los_rivales(liga):
+    bd, plantilla = liga
+    mia = OfertaRecibida(7, plantilla.jugadores[0].jugador_id, 900005, 5_000_000,
+                         "normal", 0, (3,), "pending", False, None)  # fmt: skip
+    bd.guardar_ofertas_recibidas([mia], T0)
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    s = cargar_situacion(bd, T1)
+    (oferta,) = s.ofertas_recibidas
+    assert (oferta["oferta_id"], oferta["importe"], oferta["trueque"]) == (
+        7,
+        5_000_000,
+        (3,),
+    )
+    assert cargar_situacion(bd, T0 - timedelta(hours=1)).ofertas_recibidas == ()
+    jugadores = s.liga.jugadores_rivales[900005]
+    assert {j["jugador_id"] for j in jugadores} == {
+        j.jugador_id for j in plantilla.jugadores
+    }
+    primero = plantilla.jugadores[0]
+    protegido = next(
+        j["protegido_hasta"] for j in jugadores if j["jugador_id"] == primero.jugador_id
+    )
+    assert protegido == primero.fecha_compra + timedelta(days=1)
 
 
 def test_la_proxima_jornada_es_la_primera_que_no_ha_acabado(liga):

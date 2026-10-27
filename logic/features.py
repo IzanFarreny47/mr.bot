@@ -181,6 +181,8 @@ class DatosLiga:
     - plantillas_rivales: manager_id → posiciones de los jugadores de su última
       plantilla leída (sin clave = plantilla desconocida)
     - puntos: manager_id → puntos totales en la última clasificación (activos)
+    - jugadores_rivales: manager_id → jugadores de su última plantilla leída, cada uno
+      con jugador_id, posicion y protegido_hasta (datetime UTC)
     """
 
     managers: tuple[dict, ...] = ()
@@ -188,6 +190,7 @@ class DatosLiga:
     resultados: tuple[dict, ...] = ()
     plantillas_rivales: dict[int, tuple[str, ...]] = field(default_factory=dict)
     puntos: dict[int, int] = field(default_factory=dict)
+    jugadores_rivales: dict[int, tuple[dict, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,6 +210,10 @@ class Situacion:
     proxima_jornada: JornadaProxima | None = None
     datos_leidos_en: datetime | None = None  # la más antigua de plantilla y mercado
     liga: DatosLiga = field(default_factory=DatosLiga)
+    # Ofertas directas pendientes por jugadores míos: oferta_id, jugador_id,
+    # ofertante_id, importe, tipo, dias_cesion, trueque (ids), publica, caduca,
+    # vista_en.
+    ofertas_recibidas: tuple[dict, ...] = ()
 
 
 def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
@@ -227,6 +234,7 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     lecturas = [m["leido_en"] for m in mercado]
     if plantilla is not None:
         lecturas.append(plantilla["leido_en"])
+    rivales = bd.plantillas_rivales_hasta(fecha_corte)
     return Situacion(
         fecha_corte=fecha_corte,
         mi_id=mi_id,
@@ -249,12 +257,14 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
             resultados=tuple(bd.resultados_jornada_hasta(fecha_corte)),
             plantillas_rivales={
                 manager: tuple(j["posicion"] for j in jugadores if j["posicion"])
-                for manager, jugadores in bd.plantillas_rivales_hasta(
-                    fecha_corte
-                ).items()
+                for manager, jugadores in rivales.items()
             },
             puntos={m["manager_id"]: m["puntos_totales"] for m in activos},
+            jugadores_rivales={
+                manager: tuple(jugadores) for manager, jugadores in rivales.items()
+            },
         ),
+        ofertas_recibidas=tuple(bd.ofertas_pendientes_hasta(fecha_corte)),
     )
 
 

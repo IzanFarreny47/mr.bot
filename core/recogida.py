@@ -64,6 +64,7 @@ class ResumenRecogida:
     estadisticas_pendientes: int = 0
     sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
     fuentes_caidas: tuple[str, ...] = ()
+    ofertas: int = 0  # ofertas recibidas leídas
 
 
 def _guardar_catalogo(
@@ -219,6 +220,8 @@ def recoger(
         bd.guardar_plantilla(plantilla, ahora(), proteccion)
         plantillas += 1
 
+    ofertas_recibidas = _recoger_ofertas_recibidas(cliente, bd, ahora)
+
     # Sin eventos guardados (None) se baja todo el histórico que conserve Mister.
     eventos = cliente.get_feed(bd.ultima_fecha_evento())
     bd.guardar_eventos(eventos)
@@ -247,8 +250,23 @@ def recoger(
         completo=completo and limpio,
         estadisticas=estadisticas,
         estadisticas_pendientes=len(pares) - estadisticas,
+        ofertas=ofertas_recibidas,
         **externo,
     )
+
+
+def _recoger_ofertas_recibidas(
+    cliente, bd: BaseDatos, ahora: Callable[[], datetime]
+) -> int:
+    """Un contrato roto aquí no tira la recogida: se pierden las ofertas de hoy, no
+    el resto. La BD no se toca, así que las pendientes de antes no se dan por idas."""
+    try:
+        ofertas = cliente.get_ofertas_recibidas()
+    except ContratoRoto as e:
+        log.warning("ofertas recibidas ilegibles, se sigue sin ellas: %s", e)
+        return 0
+    bd.guardar_ofertas_recibidas(ofertas, ahora())
+    return len(ofertas)
 
 
 # --- Fuentes externas ---------------------------------------------------------

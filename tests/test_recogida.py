@@ -14,6 +14,7 @@ from core.api_client import (
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
+    _parsear_ofertas_recibidas,
     _parsear_plantilla,
 )
 from core.database import BaseDatos
@@ -48,6 +49,12 @@ class ClienteFalso:
         self.estadisticas_pedidas: list[tuple[int, int]] = []
         self.sin_estadisticas: set[tuple[int, int]] = set()  # Mister dice 400
         self.estadisticas_rotas: set[tuple[int, int]] = set()
+        self.ofertas_rotas = False
+
+    def get_ofertas_recibidas(self):
+        if self.ofertas_rotas:
+            raise ContratoRoto("ofertas recibidas", "KeyError: 'bid'")
+        return _parsear_ofertas_recibidas(datos("ofertas_recibidas.json"))
 
     def get_estadisticas_jornada(self, jugador_id, jornada_id):
         if (
@@ -171,6 +178,28 @@ def test_recoger_llena_todas_las_tablas_con_tope_de_fichas(bd):
     assert contar(bd, "eventos_liga") == 1
     saldos = bd._con.execute("SELECT manager_id FROM saldo_snapshot").fetchall()
     assert [f["manager_id"] for f in saldos] == [900008]
+
+
+def test_recoger_guarda_las_ofertas_recibidas(bd):
+    resumen = recoger(ClienteFalso(), bd, CONFIG, ahora=lambda: AHORA)
+
+    assert resumen.ofertas == 1
+    (oferta,) = bd.ofertas_pendientes_hasta(AHORA)
+    assert (oferta["jugador_id"], oferta["importe"]) == (48657, 21318000)
+    assert oferta["vista_en"] == AHORA
+
+
+def test_recoger_con_ofertas_ilegibles_sigue_sin_ellas(bd, caplog):
+    cliente = ClienteFalso()
+    cliente.ofertas_rotas = True
+    with caplog.at_level(logging.WARNING):
+        resumen = recoger(cliente, bd, CONFIG, ahora=lambda: AHORA)
+
+    assert resumen.ofertas == 0
+    assert contar(bd, "ofertas_recibidas") == 0
+    assert "ofertas recibidas ilegibles" in caplog.text
+    assert resumen.completo is True
+    assert contar(bd, "eventos_liga") == 1  # lo que va después se recoge igual
 
 
 def test_recoger_pide_el_feed_desde_la_ultima_fecha_guardada(bd):

@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from logic.features import DatosMotor, JornadaProxima, Situacion
+from logic.features import DatosLiga, DatosMotor, JornadaProxima, Situacion
 from logic.optimizer import multiplicador_capitan
 from logic.recommender import ejecutar_motor
 from tests.builders import CONFIG, CORTE, fin, inicio
@@ -387,3 +387,136 @@ def test_las_ventas_usan_la_config():
     otra["venta"]["liquidez_permanente"] = False
     r = motor(config=otra)
     assert not [x for x in r.recomendaciones if x.tipo == "venta"]
+
+
+# --- Ofertas directas (D5) ------------------------------------------------------------
+
+
+def oferta_por(jid, importe, oid=1, ofertante=5):
+    return {
+        "oferta_id": oid,
+        "jugador_id": jid,
+        "ofertante_id": ofertante,
+        "importe": importe,
+        "tipo": "normal",
+        "dias_cesion": 0,
+        "trueque": (),
+        "publica": False,
+        "caduca": None,
+        "vista_en": CORTE - timedelta(hours=1),
+    }
+
+
+def con_liga(*, rival_posee=(), puntos_rival=112, **cambios):
+    """Un rival (id 5) a 12 pts de mí (directo) salvo que se aleje con `puntos_rival`;
+    `rival_posee`: ids de jugadores suyos."""
+    liga = DatosLiga(
+        managers=(
+            {"id": 99, "nombre": "Yo", "es_yo": True},
+            {"id": 5, "nombre": "Rival", "es_yo": False},
+        ),
+        puntos={99: 100, 5: puntos_rival},
+        jugadores_rivales={
+            5: tuple(
+                {
+                    "jugador_id": jid,
+                    "posicion": "DEL",
+                    "protegido_hasta": CORTE - timedelta(days=1),
+                }
+                for jid in rival_posee
+            )
+        },
+    )
+    return situacion(liga=liga, **cambios)
+
+
+def test_recomienda_aceptar_una_oferta_buena_y_rechazar_una_mala():
+    sit = con_liga(
+        puntos_rival=300,  # un rival lejano: no es directo
+        ofertas_recibidas=(oferta_por(1, 7_000_000, 1), oferta_por(14, 7_000_000, 2)),
+    )
+    r = motor(sit=sit)
+    ofertas = [x for x in r.recomendaciones if x.tipo == "oferta_recibida"]
+    por_oferta = {x.detalle["oferta_id"]: x for x in ofertas}
+    assert por_oferta[1].accion == "aceptar"  # el 2.º portero, que no juega
+    assert por_oferta[1].score == 1_000_000
+    assert por_oferta[2].accion == "rechazar"  # el capitán x3
+    assert por_oferta[2].detalle["rival_directo"] is False
+    guardado = json.loads(json.dumps(r.inputs))
+    assert [o["accion"] for o in guardado["ofertas"]["recibidas"]] == [
+        "aceptar",
+        "rechazar",
+    ]
+
+
+def test_vender_a_un_rival_directo_cuesta_mas_y_puede_cambiar_la_recomendacion():
+    sit = con_liga(ofertas_recibidas=(oferta_por(1, 7_000_000),))  # a 12 pts
+    (rec,) = (x for x in motor(sit=sit).recomendaciones if x.tipo == "oferta_recibida")
+    assert rec.detalle["rival_directo"] is True
+    assert rec.detalle["margen_bruto"] == 1_000_000
+    assert rec.detalle["coste_rival_directo"] > 1_000_000  # reforzarlo sale caro
+    assert rec.accion == "rechazar"
+
+
+def test_las_ofertas_aceptadas_cuentan_como_ingreso_en_el_saldo():
+    sin_ofertas = motor(sit=situacion(saldo=-1_000_000, saldo_futuro=-1_000_000))
+    assert [x.accion for x in sin_ofertas.recomendaciones if x.tipo == "saldo"] == [
+        "cubrir_saldo"
+    ]
+
+    sit = con_liga(
+        puntos_rival=300,
+        saldo=-1_000_000,
+        saldo_futuro=-1_000_000,
+        ofertas_recibidas=(oferta_por(1, 7_000_000),),
+    )
+    r = motor(sit=sit)
+    assert not [x for x in r.recomendaciones if x.tipo == "saldo"]
+    assert r.inputs["saldo"]["ofertas_aceptadas"] == 7_000_000
+    assert r.inputs["saldo"]["saldo_proyectado"] == 6_000_000
+    assert r.inputs["ofertas"]["saldo_base"] == -1_000_000
+
+
+def test_acepta_por_necesidad_de_saldo_una_oferta_que_hace_perder():
+    sit = con_liga(
+        puntos_rival=300,
+        saldo=-1_000_000,
+        saldo_futuro=-1_000_000,
+        ofertas_recibidas=(oferta_por(1, 5_000_000),),  # el 2.º portero vale 6M
+    )
+    r = motor(sit=sit)
+    (rec,) = (x for x in r.recomendaciones if x.tipo == "oferta_recibida")
+    assert (rec.accion, rec.score) == ("aceptar", -1_000_000)
+    assert "La necesitas para no empezar la jornada en negativo" in [
+        f.descripcion for f in rec.factores
+    ]
+    assert r.inputs["saldo"]["saldo_proyectado"] == 4_000_000
+
+
+def test_sugiere_ofrecer_por_el_jugador_de_un_rival():
+    sit = con_liga(rival_posee=(16,), saldo=30_000_000, saldo_futuro=30_000_000)
+    r = motor(liga_con_fichable(), sit)
+    (rec,) = (x for x in r.recomendaciones if x.tipo == "oferta_rival")
+    assert (rec.accion, rec.jugador_id, rec.importe) == ("ofrecer", 16, 6_600_000)
+    assert rec.detalle["dueno_id"] == 5
+    assert rec.factores[0].descripcion.endswith("(un +10 % sobre su valor)")
+    assert r.inputs["ofertas"]["sugerencias"][0]["jugador_id"] == 16
+    json.dumps(r.inputs)
+
+
+def test_sin_ofertas_las_secciones_estan_vacias_en_los_inputs():
+    r = motor()
+    assert r.inputs["ofertas"]["recibidas"] == []
+    assert not [x for x in r.recomendaciones if x.tipo.startswith("oferta")]
+    assert r.inputs["saldo"]["ofertas_aceptadas"] == 0
+
+
+def test_los_parametros_de_ofertas_salen_de_config():
+    otra = deepcopy(CONFIG_MOTOR)
+    otra["ofertas"]["umbral_aceptar"] = 2_000_000
+    sit = con_liga(puntos_rival=300, ofertas_recibidas=(oferta_por(1, 7_000_000),))
+    (rec,) = (
+        x for x in motor(sit=sit, config=otra).recomendaciones
+        if x.tipo == "oferta_recibida"
+    )  # fmt: skip
+    assert rec.accion == "rechazar"

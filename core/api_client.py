@@ -29,6 +29,7 @@ from core.models import (
     JugadorPlantilla,
     Manager,
     OfertaMercado,
+    OfertaRecibida,
     PartidoProximo,
     Plantilla,
     PuntosJornada,
@@ -238,6 +239,10 @@ class MisterClient:
     def get_mercado(self) -> list[OfertaMercado]:
         return _con_contrato("mercado", _parsear_mercado, self._pedir_html("/market"))
 
+    def get_ofertas_recibidas(self) -> list[OfertaRecibida]:
+        datos = self._pedir_json("/ajax/sw/offers-received", {"post": ""})
+        return _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, datos)
+
     def get_clasificacion(self) -> list[Manager]:
         html = self._pedir_html("/standings")
         return _con_contrato("clasificación", _parsear_clasificacion, html)
@@ -411,6 +416,37 @@ def _parsear_mercado(html: str) -> list[OfertaMercado]:
                 fecha_cierre=datetime.fromtimestamp(int(li["data-ends"]), UTC),
             )
         )
+    return ofertas
+
+
+def _parsear_oferta_recibida(o: dict) -> OfertaRecibida:
+    trueque = o["barter"] or ()
+    if isinstance(trueque, dict):
+        trueque = trueque.values()
+    caduca = o["expiration_date"]
+    return OfertaRecibida(
+        oferta_id=int(o["id_bid"]),
+        jugador_id=int(o["id"]),
+        ofertante_id=int(o["id_uc"]),
+        importe=_euros(o["bid"]),
+        tipo=o["type"],
+        dias_cesion=int(o["days"] or 0),
+        # Ids sueltos o jugadores completos, según venga.
+        trueque=tuple(int(j["id"] if isinstance(j, dict) else j) for j in trueque),
+        estado=o["bid_status"],
+        publica=int(o["public"]) == 1,
+        caduca=_fecha_mister(caduca) if caduca else None,
+    )
+
+
+def _parsear_ofertas_recibidas(datos: dict) -> list[OfertaRecibida]:
+    ofertas = []
+    # PHP devuelve [] en vez de {} si no hay ninguna.
+    for jugador in (datos["offers"] or {}).values():
+        # La lista trae todas las ofertas por ese jugador; si viniera vacía, vale
+        # la principal, que lleva las mismas claves.
+        for o in jugador.get("offers") or [jugador]:
+            ofertas.append(_parsear_oferta_recibida(o))
     return ofertas
 
 

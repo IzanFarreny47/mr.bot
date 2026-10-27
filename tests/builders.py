@@ -100,6 +100,14 @@ CONFIG_MODELOS = {
         "candidatos_plan": 12,
     },
     "saldo": {"mercados_aviso": 1},
+    "ofertas": {
+        "umbral_aceptar": 0,
+        "factor_trueque": 0.9,
+        "factor_rival_directo": 0.3,
+        "prima_minima": 0.10,
+        "umbral_sugerir": 1_000_000,
+        "max_sugerencias": 3,
+    },
     "horarios": {"mercados": ["05:00", "17:00"]},
     "precio_punto": {
         "valor_competitivo": 150_000,

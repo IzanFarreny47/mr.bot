@@ -22,10 +22,17 @@ from core.api_client import (
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
+    _parsear_ofertas_recibidas,
     _parsear_plantilla,
     _parsear_saldo,
 )
-from core.models import EquipoLaLiga, PartidoProximo, PuntosJornada, Saldo
+from core.models import (
+    EquipoLaLiga,
+    OfertaRecibida,
+    PartidoProximo,
+    PuntosJornada,
+    Saldo,
+)
 from tests.util import datos, texto
 
 BASE = "https://mister.mundodeportivo.com"
@@ -580,6 +587,104 @@ def test_un_400_en_otro_endpoint_sigue_siendo_contrato_roto(red):
     cliente = red.cliente(_servidor({"/ajax/balance": RespuestaFalsa(400)}))
     with pytest.raises(ContratoRoto):
         cliente.get_saldo()
+
+
+# --- Ofertas recibidas ------------------------------------------------------------
+
+
+def _ofertas_con(**cambios) -> dict:
+    """El fixture de ofertas con `cambios` en la oferta principal y en su lista."""
+    d = copy.deepcopy(datos("ofertas_recibidas.json"))
+    entrada = d["offers"]["48657"]
+    entrada.update(cambios)
+    entrada["offers"][0].update(cambios)
+    return d
+
+
+def test_ofertas_recibidas_se_parsean():
+    (oferta,) = _parsear_ofertas_recibidas(datos("ofertas_recibidas.json"))
+    assert oferta == OfertaRecibida(
+        oferta_id=700021,
+        jugador_id=48657,
+        ofertante_id=900006,
+        importe=21318000,
+        tipo="normal",
+        dias_cesion=0,
+        trueque=(),
+        estado="pending",
+        publica=False,
+        caduca=None,
+    )
+
+
+def test_ofertas_recibidas_sin_ninguna_es_una_lista_vacia():
+    # PHP devuelve [] en vez de {} cuando no hay ofertas.
+    assert _parsear_ofertas_recibidas({"count": {}, "offers": []}) == []
+    assert _parsear_ofertas_recibidas({"count": {}, "offers": {}}) == []
+
+
+def test_ofertas_recibidas_aplana_todas_las_ofertas_de_un_jugador():
+    d = copy.deepcopy(datos("ofertas_recibidas.json"))
+    segunda = copy.deepcopy(d["offers"]["48657"]["offers"][0])
+    segunda.update(id_bid=700022, bid=22000000, id_uc=900007)
+    d["offers"]["48657"]["offers"].append(segunda)
+    ofertas = _parsear_ofertas_recibidas(d)
+    assert [(o.oferta_id, o.importe, o.ofertante_id) for o in ofertas] == [
+        (700021, 21318000, 900006),
+        (700022, 22000000, 900007),
+    ]
+
+
+def test_ofertas_recibidas_con_lista_vacia_usan_la_oferta_principal():
+    d = datos("ofertas_recibidas.json")
+    d["offers"]["48657"]["offers"] = []
+    (oferta,) = _parsear_ofertas_recibidas(d)
+    assert (oferta.oferta_id, oferta.importe) == (700021, 21318000)
+
+
+def test_ofertas_recibidas_aceptan_el_trueque_con_ids_o_con_jugadores():
+    con_ids = _parsear_ofertas_recibidas(_ofertas_con(barter=[101, "102"]))
+    assert con_ids[0].trueque == (101, 102)
+    con_objetos = _parsear_ofertas_recibidas(
+        _ofertas_con(barter=[{"id": 101, "name": "A"}, {"id": 102, "name": "B"}])
+    )
+    assert con_objetos[0].trueque == (101, 102)
+
+
+def test_ofertas_recibidas_cesion_publica_y_caducidad():
+    d = _ofertas_con(
+        type="loan", days=3, public=1, expiration_date="2026-10-28 05:00:00"
+    )
+    (oferta,) = _parsear_ofertas_recibidas(d)
+    assert (oferta.tipo, oferta.dias_cesion, oferta.publica) == ("loan", 3, True)
+    assert oferta.caduca == datetime(2026, 10, 28, 4, 0, tzinfo=UTC)
+
+
+def test_ofertas_recibidas_con_clave_obligatoria_ausente_es_contrato_roto():
+    d = datos("ofertas_recibidas.json")
+    del d["offers"]["48657"]["offers"][0]["bid"]
+    with pytest.raises(ContratoRoto):
+        _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, d)
+    with pytest.raises(ContratoRoto):
+        _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, {})
+
+
+def test_get_ofertas_recibidas_pide_el_endpoint_con_cuerpo_vacio(red):
+    ruta = "/ajax/sw/offers-received"
+    cliente = red.cliente(_servidor({ruta: _ok(datos("ofertas_recibidas.json"))}))
+    (oferta,) = cliente.get_ofertas_recibidas()
+
+    assert oferta.importe == 21318000
+    assert [(m, u.removeprefix(BASE), d) for m, u, d in red.llamadas][1:] == [
+        ("POST", ruta, {"post": ""})
+    ]
+
+
+def test_get_ofertas_recibidas_con_respuesta_rota_es_contrato_roto(red):
+    ruta = "/ajax/sw/offers-received"
+    cliente = red.cliente(_servidor({ruta: _ok({"count": {}})}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_ofertas_recibidas()
 
 
 def test_catalogo_pagina_hasta_recibir_una_pagina_vacia(red):

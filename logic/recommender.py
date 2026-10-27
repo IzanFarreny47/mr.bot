@@ -2,6 +2,7 @@
 
 Paso 4a: precio del punto y alineación (D3). Paso 4b: pujas en el mercado (D1).
 Paso 5: ventas (D2) y saldo (D6). Paso 6: rivales (M5) y competencia en las pujas.
+Paso 7: ofertas directas (D5), cuyas aceptaciones cuentan como ingreso en D6.
 Pura: la BD se lee antes (`cargar_datos`, `cargar_situacion`) y la fecha se pasa
 como argumento.
 """
@@ -15,6 +16,7 @@ from core.tiempo import dia_madrid
 from logic import availability, expected_points, market_trend
 from logic.compras import recomendar_compras
 from logic.features import DatosMotor, Features, Situacion, calcular_features
+from logic.ofertas import evaluar_ofertas
 from logic.optimizer import (
     Once,
     cambia_multiplicador,
@@ -333,8 +335,41 @@ def ejecutar_motor(
     ventas = evaluar_ventas(situacion, perfiles, senales, hoy, precio, config)
     alertas += ventas.alertas
     inputs["ventas"] = ventas.inputs
+
+    perfiles_rivales: dict[int, PerfilJugador] = {}
+    confianzas_rivales: dict[int, float] = {}
+    for jugadores in situacion.liga.jugadores_rivales.values():
+        for rival in jugadores:
+            jid = rival["jugador_id"]
+            if jid not in hoy.jugadores or jid in perfiles_rivales:
+                continue
+            perfiles_rivales[jid] = perfiles_mercado.get(jid) or perfil_jugador(
+                hoy.jugadores[jid], disp[jid], puntos[jid], valores[jid],
+                valor_inicio_estimado(valores[jid].valor, valores[jid], dias, config),
+            )  # fmt: skip
+            confianzas_rivales[jid] = min(disp[jid].confianza, puntos[jid].confianza)
+    ofertas = evaluar_ofertas(
+        situacion,
+        perfiles,
+        confianzas,
+        perfiles_rivales,
+        confianzas_rivales,
+        hoy,
+        precio,
+        rivales,
+        compras.recomendaciones,
+        config,
+    )
+    inputs["ofertas"] = ofertas.inputs
+    # Las ofertas que se recomienda aceptar entran en el saldo como ingreso.
     saldo = gestionar_saldo(
-        situacion, compras.recomendaciones, perfiles, hoy, precio, config
+        situacion,
+        compras.recomendaciones,
+        perfiles,
+        hoy,
+        precio,
+        config,
+        ofertas.inputs["ingreso_aceptado"],
     )
     inputs["saldo"] = saldo.inputs
     planes: tuple[PlanVenta, ...] = ()
@@ -352,6 +387,7 @@ def ejecutar_motor(
             recomendacion,
             *saldo.recomendaciones,
             *ventas.recomendaciones,
+            *ofertas.recomendaciones,
             *compras.recomendaciones,
         ),
         inputs=inputs,

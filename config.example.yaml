@@ -64,6 +64,14 @@ venta:                         # D2 (logic/ventas.py)
 saldo:                         # D6 (logic/saldo.py)
   mercados_aviso: 1            # con este número de mercados (o menos) antes de la jornada, alerta urgente
 
+ofertas:                       # D5 (logic/ofertas.py)
+  umbral_aceptar: 0            # margen mínimo (€) para recomendar aceptar
+  factor_trueque: 0.9          # un jugador a cambio vale algo menos que su valor en dinero
+  factor_rival_directo: 0.3    # coste extra de reforzar a un rival directo (por punto que le das)
+  prima_minima: 0.10           # ofertas a rivales: por encima de su valor, para que acepten
+  umbral_sugerir: 1000000      # beneficio mínimo (€) para sugerir una oferta a un rival
+  max_sugerencias: 3
+
 horizonte_jornadas: 4          # H
 descuento_jornadas: 0.85       # γ
 ewma_alpha: 0.4

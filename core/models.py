@@ -199,6 +199,22 @@ class EventoLiga:
 
 
 @dataclass(frozen=True, slots=True)
+class OfertaRecibida:
+    """Oferta directa de otro manager por un jugador mío (`offers-received`)."""
+
+    oferta_id: int  # id_bid
+    jugador_id: int
+    ofertante_id: int  # id_uc de quien ofrece
+    importe: int
+    tipo: str  # "normal", ... (tal cual lo da Mister)
+    dias_cesion: int  # 0 si no es una cesión
+    trueque: tuple[int, ...]  # jugadores suyos que da a cambio (`barter`)
+    estado: str  # `bid_status`: "pending", ...
+    publica: bool  # False: oferta directa; True: puja del mercado
+    caduca: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
 class EquipoLaLiga:
     equipo_id: int
     nombre: str

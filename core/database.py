@@ -25,6 +25,7 @@ from core.models import (
     JugadorDetalle,
     Manager,
     OfertaMercado,
+    OfertaRecibida,
     Plantilla,
     Traspaso,
 )
@@ -331,7 +332,33 @@ CREATE TABLE estadisticas_jornada (
 CREATE INDEX idx_estadisticas_jornada_jornada ON estadisticas_jornada (jornada_id)
 """
 
-MIGRACIONES: list[str] = [_MIGRACION_1, _MIGRACION_2, _MIGRACION_3, _MIGRACION_4]
+# Ofertas directas recibidas (Fase 4, D5). `vista_en` es la primera vez que las
+# vemos (Mister solo da un "hace 2 horas"); `trueque` es una lista JSON de ids.
+_MIGRACION_5 = """
+CREATE TABLE ofertas_recibidas (
+    oferta_id INTEGER PRIMARY KEY,
+    jugador_id INTEGER NOT NULL,
+    ofertante_id INTEGER NOT NULL,
+    importe INTEGER NOT NULL,
+    tipo TEXT NOT NULL,
+    dias_cesion INTEGER NOT NULL DEFAULT 0,
+    trueque TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    publica INTEGER NOT NULL,
+    caduca TEXT,
+    vista_en TEXT NOT NULL,
+    actualizada_en TEXT NOT NULL
+);
+CREATE INDEX idx_ofertas_recibidas_jugador ON ofertas_recibidas (jugador_id)
+"""
+
+MIGRACIONES: list[str] = [
+    _MIGRACION_1,
+    _MIGRACION_2,
+    _MIGRACION_3,
+    _MIGRACION_4,
+    _MIGRACION_5,
+]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
 _GOLES = {"goal", "penalty"}
@@ -808,6 +835,52 @@ class BaseDatos:
                     )
                     for o in ofertas
                 ],
+            )
+
+    def guardar_ofertas_recibidas(
+        self, ofertas: Iterable[OfertaRecibida], leido_en: datetime
+    ) -> None:
+        """Foto de las ofertas recibidas. Conserva `vista_en` (la primera lectura en
+        que apareció). Las que estaban pendientes y ya no salen pasan a
+        "desaparecida": aceptada, rechazada o retirada, no lo sabemos."""
+        ofertas = list(ofertas)
+        ts = _iso(leido_en)
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO ofertas_recibidas
+                    (oferta_id, jugador_id, ofertante_id, importe, tipo, dias_cesion,
+                     trueque, estado, publica, caduca, vista_en, actualizada_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(oferta_id) DO UPDATE SET
+                    jugador_id = excluded.jugador_id,
+                    ofertante_id = excluded.ofertante_id,
+                    importe = excluded.importe, tipo = excluded.tipo,
+                    dias_cesion = excluded.dias_cesion, trueque = excluded.trueque,
+                    estado = excluded.estado, publica = excluded.publica,
+                    caduca = excluded.caduca,
+                    actualizada_en = excluded.actualizada_en
+                """,
+                [
+                    (
+                        o.oferta_id, o.jugador_id, o.ofertante_id, o.importe, o.tipo,
+                        o.dias_cesion, json.dumps(list(o.trueque)), o.estado,
+                        int(o.publica), _iso(o.caduca) if o.caduca else None, ts, ts,
+                    )
+                    for o in ofertas
+                ],
+            )  # fmt: skip
+            vigentes = {o.oferta_id for o in ofertas}
+            pendientes = {
+                f["oferta_id"]
+                for f in self._con.execute(
+                    "SELECT oferta_id FROM ofertas_recibidas WHERE estado = 'pending'"
+                )
+            }
+            self._con.executemany(
+                "UPDATE ofertas_recibidas SET estado = 'desaparecida', "
+                "actualizada_en = ? WHERE oferta_id = ?",
+                [(ts, i) for i in pendientes - vigentes],
             )
 
     def guardar_clasificacion(
@@ -1377,6 +1450,35 @@ class BaseDatos:
             for f in filas
         ]
 
+    def ofertas_pendientes_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Ofertas recibidas que estaban pendientes en la última lectura hasta el
+        corte: vistas por primera vez hasta el corte y que seguían pendientes (o
+        desaparecieron en una lectura posterior). Solo se guarda el último estado, así
+        que una oferta que cambió a otro estado distinto de "desaparecida" no se
+        reconstruye para cortes anteriores."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT * FROM ofertas_recibidas WHERE vista_en <= ? AND (estado = "
+            "'pending' OR (estado = 'desaparecida' AND actualizada_en > ?)) "
+            "ORDER BY oferta_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "oferta_id": f["oferta_id"],
+                "jugador_id": f["jugador_id"],
+                "ofertante_id": f["ofertante_id"],
+                "importe": f["importe"],
+                "tipo": f["tipo"],
+                "dias_cesion": f["dias_cesion"],
+                "trueque": tuple(json.loads(f["trueque"])),
+                "publica": bool(f["publica"]),
+                "caduca": _fecha_o_none(f["caduca"]),
+                "vista_en": datetime.fromisoformat(f["vista_en"]),
+            }
+            for f in filas
+        ]
+
     def clasificacion_hasta(self, fecha_corte: datetime) -> list[dict]:
         """Última clasificación leída hasta el corte: manager_id, puntos_totales,
         es_yo y activo."""
@@ -1456,10 +1558,11 @@ class BaseDatos:
 
     def plantillas_rivales_hasta(self, fecha_corte: datetime) -> dict[int, list[dict]]:
         """Última plantilla leída hasta el corte de cada manager activo que no soy yo:
-        `manager_id` → [{jugador_id, posicion}]. Sin plantilla leída, no hay clave."""
+        `manager_id` → [{jugador_id, posicion, protegido_hasta}]. Sin plantilla
+        leída, no hay clave."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
-            "SELECT p.manager_id, p.jugador_id, j.posicion "
+            "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta "
             "FROM plantillas_snapshot p "
             "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
             "LEFT JOIN jugadores j ON j.id = p.jugador_id "
@@ -1471,7 +1574,11 @@ class BaseDatos:
         plantillas: dict[int, list[dict]] = {}
         for f in filas:
             plantillas.setdefault(f["manager_id"], []).append(
-                {"jugador_id": f["jugador_id"], "posicion": f["posicion"]}
+                {
+                    "jugador_id": f["jugador_id"],
+                    "posicion": f["posicion"],
+                    "protegido_hasta": datetime.fromisoformat(f["protegido_hasta"]),
+                }
             )
         return plantillas
 

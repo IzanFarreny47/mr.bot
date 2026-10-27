@@ -88,6 +88,7 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
                 )
     lineas += _texto_mercado(resultado)
     lineas += _texto_ventas(resultado)
+    lineas += _texto_ofertas(resultado)
     lineas += _texto_saldo(resultado)
     if resultado.alertas:
         lineas += ["", "Avisos:"] + [f"  ! {a}" for a in resultado.alertas]
@@ -160,6 +161,40 @@ def _texto_ventas(resultado: ResultadoMotor) -> list[str]:
     return lineas
 
 
+_MARCAS_OFERTA = {"aceptar": "✅ Aceptar", "rechazar": "❌ Rechazar"}
+
+
+def _texto_ofertas(resultado: ResultadoMotor) -> list[str]:
+    """Secciones de ofertas: las recibidas (aceptar o rechazar, con el porqué) y las
+    que se podrían hacer a los rivales. Solo recomiendan: las envía el usuario."""
+    if "ofertas" not in resultado.inputs:
+        return []
+    recibidas = [r for r in resultado.recomendaciones if r.tipo == "oferta_recibida"]
+    lineas = ["", "Ofertas recibidas:"]
+    if not recibidas:
+        lineas.append("  Ninguna pendiente")
+    for r in recibidas:
+        d = r.detalle
+        extra = f" · cesión de {d['dias_cesion']} días" if d["dias_cesion"] else ""
+        lineas.append(
+            f"  {_MARCAS_OFERTA[r.accion]}: {d['nombre']} · ofrecen "
+            f"{_euros(r.importe)}{extra} · margen {_euros(round(r.score))}"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores]
+    hechas = [r for r in resultado.recomendaciones if r.tipo == "oferta_rival"]
+    lineas += ["", "Ofertas que podrías hacer:"]
+    if not hechas:
+        lineas.append("  Ninguna que merezca la pena")
+    for r in hechas:
+        d = r.detalle
+        lineas.append(
+            f"  Ofrecer {_euros(r.importe)} por {d['nombre']} ({d['posicion']}) · "
+            f"beneficio esperado {_euros(round(r.score))}"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores]
+    return lineas
+
+
 def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
     """Sección de saldo: actual, pujas recomendadas, proyectado y alertas."""
     saldo = resultado.inputs.get("saldo")
@@ -173,9 +208,14 @@ def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
         "Saldo:",
         f"  Saldo actual: {_euros(actual) if actual is not None else 'desconocido'}",
         f"  Pujas recomendadas: {_euros(saldo['pujas'])}",
-        "  Saldo proyectado al empezar la jornada: "
-        f"{_euros(saldo['saldo_proyectado'])}",
     ]
+    if saldo.get("ofertas_aceptadas"):
+        lineas.append(
+            f"  Ofertas recibidas que aceptarías: {_euros(saldo['ofertas_aceptadas'])}"
+        )
+    lineas.append(
+        f"  Saldo proyectado al empezar la jornada: {_euros(saldo['saldo_proyectado'])}"
+    )
     lineas += [f"  ! {a}" for a in saldo["alertas"]]
     nombres = resultado.inputs.get("jugadores", {})
     for plan in saldo["plan"][:1]:

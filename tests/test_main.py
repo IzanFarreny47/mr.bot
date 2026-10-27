@@ -8,11 +8,13 @@ from logic.recommender import ejecutar_motor
 from tests.builders import CORTE
 from tests.test_recommender import (
     CONFIG_MOTOR,
+    con_liga,
     con_mercado,
     liga_con_fichable,
     mini_liga,
     motor,
     oferta_fichable,
+    oferta_por,
     situacion,
 )
 
@@ -213,3 +215,63 @@ def test_vender_sin_importe_es_un_error_de_uso(capsys):
 
 def situacion_sin_datos():
     return situacion(datos_leidos_en=None)
+
+
+# --- Ofertas ------------------------------------------------------------------------
+
+
+def motor_con_ofertas():
+    sit = con_liga(
+        puntos_rival=300,
+        rival_posee=(16,),
+        saldo=30_000_000,
+        saldo_futuro=30_000_000,
+        ofertas_recibidas=(oferta_por(1, 7_000_000, 1), oferta_por(14, 7_000_000, 2)),
+    )
+    return motor(liga_con_fichable(), sit)
+
+
+def test_texto_muestra_las_dos_secciones_de_ofertas():
+    texto = main.texto_resultado(motor_con_ofertas())
+    assert "Ofertas recibidas:" in texto
+    assert "✅ Aceptar: Jugador 1 · ofrecen 7.000.000 € · margen 1.000.000 €" in texto
+    assert "Te ofrecen 7,0M y para ti vale 6,0M: 1,0M más" in texto
+    assert "❌ Rechazar: Jugador 14 · ofrecen 7.000.000 €" in texto
+    assert "Ofertas que podrías hacer:" in texto
+    assert "Ofrecer 6.600.000 € por Fichable (DEL) · beneficio esperado" in texto
+    assert "(un +10 % sobre su valor)" in texto
+    assert "Ofertas recibidas que aceptarías: 7.000.000 €" in texto
+
+
+def test_texto_sin_ofertas_lo_dice():
+    texto = main.texto_resultado(motor())
+    assert "Ofertas recibidas:\n  Ninguna pendiente" in texto
+    assert "Ofertas que podrías hacer:\n  Ninguna que merezca la pena" in texto
+    assert "Ofertas recibidas que aceptarías" not in texto
+
+
+def test_recomendar_guarda_las_ofertas_en_recomendaciones(bd, monkeypatch):
+    previsto = motor_con_ofertas()
+    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    main.recomendar(CONFIG_MOTOR, bd, CORTE)
+    filas = bd._con.execute(
+        "SELECT tipo, accion, jugador_id, importe FROM recomendaciones "
+        "WHERE tipo LIKE 'oferta%' ORDER BY tipo, jugador_id"
+    ).fetchall()
+    assert [tuple(f) for f in filas] == [
+        ("oferta_recibida", "aceptar", 1, 7_000_000),
+        ("oferta_recibida", "rechazar", 14, 7_000_000),
+        ("oferta_rival", "ofrecer", 16, 6_600_000),
+    ]
+
+
+def test_la_orden_recomendar_imprime_las_ofertas(monkeypatch, tmp_path, capsys):
+    previsto = motor_con_ofertas()
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_MOTOR)
+    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    assert main.main(["recomendar"]) == 0
+    salida = capsys.readouterr().out
+    assert "Ofertas recibidas:" in salida
+    assert "Ofertas que podrías hacer:" in salida

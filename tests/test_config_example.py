@@ -17,6 +17,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "liga",
         "venta",
         "saldo",
+        "ofertas",
         "horizonte_jornadas",
         "descuento_jornadas",
         "ewma_alpha",
@@ -88,6 +89,18 @@ def test_config_example_tiene_los_parametros_de_d2_y_d6():
         "candidatos_plan",
     }
     assert config["saldo"].keys() == {"mercados_aviso"}
+
+
+def test_config_example_tiene_los_parametros_de_d5():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["ofertas"] == {
+        "umbral_aceptar": 0,
+        "factor_trueque": 0.9,
+        "factor_rival_directo": 0.3,
+        "prima_minima": 0.10,
+        "umbral_sugerir": 1_000_000,
+        "max_sugerencias": 3,
+    }
 
 
 def test_config_example_tiene_los_parametros_de_m5():
