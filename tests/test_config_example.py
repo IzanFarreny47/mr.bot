@@ -21,6 +21,8 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "ewma_alpha",
         "features",
         "precio_punto",
+        "alineacion",
+        "reglas",
         "riesgo",
         "mercado",
         "tendencia_umbrales_pct_dia",
@@ -33,3 +35,17 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
     }
     assert secciones <= config.keys()
     assert config["liga"]["capitan"][-1] == {"valor_max": None, "mult": 1.5}
+    assert config["liga"]["jornadas_temporada"] == 38
+    assert config["precio_punto"].keys() == {
+        "valor_competitivo",
+        "rampa_jornadas",
+        "valor_dinero_final",
+        "multiplicador_si_cerca_lider",
+        "distancia_cerca_lider",
+    }
+    assert config["alineacion"].keys() == {"capitan_min_p_juega", "alternativas"}
+    assert config["reglas"].keys() == {"horas_max_datos"}
+    assert (
+        config["precio_punto"]["valor_competitivo"] + config["liga"]["dinero_por_punto"]
+        == 250_000
+    )

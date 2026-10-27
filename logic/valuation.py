@@ -1,0 +1,210 @@
+"""Valoración (plan C.3): cuánto vale un punto para mí y cuánto vale un jugador para mí.
+
+Pura (sin BD ni red). Reinicio de la liga: hacia `liga.reinicio_jornada` se pierde todo
+(dinero, valor del equipo, plantilla) y la temporada también acaba con su premio, así
+que en las últimas jornadas de cada mitad el dinero sobrante vale menos que los puntos.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from logic.availability import PrediccionDisponibilidad
+from logic.expected_points import PrediccionPuntos
+from logic.features import FeaturesJugador
+from logic.market_trend import PrediccionValor
+from logic.optimizer import CandidatoOnce, mejores_onces
+from logic.tipos import Factor, principales
+
+
+@dataclass(frozen=True, slots=True)
+class PrecioPunto:
+    euros_por_punto: int
+    valor_dinero: float  # 1 = el dinero vale lo normal; 0,1 = casi nada
+    jornadas_restantes_mitad: int  # 0 = la próxima es la última de la mitad
+    factores: tuple[Factor, ...]  # aportes en € por punto
+
+
+@dataclass(frozen=True, slots=True)
+class PerfilJugador:
+    """Lo que la valoración necesita de un jugador (sale de M1, M2 y M3)."""
+
+    jugador_id: int
+    posicion: str
+    valor: int  # euros
+    delta_7d: int  # euros: cambio de valor esperado (M3)
+    p_juega: float
+    p20: float
+    eps: tuple[float, ...]  # EP de cada jornada del horizonte (vacío = sin partidos)
+    valor_inicio: int  # valor estimado al empezar la próxima jornada
+
+
+@dataclass(frozen=True, slots=True)
+class Valoracion:
+    jugador_id: int
+    valor_justo: int  # euros
+    valor_financiero: int
+    ep_marginal_h: float  # puntos que añade a mi mejor once en el horizonte
+    valor_puntos: int
+    factores: tuple[Factor, ...]  # aportes en euros
+
+
+def millones(x: float) -> str:
+    return f"{abs(x) / 1_000_000:.1f}".replace(".", ",") + "M"
+
+
+def _fin_de_mitad(config: dict, jornada_proxima: int) -> int:
+    liga = config["liga"]
+    reinicio = liga.get("reinicio_jornada")
+    if reinicio is not None and jornada_proxima < reinicio:
+        return reinicio - 1
+    return liga["jornadas_temporada"]
+
+
+def precio_punto(
+    config: dict, jornada_proxima: int, distancia_lider: int | None
+) -> PrecioPunto:
+    """€ que vale 1 punto esperado. Suben el valor competitivo y la cercanía al líder;
+    y el dinero pierde valor linealmente en las últimas jornadas de cada mitad."""
+    cfg = config["precio_punto"]
+    liga = config["liga"]
+    restantes = max(0, _fin_de_mitad(config, jornada_proxima) - jornada_proxima)
+    rampa = cfg["rampa_jornadas"]
+    if rampa <= 0 or restantes >= rampa:
+        valor_dinero = 1.0
+    else:
+        final = cfg["valor_dinero_final"]
+        valor_dinero = 1 - (1 - final) * (rampa - restantes) / rampa
+
+    base = liga["dinero_por_punto"] + cfg["valor_competitivo"]
+    cerca = (
+        distancia_lider is not None and distancia_lider <= cfg["distancia_cerca_lider"]
+    )
+    con_lider = base * (cfg["multiplicador_si_cerca_lider"] if cerca else 1)
+    euros = round(con_lider / valor_dinero)
+
+    factores: list[Factor] = []
+    if cerca:
+        quien = (
+            "Vas líder"
+            if distancia_lider == 0
+            else f"Vas a {distancia_lider} pts del líder"
+        )
+        factores.append(Factor(f"{quien}: cada punto vale más", con_lider - base))
+    if valor_dinero < 1:
+        reinicio = liga.get("reinicio_jornada")
+        if reinicio is not None and jornada_proxima < reinicio:
+            antes_de, para = "del reinicio", "el reinicio"
+        else:
+            antes_de, para = "del final de la temporada", "el final de la temporada"
+        porcentaje = f"{valor_dinero * 100:.0f} %"
+        if restantes == 0:
+            texto = f"Última jornada antes {antes_de}"
+        else:
+            texto = f"Quedan {restantes + 1} jornadas para {para}"
+        factores.append(
+            Factor(
+                f"{texto}: el dinero sobrante vale un {porcentaje}", euros - con_lider
+            )
+        )
+    return PrecioPunto(euros, valor_dinero, restantes, tuple(factores))
+
+
+def perfil_jugador(
+    j: FeaturesJugador,
+    disp: PrediccionDisponibilidad,
+    pts: PrediccionPuntos,
+    pred_valor: PrediccionValor,
+    valor_inicio: int,
+) -> PerfilJugador:
+    """Perfil de valoración a partir de las predicciones de M1, M2 y M3."""
+    return PerfilJugador(
+        jugador_id=j.jugador_id,
+        posicion=j.posicion,
+        valor=pred_valor.valor,
+        delta_7d=pred_valor.delta_7d,
+        p_juega=disp.p_juega,
+        p20=pts.p20,
+        eps=tuple(e.ep for e in pts.ep_jornadas),
+        valor_inicio=valor_inicio,
+    )
+
+
+def candidatos_jornada(perfiles: list[PerfilJugador], k: int) -> list[CandidatoOnce]:
+    """Candidatos al once de la jornada `k` del horizonte (0 = la próxima). Quien no
+    tiene partido esa jornada no puede puntuar: P(jugar) = 0."""
+    return [
+        CandidatoOnce(
+            p.jugador_id,
+            p.posicion,
+            p.eps[k] if k < len(p.eps) else 0.0,
+            p.p_juega if k < len(p.eps) else 0.0,
+            p.p20,
+            p.valor_inicio,
+        )
+        for p in perfiles
+    ]
+
+
+def _ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+    onces = mejores_onces(candidatos_jornada(perfiles, k), config, n=1)
+    return onces[0].ep_total if onces else 0.0
+
+
+def ep_marginal(
+    jugador: PerfilJugador, mi_plantilla: list[PerfilJugador], config: dict
+) -> float:
+    """Puntos que `jugador` añade a mi mejor once en el horizonte (Σ γ^k por jornada):
+    mi mejor once con él menos mi mejor once sin él. Si ya es mío, se compara con mi
+    plantilla sin él."""
+    sin = [p for p in mi_plantilla if p.jugador_id != jugador.jugador_id]
+    con = [*sin, jugador]
+    gamma = config["descuento_jornadas"]
+    return sum(
+        gamma**k * (_ep_mejor_once(con, k, config) - _ep_mejor_once(sin, k, config))
+        for k in range(config["horizonte_jornadas"])
+    )
+
+
+def valor_para_mi(
+    jugador: PerfilJugador,
+    mi_plantilla: list[PerfilJugador],
+    precio: PrecioPunto,
+    config: dict,
+) -> Valoracion:
+    """`valor_justo = valor_dinero × (valor + ΔV_7d) + EP_marginal × €/punto`.
+
+    El valor de mercado también se multiplica por `valor_dinero`: tras el reinicio se
+    pierde la plantilla, así que revenderla deja de valer."""
+    marginal = ep_marginal(jugador, mi_plantilla, config)
+    financiero = round(precio.valor_dinero * (jugador.valor + jugador.delta_7d))
+    valor_puntos = round(marginal * precio.euros_por_punto)
+
+    factores = [
+        Factor(
+            f"{marginal:+.1f} pts esperados sobre tu once en "
+            f"{config['horizonte_jornadas']} jornadas".replace(".", ","),
+            valor_puntos,
+        ),
+        Factor(
+            f"Valor {millones(jugador.valor)} con "
+            f"{'subida' if jugador.delta_7d >= 0 else 'bajada'} de "
+            f"{millones(jugador.delta_7d)} esperada en 7 días",
+            jugador.delta_7d * precio.valor_dinero,
+        ),
+    ]
+    if precio.valor_dinero < 1:
+        factores.append(
+            Factor(
+                "El dinero pierde valor: la reventa vale menos",
+                financiero - (jugador.valor + jugador.delta_7d),
+            )
+        )
+    return Valoracion(
+        jugador_id=jugador.jugador_id,
+        valor_justo=financiero + valor_puntos,
+        valor_financiero=financiero,
+        ep_marginal_h=marginal,
+        valor_puntos=valor_puntos,
+        factores=principales(factores),
+    )

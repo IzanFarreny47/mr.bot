@@ -46,6 +46,7 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   clausula_minima: 1000000       # confirmado; floor mínimo = clausula_minima / 1,5
   clausula_reembolso_bajada: 0.5  # bajar la cláusula devuelve la mitad del coste del paso (confirmado)
   saldo_negativo_sin_puntos: true
+  jornadas_temporada: 38         # jornadas de la temporada de LaLiga
   reinicio_jornada: 16           # aproximada (por decidir): se reinicia todo (puntos, dinero, equipos); null si no hay
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
@@ -66,11 +67,19 @@ features:                      # variables del motor (logic/features.py)
     [expectedGoals, expectedAssists, keyPass, bigChanceCreated, onTargetScoringAttempt,
      duelWon, totalTackle, interceptionWon, accuratePass, saves, goalsPrevented]
 
-precio_punto:
-  base: 100000                 # = dinero_por_punto de la liga
-  valor_competitivo: 150000    # extra por punto con perfil ganar_liga (calibrar)
-  multiplicador_final_temporada: 2.0
+precio_punto:                  # € que vale 1 punto esperado para mí (plan C.3)
+  valor_competitivo: 150000    # + liga.dinero_por_punto (100.000) = 250.000 €/punto (acordado)
+  rampa_jornadas: 3            # jornadas antes del reinicio y del final en que el dinero pierde valor
+  valor_dinero_final: 0.1      # en la última jornada de cada mitad, 1 € sobrante vale 0,1 €
   multiplicador_si_cerca_lider: 1.5
+  distancia_cerca_lider: 30    # puntos (o menos) por detrás del líder
+
+alineacion:                    # D3 (logic/optimizer.py)
+  capitan_min_p_juega: 0.7     # P(jugar) mínima para ser capitán (x3 sobre alguien dudoso es una apuesta grande)
+  alternativas: 2              # onces alternativos que se muestran además del mejor
+
+reglas:                        # guardarraíles (logic/rules.py)
+  horas_max_datos: 30          # si los datos de la liga son más viejos, no se recomienda
 
 riesgo:
   lambda: 0.3

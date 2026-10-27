@@ -75,7 +75,28 @@ _VALORES_1 = [
 CONFIG_MODELOS = {
     "horizonte_jornadas": 4,
     "descuento_jornadas": 0.85,
+    "liga": {
+        "dinero_por_punto": 100_000,
+        "jornadas_temporada": 38,
+        "reinicio_jornada": 16,
+        "formaciones": ["4-4-2", "4-5-1", "4-3-3", "3-4-3", "3-5-2", "5-4-1", "5-3-2"],
+        "capitan": [
+            {"valor_max": 5_000_000, "mult": 3.0},
+            {"valor_max": 10_000_000, "mult": 2.0},
+            {"valor_max": None, "mult": 1.5},
+        ],
+    },
+    "precio_punto": {
+        "valor_competitivo": 150_000,
+        "rampa_jornadas": 3,
+        "valor_dinero_final": 0.1,
+        "multiplicador_si_cerca_lider": 1.5,
+        "distancia_cerca_lider": 30,
+    },
+    "alineacion": {"capitan_min_p_juega": 0.7, "alternativas": 2},
+    "reglas": {"horas_max_datos": 30},
     "disponibilidad": {
+        "umbral_alinear": 0.6,
         "factor_duda": 0.5,
         "factor_vuelta_lesion": 0.6,
         "jornadas_vuelta_lesion": 2,

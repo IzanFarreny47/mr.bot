@@ -1,0 +1,248 @@
+import json
+from copy import deepcopy
+from datetime import date, timedelta
+
+import pytest
+
+from logic.features import DatosMotor, JornadaProxima, Situacion
+from logic.optimizer import multiplicador_capitan
+from logic.recommender import ejecutar_motor
+from tests.builders import CONFIG, CORTE, fin, inicio
+from tests.builders import CONFIG_MODELOS as MODELOS
+
+CONFIG_MOTOR = {**CONFIG, **MODELOS}
+POSICIONES = ["POR"] * 2 + ["DEF"] * 5 + ["MED"] * 5 + ["DEL"] * 3  # ids 1-15
+NOMBRES = {i + 1: f"Jugador {i + 1}" for i in range(15)}
+# Puntos por jornada de cada jugador (el resto, 4): 13 es el mejor delantero.
+PUNTOS = {13: 7, 14: 5}
+VALOR = {14: 3_000_000}  # el resto vale 6M (x2); 13 vale 4,99M y sube (x3 → x2)
+
+
+def _valores(jid, sube):
+    if jid == 13 and sube:
+        serie = [4_990_000 / 1.02 ** (7 - i) for i in range(8)]
+    else:
+        serie = [4_990_000 if jid == 13 else VALOR.get(jid, 6_000_000)] * 8
+    return [
+        {"jugador_id": jid, "fecha": date(2026, 10, 11 + i), "valor": round(v)}
+        for i, v in enumerate(serie)
+    ]
+
+
+def mini_liga(sube=True, estados=()) -> DatosMotor:
+    """15 jugadores del equipo 10, 7 jornadas jugadas y 4 por jugar (8-11)."""
+    jugadores = [
+        {
+            "jugador_id": i + 1,
+            "nombre": NOMBRES[i + 1],
+            "posicion": pos,
+            "equipo_id": 10,
+        }
+        for i, pos in enumerate(POSICIONES)
+    ]
+    jornadas = [
+        {"jornada_id": 100 + k, "numero": k, "inicio": inicio(k), "fin": fin(k)}
+        for k in range(1, 13)
+    ]
+    calendario = [
+        {
+            "jornada_id": 100 + k,
+            "equipo_id": 10,
+            "rival_id": 40 + k,
+            "inicio": inicio(k),
+            "local": True,
+        }
+        for k in range(8, 12)
+    ]
+    puntos = [
+        {
+            "jugador_id": j["jugador_id"],
+            "jornada_id": 100 + k,
+            "numero": k,
+            "puntos": PUNTOS.get(j["jugador_id"], 4),
+            "jugo": True,
+            "titular": True,
+            "lesionado": False,
+            "rival_id": 20 + k,
+        }
+        for j in jugadores
+        for k in range(1, 8)
+    ]
+    valores = [v for j in jugadores for v in _valores(j["jugador_id"], sube)]
+    return DatosMotor(
+        jugadores=jugadores,
+        jornadas=jornadas,
+        calendario=calendario,
+        puntos=puntos,
+        valores=valores,
+        estados=list(estados),
+    )
+
+
+def situacion(**cambios) -> Situacion:
+    base = {
+        "fecha_corte": CORTE,
+        "mi_id": 99,
+        "mis_jugadores": tuple(range(1, 16)),
+        "saldo": 5_000_000,
+        "saldo_futuro": 5_000_000,
+        "mis_puntos": 100,
+        "puntos_lider": 112,
+        "proxima_jornada": JornadaProxima(108, 8, inicio(8)),
+        "datos_leidos_en": CORTE - timedelta(hours=2),
+    }
+    return Situacion(**{**base, **cambios})
+
+
+def motor(datos=None, sit=None, config=CONFIG_MOTOR, ayer=None):
+    return ejecutar_motor(datos or mini_liga(), ayer, sit or situacion(), config, CORTE)
+
+
+def test_de_punta_a_punta_el_barato_que_no_cruza_5m_es_el_capitan():
+    r = motor(ayer=mini_liga())
+    assert r.once is not None
+    assert len(r.once.titulares) == 11
+    assert r.once.capitan_id == 14
+    assert r.once.multiplicador == 3.0
+    assert len(r.alternativas) == 2
+    assert r.precio.euros_por_punto == 375_000  # 250.000 × 1,5 (a 12 pts del líder)
+    (rec,) = r.recomendaciones
+    assert rec.tipo == "alineacion"
+    assert rec.jugador_id == 14
+    assert rec.score == pytest.approx(r.once.ep_total)
+    assert 0 < rec.confianza <= 1
+    assert rec.detalle["formacion"] == r.once.formacion
+    assert rec.detalle["capitan_id"] == 14
+    assert len(rec.detalle["banquillo"]) == 4
+    assert rec.factores[0].descripcion.startswith("Capitán Jugador 14: x3 (vale 3,0M)")
+    assert len(rec.factores) <= 4
+
+
+def test_avisa_de_que_el_otro_delantero_pierde_el_x3_al_cruzar_5m():
+    r = motor()
+    aviso = next(a for a in r.alertas if "Jugador 13" in a)
+    assert "pasa de x3 a x2" in aviso
+
+
+def test_sin_la_subida_el_capitan_seria_el_delantero_de_4_99m():
+    r = motor(mini_liga(sube=False))
+    assert r.once.capitan_id == 13
+    assert r.once.multiplicador == multiplicador_capitan(4_990_000, CONFIG_MOTOR)
+    assert not any("pasa de" in a for a in r.alertas)
+
+
+def test_avisa_de_que_no_hay_datos_externos():
+    assert any("Sin datos de lesiones" in a for a in motor().alertas)
+
+
+def test_un_lesionado_nunca_se_alinea():
+    estados = [
+        {
+            "jugador_id": jid,
+            "fuente": "f",
+            "fecha": date(2026, 10, 18),
+            "estado": "lesion",
+            "probabilidad": None,
+            "vuelta": None,
+        }
+        for jid in (1, 13)
+    ]
+    r = motor(mini_liga(estados=estados))
+    assert not {1, 13} & set(r.once.titulares)
+    assert r.once.capitan_id != 13
+    assert not any("Sin datos de lesiones" in a for a in r.alertas)
+
+
+def test_datos_no_frescos_no_recomienda_y_avisa():
+    sit = situacion(datos_leidos_en=CORTE - timedelta(hours=31))
+    r = motor(sit=sit)
+    assert r.recomendaciones == ()
+    assert r.once is None
+    assert "31 h" in r.alertas[0]
+    assert "30 h" in r.alertas[0]
+
+
+def test_sin_ninguna_lectura_no_recomienda():
+    r = motor(sit=situacion(datos_leidos_en=None))
+    assert r.recomendaciones == ()
+    assert "No hay datos" in r.alertas[0]
+
+
+def test_sin_jornada_proxima_o_sin_plantilla_no_recomienda():
+    assert motor(sit=situacion(proxima_jornada=None)).recomendaciones == ()
+    assert motor(sit=situacion(mis_jugadores=())).recomendaciones == ()
+
+
+def test_plantilla_corta_no_forma_once_y_lo_dice():
+    r = motor(sit=situacion(mis_jugadores=tuple(range(1, 9))))
+    assert r.once is None
+    assert r.recomendaciones == ()
+    assert r.precio is not None
+    assert any("ningún once válido" in a for a in r.alertas)
+
+
+def test_plantilla_justa_de_14_jugadores_forma_un_once():
+    sit = situacion(mis_jugadores=tuple(range(2, 16)))  # sin el portero 1
+    r = motor(sit=sit)
+    assert r.once is not None
+    assert 1 not in r.once.titulares
+
+
+def test_los_inputs_se_pueden_guardar_como_json():
+    r = motor()
+    guardado = json.loads(json.dumps(r.inputs))
+    assert guardado["jornada"] == 8
+    assert guardado["precio_punto"]["euros_por_punto"] == 375_000
+    assert guardado["jugadores"]["14"]["nombre"] == "Jugador 14"
+    assert set(guardado["jugadores"]["14"]) >= {"ep", "p_juega", "valor_inicio"}
+
+
+def test_no_mira_al_futuro():
+    base = motor()
+    datos = mini_liga()
+    datos.valores.append(
+        {"jugador_id": 14, "fecha": date(2026, 10, 19), "valor": 20_000_000}
+    )
+    datos.puntos.append(
+        {
+            "jugador_id": 14,
+            "jornada_id": 108,
+            "numero": 8,
+            "puntos": 30,
+            "jugo": True,
+            "titular": True,
+            "lesionado": False,
+            "rival_id": 28,
+        }
+    )
+    assert motor(datos).once == base.once
+
+
+def test_el_precio_usa_el_numero_de_la_jornada_y_la_distancia():
+    sit = situacion(
+        proxima_jornada=JornadaProxima(115, 15, inicio(8)), puntos_lider=100
+    )
+    r = motor(sit=sit)
+    assert r.precio.jornadas_restantes_mitad == 0
+    assert r.precio.valor_dinero == pytest.approx(0.1)
+
+
+def test_las_horas_y_las_formaciones_salen_de_config():
+    otra = deepcopy(CONFIG_MOTOR)
+    otra["reglas"]["horas_max_datos"] = 1
+    assert motor(config=otra).recomendaciones == ()
+    otra = deepcopy(CONFIG_MOTOR)
+    otra["liga"]["formaciones"] = ["4-4-2"]
+    r = motor(config=otra)
+    assert {r.once.formacion, *(a.formacion for a in r.alternativas)} == {"4-4-2"}
+
+
+def test_jugador_desconocido_se_avisa_y_se_ignora():
+    sit = situacion(mis_jugadores=(*range(1, 16), 777))
+    r = motor(sit=sit)
+    assert any("777" in a for a in r.alertas)
+    assert r.once is not None
+
+
+def test_es_determinista():
+    assert motor() == motor()

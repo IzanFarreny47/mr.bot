@@ -1,4 +1,5 @@
 import dataclasses
+import json
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 
@@ -24,6 +25,7 @@ from core.models import (
     Traspaso,
 )
 from core.tiempo import dia_madrid
+from logic.tipos import Factor, Recomendacion
 from tests.util import contar, datos, texto
 
 T0 = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
@@ -732,3 +734,69 @@ def test_mapeos_se_guardan_se_actualizan_y_se_leen_por_fuente(bd):
     assert bd.mapeo_jugadores("futbolfantasy") == {"pedri": 31}
     assert bd.mapeo_jugadores("otra") == {}
     assert contar(bd, "mapeo_jugadores") == 1
+
+
+# --- Recomendaciones ----------------------------------------------------------
+
+
+def _recomendacion(accion="Alinear 4-4-2", tipo="alineacion", score=50.5):
+    return Recomendacion(
+        tipo=tipo,
+        accion=accion,
+        jugador_id=14,
+        importe=None,
+        score=score,
+        confianza=0.8,
+        factores=(Factor("Capitán x3", 12.2),),
+        detalle={"formacion": "4-4-2"},
+    )
+
+
+def test_guardar_recomendaciones_guarda_factores_e_inputs(bd):
+    inputs = {
+        "precio_punto": {"euros_por_punto": 250_000},
+        "jugadores": {1: {"ep": 4.5}},
+    }
+    bd.guardar_recomendaciones([_recomendacion()], T0, inputs)
+    fila = bd._con.execute("SELECT * FROM recomendaciones").fetchone()
+    assert fila["fecha"] == "2026-10-27"
+    assert (fila["tipo"], fila["jugador_id"], fila["importe"]) == (
+        "alineacion",
+        14,
+        None,
+    )
+    assert fila["accion"] == "Alinear 4-4-2"
+    assert fila["score"] == 50.5
+    assert json.loads(fila["explicacion_json"]) == [
+        {"descripcion": "Capitán x3", "aporte": 12.2}
+    ]
+    assert json.loads(fila["inputs_json"])["jugadores"]["1"]["ep"] == 4.5
+
+
+def test_guardar_recomendaciones_es_idempotente_y_respeta_otros_tipos(bd):
+    bd.guardar_recomendaciones([_recomendacion(tipo="puja")], T0, {})
+    bd.guardar_recomendaciones([_recomendacion()], T0, {})
+    bd.guardar_recomendaciones([_recomendacion("Alinear 3-5-2", score=51.0)], T1, {})
+    filas = bd._con.execute("SELECT tipo, accion FROM recomendaciones ORDER BY id")
+    assert [(f["tipo"], f["accion"]) for f in filas] == [
+        ("puja", "Alinear 4-4-2"),
+        ("alineacion", "Alinear 3-5-2"),
+    ]
+    # Otro día no borra las del anterior.
+    bd.guardar_recomendaciones([_recomendacion()], T0 + timedelta(days=1), {})
+    assert contar(bd, "recomendaciones") == 3
+
+
+def test_guardar_recomendaciones_no_borra_las_ya_evaluadas(bd):
+    bd.guardar_recomendaciones([_recomendacion()], T0, {})
+    bd._con.execute(
+        "INSERT INTO resultado_recomendaciones (recomendacion_id) VALUES (1)"
+    )
+    bd.guardar_recomendaciones([_recomendacion("Alinear 3-5-2")], T1, {})
+    assert contar(bd, "recomendaciones") == 2
+
+
+def test_guardar_sin_recomendaciones_no_hace_nada(bd):
+    bd.guardar_recomendaciones([_recomendacion()], T0, {})
+    bd.guardar_recomendaciones([], T1, {})
+    assert contar(bd, "recomendaciones") == 1

@@ -163,6 +163,68 @@ def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class JornadaProxima:
+    jornada_id: int
+    numero: int
+    inicio: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class Situacion:
+    """Mi situación en la liga a `fecha_corte` (plan C.1.7). `None` / vacío = no hay
+    datos. Dinero en euros; `mercado` son ofertas abiertas con jugador_id,
+    precio_salida, valor, vendedor_id y fecha_cierre."""
+
+    fecha_corte: datetime
+    mi_id: int | None = None
+    mis_jugadores: tuple[int, ...] = ()
+    saldo: int | None = None
+    saldo_futuro: int | None = None  # tras resolverse las pujas y ventas pendientes
+    mercado: tuple[dict, ...] = ()
+    mis_puntos: int | None = None
+    puntos_lider: int | None = None  # el líder entre los managers activos
+    proxima_jornada: JornadaProxima | None = None
+    datos_leidos_en: datetime | None = None  # la más antigua de plantilla y mercado
+
+
+def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
+    """Lee de la BD mi situación conocida a `fecha_corte`."""
+    mi_id = bd.mi_id()
+    plantilla = bd.plantilla_hasta(mi_id, fecha_corte) if mi_id is not None else None
+    saldo = bd.saldo_hasta(mi_id, fecha_corte) if mi_id is not None else None
+    mercado = bd.mercado_hasta(fecha_corte)
+
+    activos = [m for m in bd.clasificacion_hasta(fecha_corte) if m["activo"]]
+    mis_puntos = next((m["puntos_totales"] for m in activos if m["es_yo"]), None)
+    futuras = [
+        j
+        for j in bd.jornadas_todas()
+        if j["fin"] is not None and j["fin"] > fecha_corte and j["numero"] is not None
+    ]
+    proxima = min(futuras, key=lambda j: j["jornada_id"], default=None)
+    lecturas = [m["leido_en"] for m in mercado]
+    if plantilla is not None:
+        lecturas.append(plantilla["leido_en"])
+    return Situacion(
+        fecha_corte=fecha_corte,
+        mi_id=mi_id,
+        mis_jugadores=tuple(plantilla["jugadores"]) if plantilla else (),
+        saldo=saldo["saldo"] if saldo else None,
+        saldo_futuro=saldo["saldo_futuro"] if saldo else None,
+        mercado=tuple(mercado),
+        mis_puntos=mis_puntos,
+        puntos_lider=max((m["puntos_totales"] for m in activos), default=None),
+        proxima_jornada=JornadaProxima(
+            proxima["jornada_id"], proxima["numero"], proxima["inicio"]
+        )
+        if proxima
+        else None,
+        # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
+        datos_leidos_en=min(lecturas, default=None),
+    )
+
+
 # --- Utilidades ----------------------------------------------------------------
 
 

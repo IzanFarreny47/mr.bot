@@ -1,0 +1,295 @@
+"""Recomendador: encadena variables, modelos, valoración, decisiones y guardarraíles.
+
+Paso 4a: precio del punto y alineación (D3). Pura: la BD se lee antes
+(`cargar_datos`, `cargar_situacion`) y la fecha se pasa como argumento.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from core.tiempo import dia_madrid
+from logic import availability, expected_points, market_trend
+from logic.features import DatosMotor, Features, Situacion, calcular_features
+from logic.optimizer import (
+    Once,
+    cambia_multiplicador,
+    mejores_onces,
+    multiplicador_capitan,
+    valor_inicio_estimado,
+)
+from logic.rules import datos_frescos, validar_once
+from logic.tipos import Factor, Recomendacion, principales
+from logic.valuation import (
+    PerfilJugador,
+    PrecioPunto,
+    candidatos_jornada,
+    millones,
+    perfil_jugador,
+    precio_punto,
+)
+
+_SEGUNDOS_HORA = 3600
+
+
+@dataclass(frozen=True, slots=True)
+class ResultadoMotor:
+    fecha_corte: datetime
+    precio: PrecioPunto | None
+    once: Once | None
+    alternativas: tuple[Once, ...]
+    alertas: tuple[str, ...]
+    recomendaciones: tuple[Recomendacion, ...]
+    # Lo esencial usado para decidir, listo para guardar (JSON) y para mostrar.
+    inputs: dict
+
+
+def _x(multiplicador: float) -> str:
+    return "x" + f"{multiplicador:g}".replace(".", ",")
+
+
+def _pts(x: float) -> str:
+    return f"{x:.1f}".replace(".", ",")
+
+
+def _sin_recomendar(
+    fecha_corte: datetime, alerta: str, inputs: dict | None = None
+) -> ResultadoMotor:
+    return ResultadoMotor(fecha_corte, None, None, (), (alerta,), (), inputs or {})
+
+
+def _alertas_multiplicador(
+    once: Once,
+    perfiles: dict[int, PerfilJugador],
+    nombres: dict[int, str],
+    config: dict,
+) -> list[str]:
+    alertas = []
+    for jid in once.titulares:
+        p = perfiles[jid]
+        if not cambia_multiplicador(p.valor, p.valor_inicio, config):
+            continue
+        antes = multiplicador_capitan(p.valor, config)
+        despues = multiplicador_capitan(p.valor_inicio, config)
+        rol = "capitán" if jid == once.capitan_id else "como capitán"
+        alertas.append(
+            f"{nombres[jid]} ({millones(p.valor)}) valdrá unos "
+            f"{millones(p.valor_inicio)} al empezar la jornada: pasa de "
+            f"{_x(antes)} a {_x(despues)} {rol}"
+        )
+    return alertas
+
+
+def _recomendacion_once(
+    once: Once,
+    alternativas: tuple[Once, ...],
+    perfiles: dict[int, PerfilJugador],
+    nombres: dict[int, str],
+    confianzas: dict[int, float],
+    mis_ids: tuple[int, ...],
+) -> Recomendacion:
+    capitan = perfiles[once.capitan_id]
+    extra = once.ep_total - once.ep_sin_capitan
+    nombre = nombres[once.capitan_id]
+    factores = [
+        Factor(
+            f"Capitán {nombre}: {_x(once.multiplicador)} (vale "
+            f"{millones(capitan.valor_inicio)}) con {_pts(capitan.eps[0])} pts "
+            f"esperados → +{_pts(extra)}",
+            extra,
+        ),
+    ]
+    if alternativas:
+        ventaja = once.ep_total - alternativas[0].ep_total
+        factores.append(
+            Factor(
+                f"{ventaja:+.1f} pts sobre la mejor alternativa "
+                f"({alternativas[0].formacion})".replace(".", ","),
+                ventaja,
+            )
+        )
+    if not once.completo:
+        factores.append(
+            Factor(
+                "Hay titulares con poca probabilidad de jugar (plantilla corta)", 0.0
+            )
+        )
+    titulares = set(once.titulares)
+    return Recomendacion(
+        tipo="alineacion",
+        accion=f"Alinear {once.formacion}, capitán {nombre} ({_x(once.multiplicador)})",
+        jugador_id=once.capitan_id,
+        importe=None,
+        score=once.ep_total,
+        confianza=sum(confianzas[j] for j in once.titulares) / len(once.titulares),
+        factores=principales(factores),
+        detalle={
+            "formacion": once.formacion,
+            "titulares": list(once.titulares),
+            "banquillo": [j for j in mis_ids if j not in titulares],
+            "capitan_id": once.capitan_id,
+            "multiplicador": once.multiplicador,
+            "ep_total": once.ep_total,
+            "ep_sin_capitan": once.ep_sin_capitan,
+            "completo": once.completo,
+        },
+    )
+
+
+def _inputs(
+    fecha_corte: datetime,
+    situacion: Situacion,
+    precio: PrecioPunto,
+    distancia: int | None,
+    perfiles: dict[int, PerfilJugador],
+    nombres: dict[int, str],
+    confianzas: dict[int, float],
+) -> dict:
+    return {
+        "fecha_corte": fecha_corte.isoformat(timespec="seconds"),
+        "jornada": situacion.proxima_jornada.numero
+        if situacion.proxima_jornada
+        else None,
+        "datos_leidos_en": situacion.datos_leidos_en.isoformat(timespec="seconds")
+        if situacion.datos_leidos_en
+        else None,
+        "distancia_lider": distancia,
+        "precio_punto": {
+            "euros_por_punto": precio.euros_por_punto,
+            "valor_dinero": precio.valor_dinero,
+            "jornadas_restantes_mitad": precio.jornadas_restantes_mitad,
+        },
+        "jugadores": {
+            jid: {
+                "nombre": nombres[jid],
+                "posicion": p.posicion,
+                "ep": p.eps[0] if p.eps else 0.0,
+                "p_juega": p.p_juega,
+                "p20": p.p20,
+                "valor": p.valor,
+                "valor_inicio": p.valor_inicio,
+                "confianza": confianzas[jid],
+            }
+            for jid, p in perfiles.items()
+        },
+    }
+
+
+def ejecutar_motor(
+    datos: DatosMotor,
+    datos_ayer: DatosMotor | None,
+    situacion: Situacion,
+    config: dict,
+    fecha_corte: datetime,
+) -> ResultadoMotor:
+    """Todo el recorrido del paso 4a. `datos_ayer` son los mismos datos cargados con
+    corte un día antes (M3 compara la P(titular) y las bajas con las de ayer)."""
+    if not datos_frescos(situacion.datos_leidos_en, fecha_corte, config):
+        leido = situacion.datos_leidos_en
+        if leido is None:
+            motivo = "No hay datos de la liga en la base de datos"
+        else:
+            horas = (fecha_corte - leido).total_seconds() / _SEGUNDOS_HORA
+            motivo = (
+                f"Los datos de la liga tienen {horas:.0f} h "
+                f"(máximo {config['reglas']['horas_max_datos']} h)"
+            )
+        return _sin_recomendar(
+            fecha_corte, f"{motivo}: no se recomienda nada hasta actualizarlos"
+        )
+    jornada = situacion.proxima_jornada
+    if jornada is None:
+        return _sin_recomendar(
+            fecha_corte, "No hay ninguna jornada próxima en el calendario"
+        )
+    if not situacion.mis_jugadores:
+        return _sin_recomendar(fecha_corte, "No se conoce tu plantilla")
+
+    hoy = calcular_features(datos, config, fecha_corte)
+    ayer: Features | None = None
+    if datos_ayer is not None:
+        ayer = calcular_features(datos_ayer, config, fecha_corte - timedelta(days=1))
+    disp = availability.predecir_todos(hoy, config)
+    disp_ayer = availability.predecir_todos(ayer, config) if ayer else None
+    puntos = expected_points.predecir_todos(hoy, disp, config)
+    valores = market_trend.predecir_todos(hoy, ayer, puntos, disp, disp_ayer, config)
+
+    distancia = (
+        max(0, situacion.puntos_lider - situacion.mis_puntos)
+        if situacion.puntos_lider is not None and situacion.mis_puntos is not None
+        else None
+    )
+    precio = precio_punto(config, jornada.numero, distancia)
+
+    alertas: list[str] = []
+    dias = (
+        max(0, (dia_madrid(jornada.inicio) - dia_madrid(fecha_corte)).days)
+        if jornada.inicio
+        else 0
+    )
+    perfiles: dict[int, PerfilJugador] = {}
+    nombres: dict[int, str] = {}
+    confianzas: dict[int, float] = {}
+    for jid in situacion.mis_jugadores:
+        j = hoy.jugadores.get(jid)
+        if j is None:
+            alertas.append(f"El jugador {jid} de tu plantilla no está en el catálogo")
+            continue
+        valor = valores[jid]
+        perfiles[jid] = perfil_jugador(
+            j, disp[jid], puntos[jid], valor,
+            valor_inicio_estimado(valor.valor, valor, dias, config),
+        )  # fmt: skip
+        nombres[jid] = j.nombre
+        confianzas[jid] = puntos[jid].confianza
+        if not valor.valor:
+            alertas.append(
+                f"{j.nombre} no tiene valor de mercado: el capitán no es fiable"
+            )
+        if not j.proximos:
+            alertas.append(f"{j.nombre} no tiene partido en la próxima jornada")
+    if hoy.fecha_datos_externos is None:
+        alertas.append(
+            "Sin datos de lesiones ni alineaciones probables: la confianza es menor"
+        )
+
+    inputs = _inputs(
+        fecha_corte, situacion, precio, distancia, perfiles, nombres, confianzas
+    )
+    onces = mejores_onces(candidatos_jornada(list(perfiles.values()), 0), config)
+    validos = []
+    for once in onces:
+        problemas = validar_once(once, disp, config)
+        if problemas:
+            alertas += [f"Once descartado ({once.formacion}): {p}" for p in problemas]
+        else:
+            validos.append(once)
+    if not validos:
+        alertas.append("Con tu plantilla no se puede formar ningún once válido")
+        return ResultadoMotor(fecha_corte, precio, None, (), tuple(alertas), (), inputs)
+
+    mejor, alternativas = validos[0], tuple(validos[1:])
+    alertas += _alertas_multiplicador(mejor, perfiles, nombres, config)
+    if not mejor.completo:
+        flojos = [
+            nombres[j]
+            for j in mejor.titulares
+            if perfiles[j].p_juega < config["disponibilidad"]["umbral_alinear"]
+        ]
+        alertas.append(
+            "Plantilla corta: el once incluye jugadores con poca probabilidad de "
+            f"jugar ({', '.join(flojos)})"
+        )
+    recomendacion = _recomendacion_once(
+        mejor, alternativas, perfiles, nombres, confianzas, situacion.mis_jugadores
+    )
+    return ResultadoMotor(
+        fecha_corte=fecha_corte,
+        precio=precio,
+        once=mejor,
+        alternativas=alternativas,
+        alertas=tuple(alertas),
+        recomendaciones=(recomendacion,),
+        inputs=inputs,
+    )

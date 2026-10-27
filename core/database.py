@@ -13,6 +13,7 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.models import (
     AlineacionExterna,
@@ -28,6 +29,9 @@ from core.models import (
     Traspaso,
 )
 from core.tiempo import dia_madrid
+
+if TYPE_CHECKING:
+    from logic.tipos import Recomendacion
 
 log = logging.getLogger(__name__)
 
@@ -1313,3 +1317,130 @@ class BaseDatos:
             }
             for f in filas
         ]
+
+    # --- Lecturas de mi situación (logic/features.py: cargar_situacion) -----------
+
+    def mi_id(self) -> int | None:
+        """ID del manager marcado como yo (`es_yo`); None si aún no se ha leído."""
+        fila = self._con.execute("SELECT id FROM managers WHERE es_yo = 1").fetchone()
+        return fila["id"] if fila else None
+
+    def plantilla_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
+        """Última plantilla leída del manager hasta el corte: `jugadores` (IDs) y
+        `leido_en`. None si no hay ninguna."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT jugador_id, leido_en FROM plantillas_snapshot "
+            "WHERE manager_id = ? AND leido_en <= ? AND fecha = (SELECT MAX(fecha) "
+            "FROM plantillas_snapshot WHERE manager_id = ? AND leido_en <= ?) "
+            "ORDER BY jugador_id",
+            (manager_id, ts, manager_id, ts),
+        ).fetchall()
+        if not filas:
+            return None
+        return {
+            "jugadores": [f["jugador_id"] for f in filas],
+            "leido_en": datetime.fromisoformat(filas[0]["leido_en"]),
+        }
+
+    def saldo_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
+        """Último saldo leído del manager hasta el corte: `saldo` y `saldo_futuro`
+        (este puede ser None)."""
+        ts = _iso(fecha_corte)
+        fila = self._con.execute(
+            "SELECT saldo, saldo_futuro FROM saldo_snapshot "
+            "WHERE manager_id = ? AND leido_en <= ? ORDER BY fecha DESC LIMIT 1",
+            (manager_id, ts),
+        ).fetchone()
+        return None if fila is None else dict(fila)
+
+    def mercado_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Ofertas de la última lectura del mercado hasta el corte que siguen
+        abiertas (`fecha_cierre` > corte). Incluye `leido_en`."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT jugador_id, precio_salida, valor, vendedor_id, fecha_cierre, "
+            "leido_en FROM mercado_snapshot WHERE fecha_cierre > ? AND leido_en = "
+            "(SELECT MAX(leido_en) FROM mercado_snapshot WHERE leido_en <= ?) "
+            "ORDER BY fecha_cierre, jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "precio_salida": f["precio_salida"],
+                "valor": f["valor"],
+                "vendedor_id": f["vendedor_id"],
+                "fecha_cierre": datetime.fromisoformat(f["fecha_cierre"]),
+                "leido_en": datetime.fromisoformat(f["leido_en"]),
+            }
+            for f in filas
+        ]
+
+    def clasificacion_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Última clasificación leída hasta el corte: manager_id, puntos_totales,
+        es_yo y activo."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT c.manager_id, c.puntos_totales, m.es_yo, m.activo "
+            "FROM clasificacion_snapshot c JOIN managers m ON m.id = c.manager_id "
+            "WHERE c.leido_en <= ? AND c.fecha = (SELECT MAX(fecha) "
+            "FROM clasificacion_snapshot WHERE leido_en <= ?) ORDER BY c.manager_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "manager_id": f["manager_id"],
+                "puntos_totales": f["puntos_totales"],
+                "es_yo": bool(f["es_yo"]),
+                "activo": bool(f["activo"]),
+            }
+            for f in filas
+        ]
+
+    # --- Recomendaciones --------------------------------------------------------
+
+    def guardar_recomendaciones(
+        self,
+        recomendaciones: Iterable[Recomendacion],
+        fecha_corte: datetime,
+        inputs: dict,
+    ) -> None:
+        """Guarda las recomendaciones del día (`fecha` = día de Madrid del corte).
+        Idempotente: repetir el día rehace las de cada tipo que se guarda, salvo las
+        que ya tienen resultado evaluado."""
+        recomendaciones = list(recomendaciones)
+        dia = dia_madrid(fecha_corte).isoformat()
+        inputs_json = json.dumps(inputs, ensure_ascii=False)
+        with self._con:
+            for tipo in {r.tipo for r in recomendaciones}:
+                self._con.execute(
+                    "DELETE FROM recomendaciones WHERE fecha = ? AND tipo = ? "
+                    "AND id NOT IN (SELECT recomendacion_id "
+                    "FROM resultado_recomendaciones)",
+                    (dia, tipo),
+                )
+            self._con.executemany(
+                "INSERT INTO recomendaciones (fecha, tipo, jugador_id, accion, "
+                "importe, score, explicacion_json, inputs_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        dia,
+                        r.tipo,
+                        r.jugador_id,
+                        r.accion,
+                        r.importe,
+                        r.score,
+                        json.dumps(
+                            [
+                                {"descripcion": f.descripcion, "aporte": f.aporte}
+                                for f in r.factores
+                            ],
+                            ensure_ascii=False,
+                        ),
+                        inputs_json,
+                    )
+                    for r in recomendaciones
+                ],
+            )
