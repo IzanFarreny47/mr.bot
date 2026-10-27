@@ -25,6 +25,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "mercado",
         "tendencia_umbrales_pct_dia",
         "disponibilidad",
+        "puntos_esperados",
         "clausulas",
         "horarios",
         "notificaciones",

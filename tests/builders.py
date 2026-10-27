@@ -19,6 +19,7 @@ from core.models import (
     PartidoProximo,
     PuntosJornada,
 )
+from logic.features import Features, FeaturesJugador, MediaPosicion
 
 BASE = datetime(2026, 9, 1, tzinfo=UTC)
 CORTE = datetime(2026, 10, 18, 12, tzinfo=UTC)  # jornadas 1-7 terminadas
@@ -69,6 +70,72 @@ _VALORES_1 = [
     (date(2026, 10, 17), 2_700_000),
     (date(2026, 10, 18), 2_800_000),
 ]
+
+
+CONFIG_MODELOS = {
+    "horizonte_jornadas": 4,
+    "descuento_jornadas": 0.85,
+    "disponibilidad": {
+        "factor_duda": 0.5,
+        "factor_vuelta_lesion": 0.6,
+        "jornadas_vuelta_lesion": 2,
+        "pesos": {"alineacion": 0.5, "titularidades": 0.3, "minutos": 0.2},
+        "p_titular_sin_datos": 0.3,
+        "p_entra_banquillo_defecto": 0.3,
+        "minutos_titular": 82,
+        "minutos_suplente": 22,
+        "confianza_sin_fuente": 0.7,
+        "dias_validez_fuente": 2,
+        "jornadas_confianza_plena": 5,
+        "confianza_minima": 0.2,
+    },
+    "puntos_esperados": {
+        "prior_partidos": 5,
+        "peso_forma": 0.5,
+        "forma_min": 0.6,
+        "forma_max": 1.4,
+        "puntos_minimos": -3,
+        "partidos_confianza_plena": 8,
+    },
+}
+
+
+def features_jugador(**cambios) -> FeaturesJugador:
+    """Un delantero con historial normal (10 jornadas, titular fijo); `cambios`
+    sobrescribe cualquier campo."""
+    base = {
+        "jugador_id": 1,
+        "nombre": "Delantero",
+        "posicion": "DEL",
+        "equipo_id": 10,
+        "jornadas_equipo": 10,
+        "partidos": 10,
+        "titularidades": 9,
+        "media_jornada": 5.0,
+        "media_partido": 5.0,
+        "ewma": 5.0,
+        "desviacion": 3.0,
+        "pct_jugo_ult": 1.0,
+        "pct_titular_ult": 0.8,
+        "pct_minutos_ult": 0.8,
+    }
+    return FeaturesJugador(**{**base, **cambios})
+
+
+def contexto(
+    jugadores=(), *, fecha_externa: date | None = date(2026, 10, 18), **cambios
+) -> Features:
+    """Contexto con medias por posición (DEL 4, desviación 3) y datos externos de
+    hoy (CORTE) por defecto."""
+    base = {
+        "fecha_corte": CORTE,
+        "jugadores": {j.jugador_id: j for j in jugadores},
+        "medias_posicion": {"DEL": MediaPosicion(4.0, 3.0, 20, 200)},
+        "fuerza_rival": {},
+        "factor_local": {},
+        "fecha_datos_externos": fecha_externa,
+    }
+    return Features(**{**base, **cambios})
 
 
 def inicio(k: int) -> datetime:

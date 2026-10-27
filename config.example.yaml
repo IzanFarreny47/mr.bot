@@ -89,11 +89,29 @@ tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
   baja: -0.8
   bajada_picado: -3.0
 
-disponibilidad:
-  umbral_alinear: 0.6
-  factor_duda: 0.5
-  factor_vuelta_lesion: 0.6
-  factor_europa: 0.85
+disponibilidad:                # M1 (logic/availability.py)
+  umbral_alinear: 0.6          # P(juega) mínima para recomendar alinearlo
+  factor_duda: 0.5             # P(disponible) si la fuente dice "duda" y no da porcentaje
+  factor_vuelta_lesion: 0.6    # multiplica P(titular) en las primeras jornadas tras una lesión
+  jornadas_vuelta_lesion: 2    # cuántas jornadas dura ese efecto
+  factor_europa: 0.85          # sin datos de partidos europeos todavía: no se usa
+  pesos: {alineacion: 0.5, titularidades: 0.3, minutos: 0.2}  # P(titular); se renormalizan si falta alguna señal
+  p_titular_sin_datos: 0.3     # jugador sin historial ni alineación probable
+  p_entra_banquillo_defecto: 0.3  # P(juega | no es titular) si no se puede estimar
+  minutos_titular: 82          # minutos esperados de un titular
+  minutos_suplente: 22         # minutos esperados de quien entra desde el banquillo
+  confianza_sin_fuente: 0.7    # multiplica la confianza sin datos externos recientes
+  dias_validez_fuente: 2       # días máximos de antigüedad de los datos externos
+  jornadas_confianza_plena: 5  # jornadas de historial para confianza plena
+  confianza_minima: 0.2
+
+puntos_esperados:              # M2 (logic/expected_points.py)
+  prior_partidos: 5            # partidos "ficticios" con la media de la posición
+  peso_forma: 0.5              # cuánto mueve la forma reciente (EWMA / media) la media
+  forma_min: 0.6               # límites del cociente de forma
+  forma_max: 1.4
+  puntos_minimos: -3           # suelo de la distribución de puntos de una jornada
+  partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 clausulas:
   umbral_beneficio_ataque: 1500000
