@@ -13,19 +13,140 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "api",
         "backfill",
         "recogida",
+        "fuentes",
         "liga",
         "venta",
+        "saldo",
+        "ofertas",
         "horizonte_jornadas",
         "descuento_jornadas",
         "ewma_alpha",
+        "features",
         "precio_punto",
+        "alineacion",
+        "reglas",
         "riesgo",
         "mercado",
+        "rivales",
         "tendencia_umbrales_pct_dia",
         "disponibilidad",
+        "puntos_esperados",
+        "tendencia_valor",
         "clausulas",
         "horarios",
         "notificaciones",
     }
     assert secciones <= config.keys()
     assert config["liga"]["capitan"][-1] == {"valor_max": None, "mult": 1.5}
+    assert config["liga"]["jornadas_temporada"] == 38
+    assert config["precio_punto"].keys() == {
+        "valor_competitivo",
+        "rampa_jornadas",
+        "valor_dinero_final",
+        "multiplicador_si_cerca_lider",
+        "distancia_cerca_lider",
+    }
+    assert config["alineacion"].keys() == {"capitan_min_p_juega", "alternativas"}
+    assert config["reglas"].keys() == {"horas_max_datos"}
+    assert (
+        config["precio_punto"]["valor_competitivo"] + config["liga"]["dinero_por_punto"]
+        == 250_000
+    )
+
+
+def test_config_example_tiene_los_parametros_de_mercado_de_d1():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["mercado"].keys() >= {
+        "margen_seguridad",
+        "reserva_minima",
+        "max_exposicion_jugador",
+        "sobrepago_rival_por_defecto",
+        "top_n_informe",
+        "dispersion_pujas_rivales",
+        "p_sin_pujas",
+        "paso_puja",
+        "umbral_compra_clara",
+        "umbral_interesante",
+        "umbral_confianza",
+        "recorte_confianza",
+        "umbral_ep_puntuar",
+        "umbral_revalorizacion",
+        "umbral_titular_vuelta",
+        "margen_calendario",
+    }
+
+
+def test_config_example_tiene_los_parametros_de_d2_y_d6():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["venta"].keys() == {
+        "liquidez_permanente",
+        "factor_precio_juego",
+        "umbral_venta",
+        "umbral_bajada",
+        "umbral_titularidad",
+        "umbral_ep_prescindible",
+        "max_ventas_plan",
+        "candidatos_plan",
+    }
+    assert config["saldo"].keys() == {"mercados_aviso"}
+
+
+def test_config_example_tiene_los_parametros_de_d5():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["ofertas"] == {
+        "umbral_aceptar": 0,
+        "factor_trueque": 0.9,
+        "factor_rival_directo": 0.3,
+        "prima_minima": 0.10,
+        "umbral_sugerir": 1_000_000,
+        "max_sugerencias": 3,
+    }
+
+
+def test_config_example_tiene_los_parametros_de_m4_y_d4():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["riesgo"].keys() == {
+        "lambda",
+        "pesos",
+        "volatilidad_ref",
+        "extra_techo",
+    }
+    assert config["riesgo"]["pesos"].keys() == {
+        "lesion",
+        "rol",
+        "valor",
+        "clausula",
+        "salida",
+    }
+    assert config["clausulas"].keys() == {
+        "umbral_beneficio_ataque",
+        "bonus_rival_directo",
+        "dias_historial",
+        "factor_valor_rival",
+        "pendiente_atractivo",
+        "dias_horizonte",
+        "pasos_blindaje_tras_robo",
+    }
+    assert config["liga"].keys() >= {
+        "proteccion_clausula_dias",
+        "clausulazos_recibidos_max_dia",
+        "clausulazos_hechos_max_dia",
+        "clausula_multiplicadores",
+        "clausula_coste_paso",
+        "clausula_minima",
+    }
+
+
+def test_config_example_tiene_los_parametros_de_m5():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["rivales"].keys() == {
+        "prior_compras",
+        "franjas_valor",
+        "dias_actividad",
+        "necesidad_base",
+        "q_base",
+        "q_max",
+        "peso_necesidad",
+        "distancia_rival_directo",
+        "factor_defensivo",
+    }

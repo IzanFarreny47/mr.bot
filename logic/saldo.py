@@ -1,0 +1,163 @@
+"""D6: gestión de saldo (plan C.4). Pura.
+
+Saldo negativo al empezar la jornada = 0 puntos, así que el saldo proyectado cuenta
+todas las pujas recomendadas como ganadas (son ciegas). Si queda negativo, alerta
+urgente con un plan de venta (`ventas.vender_para`); si queda bajo la reserva, aviso.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, time, timedelta
+from typing import TYPE_CHECKING
+
+from core.tiempo import MADRID, dia_madrid
+from logic.features import Features, Situacion
+from logic.formato import euros
+from logic.tipos import Factor, Recomendacion
+from logic.valuation import PerfilJugador, PrecioPunto
+from logic.ventas import PlanVenta, vender_para
+
+if TYPE_CHECKING:
+    from logic.plan import PlanDia
+
+
+@dataclass(frozen=True, slots=True)
+class ResultadoSaldo:
+    recomendaciones: tuple[Recomendacion, ...]  # tipo "saldo"
+    planes_venta: tuple[PlanVenta, ...]  # vacío si no hace falta vender
+    inputs: dict
+
+
+def mercados_antes_de_jornada(
+    fecha_corte: datetime, inicio_jornada: datetime, config: dict
+) -> int:
+    """Cuántos mercados (`horarios.mercados`, hora de Madrid) hay después de
+    `fecha_corte` y antes de `inicio_jornada` (el de la hora del corte ya pasó)."""
+    horas = [time.fromisoformat(h) for h in config["horarios"]["mercados"]]
+    dia = dia_madrid(fecha_corte)
+    ultimo = dia_madrid(inicio_jornada)
+    total = 0
+    while dia <= ultimo:
+        for hora in horas:
+            momento = datetime.combine(dia, hora, tzinfo=MADRID)
+            if fecha_corte < momento < inicio_jornada:
+                total += 1
+        dia += timedelta(days=1)
+    return total
+
+
+def _plan_a_dict(plan: PlanVenta) -> dict:
+    return {
+        "jugadores": list(plan.jugadores),
+        "ingreso": plan.ingreso,
+        "perdida_ep_h": plan.perdida_ep_h,
+        "valor_futuro_perdido": plan.valor_futuro_perdido,
+        "suficiente": plan.suficiente,
+    }
+
+
+def gestionar_saldo(
+    situacion: Situacion,
+    perfiles: dict[int, PerfilJugador],
+    features: Features,
+    precio: PrecioPunto,
+    config: dict,
+    plan: PlanDia,
+) -> ResultadoSaldo:
+    """El saldo al empezar la jornada sale del `plan`: el saldo futuro (o el actual)
+    menos TODAS las pujas, como si se ganaran todas, más las ofertas que se aceptan y
+    menos las cláusulas (clausulazos y blindajes). Blindar puede usar la reserva, así
+    que el aviso de reponerla se calcula sin los blindajes (el saldo negativo, con
+    todo). Los jugadores que ya se van (`plan.salen`) no pueden entrar otra vez en el
+    plan de venta de emergencia."""
+    proyectado = plan.saldo_jornada
+    reserva = plan.reserva
+    inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
+    mercados = (
+        mercados_antes_de_jornada(situacion.fecha_corte, inicio, config)
+        if inicio is not None
+        else None
+    )
+    inputs = {
+        "saldo": situacion.saldo,
+        "saldo_futuro": situacion.saldo_futuro,
+        "pujas": plan.pujas,
+        "ofertas_aceptadas": plan.ofertas_aceptadas,
+        "clausulas": plan.gasto_clausulas,
+        "blindajes": plan.blindajes,
+        "saldo_proyectado": proyectado,
+        "reserva_minima": reserva,
+        "mercados_antes_de_jornada": mercados,
+        "plan": [],
+        "alertas": [],
+    }
+    if situacion.saldo is None and situacion.saldo_futuro is None:
+        aviso = "No se conoce tu saldo: no se puede comprobar el de la jornada"
+        inputs["alertas"] = [aviso]
+        return ResultadoSaldo((), (), inputs)
+
+    alertas: list[str] = []
+    recomendaciones: list[Recomendacion] = []
+    venta: list[PlanVenta] = []
+    if proyectado < 0:
+        texto = (
+            f"URGENTE: tu saldo al empezar la jornada sería {euros(proyectado)} y "
+            "con saldo negativo no puntúas"
+        )
+        if mercados is not None and mercados <= config["saldo"]["mercados_aviso"]:
+            texto += ". " + (
+                "Último mercado antes de la jornada: actúa hoy"
+                if mercados
+                else "Ya no queda ningún mercado antes de la jornada: actúa hoy"
+            )
+        alertas.append(texto)
+        # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
+        sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
+        venta = vender_para(
+            reserva, sin_pujas, perfiles, features, precio, config, plan.salen
+        )
+        mejor = venta[0]
+        factores = [Factor(texto, float(proyectado)), *mejor.factores]
+        recomendaciones.append(
+            Recomendacion(
+                tipo="saldo",
+                accion="cubrir_saldo",
+                jugador_id=None,
+                importe=proyectado,
+                score=float(-proyectado),
+                confianza=1.0,
+                factores=tuple(factores),
+                detalle={
+                    "urgente": True,
+                    "saldo_proyectado": proyectado,
+                    "mercados_antes_de_jornada": mercados,
+                    "plan": _plan_a_dict(mejor),
+                },
+            )
+        )
+    elif (sin_blindajes := proyectado + plan.blindajes) < reserva:
+        texto = (
+            f"Tu saldo al empezar la jornada sería {euros(sin_blindajes)}, por debajo "
+            f"de la reserva mínima ({euros(reserva)})"
+        )
+        alertas.append(texto)
+        recomendaciones.append(
+            Recomendacion(
+                tipo="saldo",
+                accion="reponer_reserva",
+                jugador_id=None,
+                importe=sin_blindajes,
+                score=float(reserva - sin_blindajes),
+                confianza=1.0,
+                factores=(Factor(texto, float(sin_blindajes - reserva)),),
+                detalle={
+                    "urgente": False,
+                    "saldo_proyectado": sin_blindajes,
+                    "mercados_antes_de_jornada": mercados,
+                },
+            )
+        )
+    inputs["plan"] = [_plan_a_dict(p) for p in venta]
+    inputs["alertas"] = list(alertas)
+    return ResultadoSaldo(tuple(recomendaciones), tuple(venta), inputs)

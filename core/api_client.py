@@ -21,12 +21,16 @@ from bs4 import BeautifulSoup
 from core.models import (
     POSICIONES,
     Alineacion,
+    EquipoLaLiga,
+    EstadisticasJornada,
     EventoLiga,
     JugadorCatalogo,
     JugadorDetalle,
     JugadorPlantilla,
     Manager,
     OfertaMercado,
+    OfertaRecibida,
+    PartidoProximo,
     Plantilla,
     PuntosJornada,
     ResultadoJornada,
@@ -146,9 +150,18 @@ class MisterClient:
     # --- Peticiones -----------------------------------------------------------
 
     def _request(
-        self, metodo: str, ruta: str, datos: dict[str, Any] | None = None
-    ) -> requests.Response:
-        """Única salida a la red: pausa, tope, reintentos y errores."""
+        self,
+        metodo: str,
+        ruta: str,
+        datos: dict[str, Any] | None = None,
+        *,
+        sin_datos: tuple[int, ...] = (),
+    ) -> requests.Response | None:
+        """Única salida a la red: pausa, tope, reintentos y errores.
+
+        Los códigos de `sin_datos` son respuestas normales de "no hay nada que
+        dar" (sin reintentos): devuelven None en vez de ContratoRoto.
+        """
         fallo = ""
         for intento in range(self._reintentos + 1):
             if self._peticiones >= self._max_peticiones:
@@ -169,6 +182,8 @@ class MisterClient:
                 fallo = type(e).__name__
             else:
                 codigo = r.status_code
+                if codigo in sin_datos:
+                    return None
                 if codigo in (401, 403):
                     raise TokenCaducado(f"{ruta}: HTTP {codigo}")
                 if 300 <= codigo < 400:  # Mister manda al login
@@ -191,9 +206,12 @@ class MisterClient:
         datos: dict[str, Any] | None = None,
         *,
         admite_fin: bool = False,
+        sin_datos: tuple[int, ...] = (),
     ) -> Any:
         self._sesion()
-        r = self._request("POST", ruta, datos or {})
+        r = self._request("POST", ruta, datos or {}, sin_datos=sin_datos)
+        if r is None:
+            return None
         try:
             cuerpo = r.json()
         except ValueError as e:
@@ -211,11 +229,19 @@ class MisterClient:
 
     # --- Métodos públicos -----------------------------------------------------
 
+    def get_equipos(self) -> list[EquipoLaLiga]:
+        """Equipos de LaLiga (de `_FG_cfg`, sin peticiones extra)."""
+        return _con_contrato("equipos", _parsear_equipos, self._sesion()["teams"])
+
     def get_saldo(self) -> Saldo:
         return _con_contrato("saldo", _parsear_saldo, self._pedir_json("/ajax/balance"))
 
     def get_mercado(self) -> list[OfertaMercado]:
         return _con_contrato("mercado", _parsear_mercado, self._pedir_html("/market"))
+
+    def get_ofertas_recibidas(self) -> list[OfertaRecibida]:
+        datos = self._pedir_json("/ajax/sw/offers-received", {"post": ""})
+        return _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, datos)
 
     def get_clasificacion(self) -> list[Manager]:
         html = self._pedir_html("/standings")
@@ -242,6 +268,24 @@ class MisterClient:
             "/ajax/sw/players", {"post": "players", "id": jugador_id, "comments": 0}
         )
         return _con_contrato("ficha de jugador", _parsear_jugador, datos)
+
+    def get_estadisticas_jornada(
+        self, jugador_id: int, jornada_id: int
+    ) -> EstadisticasJornada | None:
+        """None si el jugador no jugó esa jornada (Mister responde HTTP 400) o si el
+        partido se aplazó (`status: "postponed"`, con `points: "-"`)."""
+        datos = self._pedir_json(
+            "/ajax/player-gameweek",
+            {"id_gameweek": jornada_id, "id_player": jugador_id},
+            sin_datos=(400,),
+        )
+        if datos is None or (
+            isinstance(datos, dict) and datos.get("status") == "postponed"
+        ):
+            return None
+        return _con_contrato(
+            "estadísticas de jornada", _parsear_estadisticas_jornada, datos
+        )
 
     def get_todos_los_jugadores(self) -> list[JugadorCatalogo]:
         """Catálogo completo de LaLiga en Mister, paginando de 50 en 50."""
@@ -375,6 +419,37 @@ def _parsear_mercado(html: str) -> list[OfertaMercado]:
     return ofertas
 
 
+def _parsear_oferta_recibida(o: dict) -> OfertaRecibida:
+    trueque = o["barter"] or ()
+    if isinstance(trueque, dict):
+        trueque = trueque.values()
+    caduca = o["expiration_date"]
+    return OfertaRecibida(
+        oferta_id=int(o["id_bid"]),
+        jugador_id=int(o["id"]),
+        ofertante_id=int(o["id_uc"]),
+        importe=_euros(o["bid"]),
+        tipo=o["type"],
+        dias_cesion=int(o["days"] or 0),
+        # Ids sueltos o jugadores completos, según venga.
+        trueque=tuple(int(j["id"] if isinstance(j, dict) else j) for j in trueque),
+        estado=o["bid_status"],
+        publica=int(o["public"]) == 1,
+        caduca=_fecha_mister(caduca) if caduca else None,
+    )
+
+
+def _parsear_ofertas_recibidas(datos: dict) -> list[OfertaRecibida]:
+    ofertas = []
+    # PHP devuelve [] en vez de {} si no hay ninguna.
+    for jugador in (datos["offers"] or {}).values():
+        # La lista trae todas las ofertas por ese jugador; si viniera vacía, vale
+        # la principal, que lleva las mismas claves.
+        for o in jugador.get("offers") or [jugador]:
+            ofertas.append(_parsear_oferta_recibida(o))
+    return ofertas
+
+
 def _filas_clasificacion(panel) -> list[tuple[int, Any]]:
     filas = []
     for a in panel.select('a[href^="users/"]'):
@@ -438,6 +513,7 @@ def _parsear_jugador_plantilla(p: dict) -> JugadorPlantilla:
         escudo=bool(p["shield"]),
         origen=p["transfer_origin"],
         en_venta=p["id_market"] is not None,
+        clausula_paso=int(p.get("default") or 0),
     )
 
 
@@ -477,6 +553,26 @@ def _parsear_plantilla(datos: dict) -> Plantilla:
     )
 
 
+def _parsear_equipos(datos: dict) -> list[EquipoLaLiga]:
+    return [
+        EquipoLaLiga(int(e["id"]), e["name"], bool(e["active"]))
+        for e in datos.values()
+        if int(e["id"]) != 0  # el 0 es "void"
+    ]
+
+
+def _parsear_proximo_partido(datos: dict, jugador_id: int) -> PartidoProximo | None:
+    p = (datos.get("next_match") or {}).get(str(jugador_id))
+    if not p:
+        return None
+    return PartidoProximo(
+        jornada_id=int(p["id_gameweek"]),
+        local_id=int(p["id_home"]),
+        visitante_id=int(p["id_away"]),
+        fecha=datetime.fromtimestamp(int(p["date"]["ts"]), UTC),
+    )
+
+
 def _parsear_jugador(datos: dict) -> JugadorDetalle:
     p = datos["player"]
     lesion = p["injury"].get("description") if isinstance(p["injury"], dict) else None
@@ -497,16 +593,65 @@ def _parsear_jugador(datos: dict) -> JugadorDetalle:
             (_fecha_es(v["date"]), _euros(v["value"]))
             for v in datos["values_chart"]["points"]
         ),
-        puntos_jornadas=tuple(
-            PuntosJornada(
-                jornada_id=int(j["id"]),
-                numero=int(j["number"]),
-                puntos=None
-                if j["points"]["points"] is None
-                else int(j["points"]["points"]),
-            )
-            for j in datos["points"]
+        puntos_jornadas=tuple(_parsear_puntos_jornada(j) for j in datos["points"]),
+        proximo_partido=_parsear_proximo_partido(datos, int(p["id"])),
+    )
+
+
+def _parsear_puntos_jornada(j: dict) -> PuntosJornada:
+    # Sin minutos: titular = jugó sin entrar desde el banquillo ("sub_in").
+    puntos = j["points"]["points"]
+    eventos = tuple(j["events"] or ())
+    return PuntosJornada(
+        jornada_id=int(j["id"]),
+        numero=int(j["number"]),
+        puntos=None if puntos is None else int(puntos),
+        equipo_jugo=bool(j["teamPlayed"]),
+        titular=puntos is not None and "sub_in" not in eventos,
+        sustituido="sub_out" in eventos,
+        eventos=eventos,
+        rival_id=_id_o_none(j["rivalId"]),
+        lesionado=bool(j["injury"]),
+        inicio=_fecha_mister(j["startDate"]) if j.get("startDate") else None,
+        fin=_fecha_mister(j["endDate"]) if j.get("endDate") else None,
+    )
+
+
+def _goles(valor) -> int | None:
+    """Mister da "-" en vez de goles en partidos aplazados o suspendidos."""
+    return int(valor) if str(valor).lstrip("-").isdigit() else None
+
+
+def _parsear_estadisticas_jornada(datos: dict) -> EstadisticasJornada:
+    # `stats` llega como texto JSON; vacío o nulo si no hay detalle.
+    stats = json.loads(datos["stats"]) if datos["stats"] else {}
+    if not isinstance(stats, dict):
+        raise ValueError("`stats` no es un objeto")
+    nota = stats.get("rating")
+    if nota is None:
+        nota = datos["mainProvider"]["rating"]
+    local_id, visitante_id = int(datos["id_home"]), int(datos["id_away"])
+    equipo_id = int(datos["match_team_id"])
+    # En jornadas antiguas de jugadores que aún no estaban en Mister falta "value".
+    puntos, valor = datos["points"], datos.get("value")
+    return EstadisticasJornada(
+        jugador_id=int(datos["id_player"]),
+        jornada_id=int(datos["id_gameweek"]),
+        partido_id=int(datos["id_match"]),
+        equipo_id=equipo_id,
+        rival_id=visitante_id if equipo_id == local_id else local_id,
+        local=equipo_id == local_id,
+        goles_favor=_goles(
+            datos["goals_home" if equipo_id == local_id else "goals_away"]
         ),
+        goles_contra=_goles(
+            datos["goals_away" if equipo_id == local_id else "goals_home"]
+        ),
+        puntos=None if puntos is None else int(puntos),
+        valor_inicio=None if valor is None else _euros(valor),
+        minutos=int(stats.get("minutesPlayed") or 0),
+        nota=None if nota is None else float(nota),
+        estadisticas=stats,
     )
 
 

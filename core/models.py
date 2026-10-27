@@ -50,6 +50,7 @@ class JugadorPlantilla:
     escudo: bool
     origen: str | None  # cómo llegó: None (mercado), "clause" (clausulazo), ...
     en_venta: bool
+    clausula_paso: int = 0  # pasos subidos (`default`): cláusula = floor × mult[paso]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +86,46 @@ class Manager:
 class PuntosJornada:
     jornada_id: int
     numero: int
-    puntos: int | None  # None si aún no se ha jugado
+    puntos: int | None  # None si no jugó o la jornada no se ha jugado
+    equipo_jugo: bool = False  # su equipo ya jugó esa jornada
+    titular: bool = False
+    sustituido: bool = False  # salió del campo antes del final
+    eventos: tuple[str, ...] = ()  # tal cual Mister: "goal", "sub_in", "yellow"...
+    rival_id: int | None = None
+    lesionado: bool = False
+    inicio: datetime | None = None  # `startDate` de la jornada (UTC)
+    fin: datetime | None = None  # `endDate` de la jornada (UTC)
+
+    @property
+    def jugo(self) -> bool:
+        return self.puntos is not None
+
+
+@dataclass(frozen=True, slots=True)
+class EstadisticasJornada:
+    """Lo que Mister da de un jugador en una jornada en que jugó (SofaScore)."""
+
+    jugador_id: int
+    jornada_id: int
+    partido_id: int
+    equipo_id: int
+    rival_id: int
+    local: bool
+    goles_favor: int | None  # None si Mister da "-" (partido aplazado o suspendido)
+    goles_contra: int | None
+    puntos: int | None
+    valor_inicio: int | None  # valor al empezar la jornada (fija el multiplicador)
+    minutos: int
+    nota: float | None
+    estadisticas: dict[str, float]  # `stats` tal cual: totalPass, keyPass, ...
+
+
+@dataclass(frozen=True, slots=True)
+class PartidoProximo:
+    jornada_id: int
+    local_id: int
+    visitante_id: int
+    fecha: datetime
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +144,7 @@ class JugadorDetalle:
     clausula: int
     historico_valor: tuple[tuple[date, int], ...]
     puntos_jornadas: tuple[PuntosJornada, ...]
+    proximo_partido: PartidoProximo | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,3 +197,53 @@ class EventoLiga:
     def fecha_efectiva(self) -> datetime:
         """Cuándo aparece en el feed: `final_date` (su orden) o, si no, `created`."""
         return self.fecha_final or self.fecha
+
+
+@dataclass(frozen=True, slots=True)
+class OfertaRecibida:
+    """Oferta directa de otro manager por un jugador mío (`offers-received`)."""
+
+    oferta_id: int  # id_bid
+    jugador_id: int
+    ofertante_id: int  # id_uc de quien ofrece
+    importe: int
+    tipo: str  # "normal", ... (tal cual lo da Mister)
+    dias_cesion: int  # 0 si no es una cesión
+    trueque: tuple[int, ...]  # jugadores suyos que da a cambio (`barter`)
+    estado: str  # `bid_status`: "pending", ...
+    publica: bool  # False: oferta directa; True: puja del mercado
+    caduca: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class EquipoLaLiga:
+    equipo_id: int
+    nombre: str
+    activo: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EstadoExterno:
+    """Lesión, duda, sanción o recuperación de un jugador, tal cual la da la fuente."""
+
+    fuente: str
+    id_externo: str  # slug del jugador en la fuente
+    nombre: str
+    equipo_externo: str  # slug del equipo en la fuente
+    estado: str  # "lesion" | "duda" | "disponible" | "sancion"
+    probabilidad: float | None = None  # de jugar, entre 0 y 1
+    detalle: str | None = None
+    desde: str | None = None
+    vuelta: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class AlineacionExterna:
+    """Un jugador del once o del banquillo probable de un partido."""
+
+    fuente: str
+    partido_externo: str  # "<id>-<slug>" del partido
+    id_externo: str
+    equipo_externo: str
+    rol: str  # "titular" | "suplente"
+    probabilidad: float | None = None

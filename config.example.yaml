@@ -13,10 +13,20 @@ api:                           # ritmo con Mister (B, Fase 2)
 backfill:                      # descarga inicial del histórico (python main.py backfill)
   pausa_min_s: 2.0
   pausa_max_s: 4.0
-  max_peticiones: 700          # ~535 fichas + catálogo; se reanuda si se corta
+  max_peticiones: 4000         # ~535 fichas + ~3.100 estadísticas de la temporada; se reanuda si se corta
 
 recogida:                      # pasada diaria (python main.py recoger)
   max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
+  max_estadisticas: 60         # estadísticas por jornada por ejecución (~300 por jornada de LaLiga)
+
+fuentes:                       # fuentes externas opcionales (el bot funciona sin ellas)
+  futbolfantasy:
+    activa: true
+    alineaciones: true         # 1 petición por partido de la jornada (~10)
+    pausa_s: 4
+    user_agent: "mister-bot/0.1 (bot personal de solo lectura; pocas peticiones al dia)"
+  mapeo:
+    umbral_similitud: 0.85     # emparejamiento aproximado de nombres (0-1)
 
 liga:                          # reglas de la liga (A.10); otros usuarios las cambian
   managers: 8
@@ -36,33 +46,93 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   clausula_minima: 1000000       # confirmado; floor mínimo = clausula_minima / 1,5
   clausula_reembolso_bajada: 0.5  # bajar la cláusula devuelve la mitad del coste del paso (confirmado)
   saldo_negativo_sin_puntos: true
+  jornadas_temporada: 38         # jornadas de la temporada de LaLiga
   reinicio_jornada: 16           # aproximada (por decidir): se reinicia todo (puntos, dinero, equipos); null si no hay
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 
-venta:
+venta:                         # D2 (logic/ventas.py)
   liquidez_permanente: true    # tener siempre prescindibles en el mercado
+  factor_precio_juego: 1.0     # el juego puja ≈ el valor del jugador
+  umbral_venta: 300000         # ganancia (€) para recomendar vender
+  umbral_bajada: 0.03          # bajada esperada en 7 días que cuenta como señal
+  umbral_titularidad: 0.4      # P(titular) por debajo: señal de pérdida de rol
+  umbral_ep_prescindible: 0.5  # pts extra en mi once (horizonte) por debajo: prescindible
+  max_ventas_plan: 4           # "vender para conseguir X": como mucho tantos jugadores
+  candidatos_plan: 12          # ... elegidos entre los de menor aporte a mi once
+
+saldo:                         # D6 (logic/saldo.py)
+  mercados_aviso: 1            # con este número de mercados (o menos) antes de la jornada, alerta urgente
+
+ofertas:                       # D5 (logic/ofertas.py)
+  umbral_aceptar: 0            # margen mínimo (€) para recomendar aceptar
+  factor_trueque: 0.9          # un jugador a cambio vale algo menos que su valor en dinero
+  factor_rival_directo: 0.3    # coste extra de reforzar a un rival directo (por punto que le das)
+  prima_minima: 0.10           # ofertas a rivales: por encima de su valor, para que acepten
+  umbral_sugerir: 1000000      # beneficio mínimo (€) para sugerir una oferta a un rival
+  max_sugerencias: 3
 
 horizonte_jornadas: 4          # H
 descuento_jornadas: 0.85       # γ
 ewma_alpha: 0.4
 
-precio_punto:
-  base: 100000                 # = dinero_por_punto de la liga
-  valor_competitivo: 150000    # extra por punto con perfil ganar_liga (calibrar)
-  multiplicador_final_temporada: 2.0
-  multiplicador_si_cerca_lider: 1.5
+features:                      # variables del motor (logic/features.py)
+  ventanas: [3, 5]             # medias de las últimas N jornadas
+  dias_volatilidad: 14         # ventana de la volatilidad del valor
+  min_partidos_media_posicion: 3
+  suavizado_rival: 20          # partidos "ficticios" con la media de la posición
+  estadisticas:                # de SofaScore, por 90 minutos
+    [expectedGoals, expectedAssists, keyPass, bigChanceCreated, onTargetScoringAttempt,
+     duelWon, totalTackle, interceptionWon, accuratePass, saves, goalsPrevented]
 
-riesgo:
-  lambda: 0.3
-  pesos: {lesion: 0.3, rol: 0.3, valor: 0.2, clausula: 0.1, salida: 0.1}
+precio_punto:                  # € que vale 1 punto esperado para mí (plan C.3)
+  valor_competitivo: 150000    # + liga.dinero_por_punto (100.000) = 250.000 €/punto (acordado)
+  rampa_jornadas: 3            # jornadas antes del reinicio y del final en que el dinero pierde valor
+  valor_dinero_final: 0.1      # en la última jornada de cada mitad, 1 € sobrante vale 0,1 €
+  multiplicador_si_cerca_lider: 1.5
+  distancia_cerca_lider: 30    # puntos (o menos) por detrás del líder
+
+alineacion:                    # D3 (logic/optimizer.py)
+  capitan_min_p_juega: 0.7     # P(jugar) mínima para ser capitán (x3 sobre alguien dudoso es una apuesta grande)
+  alternativas: 2              # onces alternativos que se muestran además del mejor
+
+reglas:                        # guardarraíles (logic/rules.py)
+  horas_max_datos: 30          # si los datos de la liga son más viejos, no se recomienda
+
+riesgo:                        # M4 (logic/risk.py)
+  lambda: 0.3                  # D1: puja máxima × (1 − lambda × riesgo)
+  pesos: {lesion: 0.3, rol: 0.3, valor: 0.2, clausula: 0.1, salida: 0.1}  # se renormalizan sobre los componentes que aplican (sin datos de salida)
+  volatilidad_ref: 0.03        # volatilidad diaria que cuenta como riesgo de valor máximo
+  extra_techo: 0.3             # se suma al riesgo de valor si M3 marca techo probable
 
 mercado:
   margen_seguridad: 0.08
   reserva_minima: 2000000
   max_exposicion_jugador: 0.25
   sobrepago_rival_por_defecto: 0.08
-  top_n_informe: 8
+  top_n_informe: 8             # ofertas "no" que se muestran como contexto en el informe
+  dispersion_pujas_rivales: 0.10   # σ (log) de la puja rival sin datos (previo de M5 y modelo provisional)
+  p_sin_pujas: 0.25                # prob. de que ningún rival puje (solo el modelo provisional, sin rivales conocidos)
+  paso_puja: 10000                 # pujas en múltiplos de 10.000 €
+  umbral_compra_clara: 300000      # beneficio esperado (€) para 🟢
+  umbral_interesante: 50000        # beneficio esperado (€) para 🟡
+  umbral_confianza: 0.5            # por debajo, se recorta la puja máxima
+  recorte_confianza: 0.2
+  umbral_ep_puntuar: 1.0           # pts esperados extra en mi once (horizonte) para "puntuar"
+  umbral_revalorizacion: 0.05      # subida esperada en 7 días para "especulativa" (y caída desde el máximo para "vuelta_lesion")
+  umbral_titular_vuelta: 0.6       # fracción de titularidades previas para "vuelta_lesion"
+  margen_calendario: 0.05          # rivales del horizonte con fuerza ≥ 1 + esto: "calendario"
+
+rivales:                       # M5: competencia en las pujas (logic/rivals.py)
+  prior_compras: 5             # compras "ficticias" con la media de la liga
+  franjas_valor: [1000000, 5000000, 15000000]   # límites de franja de precio (vacío = sin franjas)
+  dias_actividad: 21           # ventana de la actividad (compras por semana)
+  necesidad_base: 0.2          # necesidad de cualquier posición aunque la tenga cubierta
+  q_base: 0.35                 # prob. de que un rival medio puje por un jugador cualquiera
+  q_max: 0.9
+  peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
+  distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
+  factor_defensivo: 0.3        # cuánto vale para mí un punto que le quito a un rival directo
 
 tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
   subida_fuerte: 3.0
@@ -70,15 +140,56 @@ tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
   baja: -0.8
   bajada_picado: -3.0
 
-disponibilidad:
-  umbral_alinear: 0.6
-  factor_duda: 0.5
-  factor_vuelta_lesion: 0.6
-  factor_europa: 0.85
+disponibilidad:                # M1 (logic/availability.py)
+  umbral_alinear: 0.6          # P(juega) mínima para recomendar alinearlo
+  factor_duda: 0.5             # P(disponible) si la fuente dice "duda" y no da porcentaje
+  factor_vuelta_lesion: 0.6    # multiplica P(titular) en las primeras jornadas tras una lesión
+  jornadas_vuelta_lesion: 2    # cuántas jornadas dura ese efecto
+  factor_europa: 0.85          # sin datos de partidos europeos todavía: no se usa
+  pesos: {alineacion: 0.5, titularidades: 0.3, minutos: 0.2}  # P(titular); se renormalizan si falta alguna señal
+  p_titular_sin_datos: 0.3     # jugador sin historial ni alineación probable
+  p_entra_banquillo_defecto: 0.3  # P(juega | no es titular) si no se puede estimar
+  minutos_titular: 82          # minutos esperados de un titular
+  minutos_suplente: 22         # minutos esperados de quien entra desde el banquillo
+  confianza_sin_fuente: 0.7    # multiplica la confianza sin datos externos recientes
+  dias_validez_fuente: 2       # días máximos de antigüedad de los datos externos
+  jornadas_confianza_plena: 5  # jornadas de historial para confianza plena
+  confianza_minima: 0.2
 
-clausulas:
-  umbral_beneficio_ataque: 1500000
-  bonus_rival_directo: 500000
+puntos_esperados:              # M2 (logic/expected_points.py)
+  prior_partidos: 5            # partidos "ficticios" con la media de la posición
+  peso_forma: 0.5              # cuánto mueve la forma reciente (EWMA / media) la media
+  forma_min: 0.6               # límites del cociente de forma
+  forma_max: 1.4
+  puntos_minimos: -3           # suelo de la distribución de puntos de una jornada
+  partidos_confianza_plena: 8  # partidos jugados para confianza plena
+
+tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
+  # a, b, c y el efecto de la jornada: calibrados el 2026-10-27 con el histórico de valores
+  # (oct 2025 – oct 2026, 138k días-jugador) por mínimos cuadrados. R² = 0,05: el valor diario
+  # es muy ruidoso; M3 sirve para tendencias y señales, no para el céntimo de mañana.
+  peso_ayer: -0.26             # a: el salto de ayer se corrige en parte (calibrado)
+  peso_media_3d: 0.46          # b: la tendencia de 3 días sí continúa (calibrado)
+  peso_sorpresa: 0.0022        # c: +0,22 % por punto sobre lo esperado (calibrado)
+  peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
+  peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
+  dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)
+  decae_efecto_jornada: 0.9    # el efecto de la sorpresa se multiplica por esto cada día (calibrado)
+  amortiguacion: 0.85          # las rachas se frenan: cada día vale esto × el anterior
+  max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
+  techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo
+  suelo_dist_min: 0.05         # "suelo probable": a menos de esta fracción del mínimo
+  volatilidad_ref: 0.02        # volatilidad a la que la confianza baja a la mitad
+  confianza_pocos_datos: 0.5   # multiplica la confianza sin variación de 7 días
+
+clausulas:                     # D4 (logic/clausulas.py)
+  umbral_beneficio_ataque: 1500000  # beneficio (€) mínimo para recomendar clausular
+  bonus_rival_directo: 500000       # se suma al beneficio si el dueño es rival directo
+  dias_historial: 30           # días del feed con los que se mide la tasa de clausulazos
+  factor_valor_rival: 1.0      # cuánto vale para un rival cualquiera un punto esperado (× dinero_por_punto)
+  pendiente_atractivo: 4.0     # sigmoide del atractivo de una cláusula (valor para el rival frente a cláusula)
+  dias_horizonte: 7            # pérdida esperada de no blindar, en estos días
+  pasos_blindaje_tras_robo: 1  # blindaje previsto tras clausular, para no perderlo al día siguiente
 
 horarios:
   mercados: ["05:00", "17:00"]        # dos mercados al día

@@ -6,23 +6,33 @@ Dinero en euros enteros. Solo la librería estándar (sqlite3).
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.models import (
+    AlineacionExterna,
+    EquipoLaLiga,
+    EstadisticasJornada,
+    EstadoExterno,
     EventoLiga,
     JugadorCatalogo,
     JugadorDetalle,
     Manager,
     OfertaMercado,
+    OfertaRecibida,
     Plantilla,
     Traspaso,
 )
 from core.tiempo import dia_madrid
+
+if TYPE_CHECKING:
+    from logic.tipos import Recomendacion
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +45,10 @@ def _iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         raise ValueError("fecha sin zona horaria")
     return dt.astimezone(UTC).isoformat(timespec="seconds")
+
+
+def _fecha_o_none(texto: str | None) -> datetime | None:
+    return datetime.fromisoformat(texto) if texto else None
 
 
 def _marcas(leido_en: datetime) -> tuple[str, str]:
@@ -215,7 +229,149 @@ CREATE TABLE ejecuciones (
 )
 """
 
-MIGRACIONES: list[str] = [_MIGRACION_1]
+# Detalle por jornada de la ficha (Fase 4, paso 0a). Las fichas se marcan como
+# no leídas para que el siguiente backfill las baje otra vez y rellene el detalle.
+_MIGRACION_2 = """
+ALTER TABLE puntos_jornada ADD COLUMN jugo INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN sustituido INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN eventos TEXT;
+ALTER TABLE puntos_jornada ADD COLUMN rival_id INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN lesionado INTEGER;
+UPDATE jugadores SET ficha_leida_en = NULL
+"""
+
+# Fuentes externas y calendario (Fase 4, paso 0b). Las dos tablas que se recrean
+# estaban vacías (nunca se llenaron). Se guarda lo que da la fuente tal cual, para
+# no perder histórico de jugadores que aún no se han emparejado con Mister.
+_MIGRACION_3 = """
+DROP TABLE estado_jugador;
+DROP TABLE alineaciones_probables;
+CREATE TABLE estado_jugador (
+    fuente TEXT NOT NULL,
+    fecha TEXT NOT NULL,
+    id_externo TEXT NOT NULL,
+    equipo_externo TEXT NOT NULL,
+    nombre TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    probabilidad REAL,
+    detalle TEXT,
+    desde TEXT,
+    vuelta TEXT,
+    leido_en TEXT NOT NULL,
+    PRIMARY KEY (fuente, fecha, id_externo)
+);
+CREATE TABLE alineaciones_probables (
+    fuente TEXT NOT NULL,
+    fecha TEXT NOT NULL,
+    partido_externo TEXT NOT NULL,
+    id_externo TEXT NOT NULL,
+    equipo_externo TEXT NOT NULL,
+    rol TEXT NOT NULL,
+    probabilidad REAL,
+    leido_en TEXT NOT NULL,
+    PRIMARY KEY (fuente, fecha, partido_externo, id_externo)
+);
+CREATE TABLE mapeo_equipos (
+    fuente TEXT NOT NULL,
+    id_externo TEXT NOT NULL,
+    equipo_id INTEGER NOT NULL,
+    metodo TEXT NOT NULL,
+    actualizado_en TEXT NOT NULL,
+    PRIMARY KEY (fuente, id_externo)
+);
+CREATE TABLE mapeo_jugadores (
+    fuente TEXT NOT NULL,
+    id_externo TEXT NOT NULL,
+    jugador_id INTEGER NOT NULL,
+    metodo TEXT NOT NULL,
+    confianza REAL NOT NULL,
+    actualizado_en TEXT NOT NULL,
+    PRIMARY KEY (fuente, id_externo)
+);
+CREATE INDEX idx_mapeo_jugadores_jugador ON mapeo_jugadores (jugador_id);
+CREATE TABLE calendario (
+    jornada_id INTEGER NOT NULL,
+    jornada INTEGER,
+    equipo_id INTEGER NOT NULL,
+    rival_id INTEGER NOT NULL,
+    inicio TEXT,
+    local INTEGER,
+    PRIMARY KEY (jornada_id, equipo_id)
+);
+ALTER TABLE equipos_laliga ADD COLUMN activo INTEGER
+"""
+
+# Estadísticas por jornada (Fase 4, paso 0c). `jornadas` son globales de la
+# competición. `sin_datos = 1`: Mister dijo (HTTP 400) que no jugó esa jornada,
+# aunque `puntos_jornada` diga lo contrario; así no se vuelve a pedir.
+_MIGRACION_4 = """
+CREATE TABLE jornadas (
+    jornada_id INTEGER PRIMARY KEY,
+    numero INTEGER NOT NULL,
+    inicio TEXT,
+    fin TEXT
+);
+CREATE TABLE estadisticas_jornada (
+    jugador_id INTEGER NOT NULL,
+    jornada_id INTEGER NOT NULL,
+    partido_id INTEGER,
+    equipo_id INTEGER,
+    rival_id INTEGER,
+    local INTEGER,
+    goles_favor INTEGER,
+    goles_contra INTEGER,
+    puntos INTEGER,
+    valor_inicio INTEGER,
+    minutos INTEGER,
+    nota REAL,
+    estadisticas TEXT,
+    sin_datos INTEGER NOT NULL DEFAULT 0,
+    leido_en TEXT NOT NULL,
+    PRIMARY KEY (jugador_id, jornada_id)
+);
+CREATE INDEX idx_estadisticas_jornada_jornada ON estadisticas_jornada (jornada_id)
+"""
+
+# Ofertas directas recibidas (Fase 4, D5). `vista_en` es la primera vez que las
+# vemos (Mister solo da un "hace 2 horas"); `trueque` es una lista JSON de ids.
+_MIGRACION_5 = """
+CREATE TABLE ofertas_recibidas (
+    oferta_id INTEGER PRIMARY KEY,
+    jugador_id INTEGER NOT NULL,
+    ofertante_id INTEGER NOT NULL,
+    importe INTEGER NOT NULL,
+    tipo TEXT NOT NULL,
+    dias_cesion INTEGER NOT NULL DEFAULT 0,
+    trueque TEXT NOT NULL,
+    estado TEXT NOT NULL,
+    publica INTEGER NOT NULL,
+    caduca TEXT,
+    vista_en TEXT NOT NULL,
+    actualizada_en TEXT NOT NULL
+);
+CREATE INDEX idx_ofertas_recibidas_jugador ON ofertas_recibidas (jugador_id)
+"""
+
+# Datos de cláusula de cada jugador (Fase 4, D4): `floor`, multiplicador, paso actual
+# (`default` de la API) y escudo. Nulos en las filas leídas antes de esta migración.
+_MIGRACION_6 = """
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_floor INTEGER;
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_multiplicador REAL;
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_paso INTEGER;
+ALTER TABLE plantillas_snapshot ADD COLUMN escudo INTEGER
+"""
+
+MIGRACIONES: list[str] = [
+    _MIGRACION_1,
+    _MIGRACION_2,
+    _MIGRACION_3,
+    _MIGRACION_4,
+    _MIGRACION_5,
+    _MIGRACION_6,
+]
+
+# "penalty" es un gol de penalti ("missed_penalty" es el fallado).
+_GOLES = {"goal", "penalty"}
 
 # `leido_en` conserva la PRIMERA lectura de cada valor: sirve para detectar a qué
 # hora actualiza Mister los valores.
@@ -239,6 +395,20 @@ def tipo_traspaso(t: Traspaso) -> str:
             return "venta"
         return "traspaso"
     return _TIPOS.get(t.tipo, t.tipo)
+
+
+def _clausula_de(f: sqlite3.Row) -> dict:
+    """Valor, cláusula y protección de una fila de `plantillas_snapshot`. `escudo` es
+    None (y no False) si la fila es anterior a la migración 6."""
+    return {
+        "valor": f["valor"],
+        "clausula": f["clausula"],
+        "clausula_floor": f["clausula_floor"],
+        "clausula_multiplicador": f["clausula_multiplicador"],
+        "clausula_paso": f["clausula_paso"],
+        "escudo": None if f["escudo"] is None else bool(f["escudo"]),
+        "protegido_hasta": datetime.fromisoformat(f["protegido_hasta"]),
+    }
 
 
 class BaseDatos:
@@ -382,16 +552,282 @@ class BaseDatos:
             self._con.executemany(
                 """
                 INSERT INTO puntos_jornada
-                    (jugador_id, jornada_id, jornada, puntos, leido_en)
-                VALUES (?, ?, ?, ?, ?)
+                    (jugador_id, jornada_id, jornada, puntos, jugo, titular,
+                     sustituido, goles, asistencias, tarjetas, eventos, rival_id,
+                     lesionado, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
                     jornada = excluded.jornada, puntos = excluded.puntos,
+                    jugo = excluded.jugo, titular = excluded.titular,
+                    sustituido = excluded.sustituido, goles = excluded.goles,
+                    asistencias = excluded.asistencias, tarjetas = excluded.tarjetas,
+                    eventos = excluded.eventos, rival_id = excluded.rival_id,
+                    lesionado = excluded.lesionado, leido_en = excluded.leido_en
+                """,
+                # Las jornadas en que su equipo jugó y él no también cuentan (rol).
+                [
+                    (
+                        detalle.jugador_id,
+                        p.jornada_id,
+                        p.numero,
+                        p.puntos,
+                        int(p.jugo),
+                        int(p.titular),
+                        int(p.sustituido),
+                        sum(e in _GOLES for e in p.eventos),
+                        p.eventos.count("assist"),
+                        sum(e.startswith(("yellow", "red")) for e in p.eventos),
+                        ",".join(p.eventos),
+                        p.rival_id,
+                        int(p.lesionado),
+                        ts,
+                    )
+                    for p in detalle.puntos_jornadas
+                    if p.equipo_jugo or p.jugo
+                ],
+            )
+            self._con.executemany(
+                """
+                INSERT INTO jornadas (jornada_id, numero, inicio, fin)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(jornada_id) DO UPDATE SET
+                    numero = excluded.numero, inicio = excluded.inicio,
+                    fin = excluded.fin
+                """,
+                [
+                    (
+                        p.jornada_id,
+                        p.numero,
+                        _iso(p.inicio) if p.inicio else None,
+                        _iso(p.fin) if p.fin else None,
+                    )
+                    for p in detalle.puntos_jornadas
+                ],
+            )
+            self._guardar_calendario(detalle)
+
+    def guardar_estadisticas(
+        self, est: EstadisticasJornada, leido_en: datetime
+    ) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO estadisticas_jornada
+                    (jugador_id, jornada_id, partido_id, equipo_id, rival_id, local,
+                     goles_favor, goles_contra, puntos, valor_inicio, minutos, nota,
+                     estadisticas, sin_datos, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    partido_id = excluded.partido_id, equipo_id = excluded.equipo_id,
+                    rival_id = excluded.rival_id, local = excluded.local,
+                    goles_favor = excluded.goles_favor,
+                    goles_contra = excluded.goles_contra, puntos = excluded.puntos,
+                    valor_inicio = excluded.valor_inicio, minutos = excluded.minutos,
+                    nota = excluded.nota, estadisticas = excluded.estadisticas,
+                    sin_datos = 0, leido_en = excluded.leido_en
+                """,
+                (
+                    est.jugador_id, est.jornada_id, est.partido_id, est.equipo_id,
+                    est.rival_id, int(est.local), est.goles_favor, est.goles_contra,
+                    est.puntos, est.valor_inicio, est.minutos, est.nota,
+                    json.dumps(est.estadisticas, sort_keys=True), _iso(leido_en),
+                ),
+            )  # fmt: skip
+
+    def marcar_sin_estadisticas(
+        self, jugador_id: int, jornada_id: int, leido_en: datetime
+    ) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO estadisticas_jornada
+                    (jugador_id, jornada_id, minutos, sin_datos, leido_en)
+                VALUES (?, ?, 0, 1, ?)
+                ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    minutos = 0, sin_datos = 1, leido_en = excluded.leido_en
+                """,
+                (jugador_id, jornada_id, _iso(leido_en)),
+            )
+
+    def _guardar_calendario(self, detalle: JugadorDetalle) -> None:
+        """Partidos del equipo del jugador (también los futuros) y, si la ficha
+        trae el próximo partido, quién juega en casa. Va dentro de la transacción
+        de `guardar_ficha`."""
+        self._con.executemany(
+            """
+            INSERT INTO calendario (jornada_id, jornada, equipo_id, rival_id, inicio)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(jornada_id, equipo_id) DO UPDATE SET
+                jornada = excluded.jornada, rival_id = excluded.rival_id,
+                inicio = excluded.inicio
+            """,
+            [
+                (
+                    p.jornada_id,
+                    p.numero,
+                    detalle.equipo_id,
+                    p.rival_id,
+                    _iso(p.inicio) if p.inicio else None,
+                )
+                for p in detalle.puntos_jornadas
+                if p.rival_id is not None
+            ],
+        )
+        partido = detalle.proximo_partido
+        if partido is None:
+            return
+        # El rival puede no tener aún su fila: se crea con lo que se sabe.
+        conocida = next(
+            (p for p in detalle.puntos_jornadas if p.jornada_id == partido.jornada_id),
+            None,
+        )
+        numero = conocida.numero if conocida else None
+        inicio = _iso(conocida.inicio) if conocida and conocida.inicio else None
+        self._con.executemany(
+            """
+            INSERT INTO calendario
+                (jornada_id, jornada, equipo_id, rival_id, inicio, local)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(jornada_id, equipo_id) DO UPDATE SET
+                rival_id = excluded.rival_id, local = excluded.local
+            """,
+            [
+                (partido.jornada_id, numero, partido.local_id, partido.visitante_id,
+                 inicio, 1),
+                (partido.jornada_id, numero, partido.visitante_id, partido.local_id,
+                 inicio, 0),
+            ],
+        )  # fmt: skip
+
+    def guardar_equipos(
+        self, equipos: Iterable[EquipoLaLiga], leido_en: datetime
+    ) -> None:
+        """`leido_en` solo por coherencia con los demás `guardar_*`: la tabla no
+        guarda cuándo se leyó."""
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO equipos_laliga (id, nombre, activo) VALUES (?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    nombre = excluded.nombre, activo = excluded.activo
+                """,
+                [(e.equipo_id, e.nombre, int(e.activo)) for e in equipos],
+            )
+
+    def guardar_estados_externos(
+        self, estados: Iterable[EstadoExterno], leido_en: datetime
+    ) -> None:
+        """Foto del día de una fuente: se rehace entera, porque quien se recupera
+        desaparece de la lista y su fila anterior sería falsa."""
+        estados = list(estados)
+        dia, ts = _marcas(leido_en)
+        fuentes = {e.fuente for e in estados}
+        with self._con:
+            for fuente in fuentes:
+                self._con.execute(
+                    "DELETE FROM estado_jugador WHERE fuente = ? AND fecha = ?",
+                    (fuente, dia),
+                )
+            self._con.executemany(
+                """
+                INSERT INTO estado_jugador
+                    (fuente, fecha, id_externo, equipo_externo, nombre, estado,
+                     probabilidad, detalle, desde, vuelta, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(fuente, fecha, id_externo) DO UPDATE SET
+                    equipo_externo = excluded.equipo_externo,
+                    nombre = excluded.nombre, estado = excluded.estado,
+                    probabilidad = excluded.probabilidad, detalle = excluded.detalle,
+                    desde = excluded.desde, vuelta = excluded.vuelta,
                     leido_en = excluded.leido_en
                 """,
                 [
-                    (detalle.jugador_id, p.jornada_id, p.numero, p.puntos, ts)
-                    for p in detalle.puntos_jornadas
-                    if p.puntos is not None
+                    (
+                        e.fuente, dia, e.id_externo, e.equipo_externo, e.nombre,
+                        e.estado, e.probabilidad, e.detalle, e.desde, e.vuelta, ts,
+                    )
+                    for e in estados
+                ],
+            )  # fmt: skip
+
+    def guardar_alineaciones_externas(
+        self, alineaciones: Iterable[AlineacionExterna], leido_en: datetime
+    ) -> None:
+        """Se rehace cada partido del día que viene en la lectura."""
+        alineaciones = list(alineaciones)
+        dia, ts = _marcas(leido_en)
+        partidos = {(a.fuente, a.partido_externo) for a in alineaciones}
+        with self._con:
+            self._con.executemany(
+                "DELETE FROM alineaciones_probables "
+                "WHERE fuente = ? AND fecha = ? AND partido_externo = ?",
+                [(fuente, dia, partido) for fuente, partido in partidos],
+            )
+            self._con.executemany(
+                """
+                INSERT INTO alineaciones_probables
+                    (fuente, fecha, partido_externo, id_externo, equipo_externo,
+                     rol, probabilidad, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(fuente, fecha, partido_externo, id_externo) DO UPDATE SET
+                    equipo_externo = excluded.equipo_externo, rol = excluded.rol,
+                    probabilidad = excluded.probabilidad, leido_en = excluded.leido_en
+                """,
+                [
+                    (
+                        a.fuente, dia, a.partido_externo, a.id_externo,
+                        a.equipo_externo, a.rol, a.probabilidad, ts,
+                    )
+                    for a in alineaciones
+                ],
+            )  # fmt: skip
+
+    def guardar_mapeo_equipos(
+        self,
+        fuente: str,
+        emparejados: dict[str, tuple[int, str]],
+        leido_en: datetime,
+    ) -> None:
+        """`emparejados`: id_externo → (equipo_id, método)."""
+        ts = _iso(leido_en)
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO mapeo_equipos
+                    (fuente, id_externo, equipo_id, metodo, actualizado_en)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(fuente, id_externo) DO UPDATE SET
+                    equipo_id = excluded.equipo_id, metodo = excluded.metodo,
+                    actualizado_en = excluded.actualizado_en
+                """,
+                [
+                    (fuente, externo, equipo, metodo, ts)
+                    for externo, (equipo, metodo) in emparejados.items()
+                ],
+            )
+
+    def guardar_mapeo_jugadores(
+        self,
+        fuente: str,
+        emparejados: dict[str, tuple[int, str, float]],
+        leido_en: datetime,
+    ) -> None:
+        """`emparejados`: id_externo → (jugador_id, método, confianza)."""
+        ts = _iso(leido_en)
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO mapeo_jugadores
+                    (fuente, id_externo, jugador_id, metodo, confianza, actualizado_en)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(fuente, id_externo) DO UPDATE SET
+                    jugador_id = excluded.jugador_id, metodo = excluded.metodo,
+                    confianza = excluded.confianza,
+                    actualizado_en = excluded.actualizado_en
+                """,
+                [
+                    (fuente, externo, jugador, metodo, confianza, ts)
+                    for externo, (jugador, metodo, confianza) in emparejados.items()
                 ],
             )
 
@@ -423,6 +859,52 @@ class BaseDatos:
                     )
                     for o in ofertas
                 ],
+            )
+
+    def guardar_ofertas_recibidas(
+        self, ofertas: Iterable[OfertaRecibida], leido_en: datetime
+    ) -> None:
+        """Foto de las ofertas recibidas. Conserva `vista_en` (la primera lectura en
+        que apareció). Las que estaban pendientes y ya no salen pasan a
+        "desaparecida": aceptada, rechazada o retirada, no lo sabemos."""
+        ofertas = list(ofertas)
+        ts = _iso(leido_en)
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO ofertas_recibidas
+                    (oferta_id, jugador_id, ofertante_id, importe, tipo, dias_cesion,
+                     trueque, estado, publica, caduca, vista_en, actualizada_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(oferta_id) DO UPDATE SET
+                    jugador_id = excluded.jugador_id,
+                    ofertante_id = excluded.ofertante_id,
+                    importe = excluded.importe, tipo = excluded.tipo,
+                    dias_cesion = excluded.dias_cesion, trueque = excluded.trueque,
+                    estado = excluded.estado, publica = excluded.publica,
+                    caduca = excluded.caduca,
+                    actualizada_en = excluded.actualizada_en
+                """,
+                [
+                    (
+                        o.oferta_id, o.jugador_id, o.ofertante_id, o.importe, o.tipo,
+                        o.dias_cesion, json.dumps(list(o.trueque)), o.estado,
+                        int(o.publica), _iso(o.caduca) if o.caduca else None, ts, ts,
+                    )
+                    for o in ofertas
+                ],
+            )  # fmt: skip
+            vigentes = {o.oferta_id for o in ofertas}
+            pendientes = {
+                f["oferta_id"]
+                for f in self._con.execute(
+                    "SELECT oferta_id FROM ofertas_recibidas WHERE estado = 'pending'"
+                )
+            }
+            self._con.executemany(
+                "UPDATE ofertas_recibidas SET estado = 'desaparecida', "
+                "actualizada_en = ? WHERE oferta_id = ?",
+                [(ts, i) for i in pendientes - vigentes],
             )
 
     def guardar_clasificacion(
@@ -491,8 +973,9 @@ class BaseDatos:
                 """
                 INSERT INTO plantillas_snapshot
                     (fecha, manager_id, jugador_id, valor, clausula, fecha_compra,
-                     protegido_hasta, origen, en_venta, leido_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     protegido_hasta, origen, en_venta, leido_en, clausula_floor,
+                     clausula_multiplicador, clausula_paso, escudo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -506,6 +989,10 @@ class BaseDatos:
                         j.origen,
                         int(j.en_venta),
                         ts,
+                        j.clausula_floor,
+                        j.clausula_multiplicador,
+                        j.clausula_paso,
+                        int(j.escudo),
                     )
                     for j in plantilla.jugadores
                 ],
@@ -659,3 +1146,524 @@ class BaseDatos:
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
         return nunca + [i for _, i in sorted(desfasadas, key=lambda d: d[0])]
+
+    def estadisticas_pendientes(
+        self, limite: int | None = None
+    ) -> list[tuple[int, int]]:
+        """Pares (jugador_id, jornada_id) en que jugó según `puntos_jornada` y de los
+        que aún no hay estadísticas (ni marca de "sin datos"). Primero los más
+        recientes: son los que más pesan en el motor."""
+        sql = (
+            "SELECT p.jugador_id, p.jornada_id FROM puntos_jornada p "
+            "LEFT JOIN estadisticas_jornada e "
+            "ON e.jugador_id = p.jugador_id AND e.jornada_id = p.jornada_id "
+            "WHERE p.jugo = 1 AND e.jugador_id IS NULL "
+            "ORDER BY p.jornada_id DESC, p.jugador_id"
+        )
+        params: tuple = ()
+        if limite is not None:
+            sql += " LIMIT ?"
+            params = (limite,)
+        return [
+            (f["jugador_id"], f["jornada_id"]) for f in self._con.execute(sql, params)
+        ]
+
+    def faltan_jornadas(self) -> bool:
+        return self._con.execute("SELECT 1 FROM jornadas LIMIT 1").fetchone() is None
+
+    def jugador_activo(self) -> int | None:
+        """Un jugador activo cualquiera (el de menor id), para bajar su ficha."""
+        fila = self._con.execute(
+            "SELECT MIN(id) FROM jugadores WHERE activo = 1"
+        ).fetchone()
+        return fila[0]
+
+    def estadisticas_de(self, jugador_id: int) -> list[EstadisticasJornada]:
+        filas = self._con.execute(
+            "SELECT * FROM estadisticas_jornada "
+            "WHERE jugador_id = ? AND sin_datos = 0 ORDER BY jornada_id",
+            (jugador_id,),
+        )
+        return [
+            EstadisticasJornada(
+                jugador_id=f["jugador_id"],
+                jornada_id=f["jornada_id"],
+                partido_id=f["partido_id"],
+                equipo_id=f["equipo_id"],
+                rival_id=f["rival_id"],
+                local=bool(f["local"]),
+                goles_favor=f["goles_favor"],
+                goles_contra=f["goles_contra"],
+                puntos=f["puntos"],
+                valor_inicio=f["valor_inicio"],
+                minutos=f["minutos"],
+                nota=f["nota"],
+                estadisticas=json.loads(f["estadisticas"]),
+            )
+            for f in filas
+        ]
+
+    def equipos(self) -> list[EquipoLaLiga]:
+        filas = self._con.execute(
+            "SELECT id, nombre, activo FROM equipos_laliga ORDER BY id"
+        ).fetchall()
+        return [EquipoLaLiga(f["id"], f["nombre"], bool(f["activo"])) for f in filas]
+
+    def mapeo_equipos(self, fuente: str) -> dict[str, int]:
+        filas = self._con.execute(
+            "SELECT id_externo, equipo_id FROM mapeo_equipos WHERE fuente = ?",
+            (fuente,),
+        )
+        return {f["id_externo"]: f["equipo_id"] for f in filas}
+
+    def mapeo_jugadores(self, fuente: str) -> dict[str, int]:
+        filas = self._con.execute(
+            "SELECT id_externo, jugador_id FROM mapeo_jugadores WHERE fuente = ?",
+            (fuente,),
+        )
+        return {f["id_externo"]: f["jugador_id"] for f in filas}
+
+    def jugadores_por_equipo(self) -> dict[int, list[tuple[int, str]]]:
+        """Jugadores activos de cada equipo: (id, nombre)."""
+        por_equipo: dict[int, list[tuple[int, str]]] = {}
+        filas = self._con.execute(
+            "SELECT id, nombre, equipo_id FROM jugadores "
+            "WHERE activo = 1 AND equipo_id IS NOT NULL ORDER BY id"
+        )
+        for f in filas:
+            por_equipo.setdefault(f["equipo_id"], []).append((f["id"], f["nombre"]))
+        return por_equipo
+
+    def equipos_sin_calendario(self, desde_jornada_id: int) -> list[int]:
+        """Equipos activos a los que les falta alguna jornada desde la dada.
+
+        No basta con una fila: la ficha del rival solo aporta el próximo partido.
+        Sin la tabla `jornadas` rellena, basta con que tenga alguna.
+        """
+        total = self._con.execute(
+            "SELECT COUNT(*) FROM jornadas WHERE jornada_id >= ?", (desde_jornada_id,)
+        ).fetchone()[0]
+        filas = self._con.execute(
+            "SELECT e.id FROM equipos_laliga e LEFT JOIN calendario c "
+            "ON c.equipo_id = e.id AND c.jornada_id >= ? WHERE e.activo = 1 "
+            "GROUP BY e.id HAVING COUNT(c.jornada_id) < ? ORDER BY e.id",
+            (desde_jornada_id, max(total, 1)),
+        )
+        return [f["id"] for f in filas]
+
+    def ultima_jornada_jugada(self) -> int | None:
+        """Mayor `jornada_id` con datos en `puntos_jornada` (según las fichas)."""
+        maxima = self._con.execute("SELECT MAX(jornada_id) FROM puntos_jornada")
+        return maxima.fetchone()[0]
+
+    # --- Lecturas para el motor (logic/features.py) -------------------------------
+    # Todas devuelven solo lo conocido a `fecha_corte` (nada posterior).
+
+    def puntos_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """`puntos_jornada` de las jornadas terminadas (`fin` <= corte)."""
+        filas = self._con.execute(
+            "SELECT p.jugador_id, p.jornada_id, p.jornada, p.puntos, "
+            "COALESCE(p.jugo, p.puntos IS NOT NULL) AS jugo, p.titular, "
+            "p.lesionado, p.rival_id "
+            "FROM puntos_jornada p JOIN jornadas j ON j.jornada_id = p.jornada_id "
+            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY p.jornada_id, p.jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "jornada_id": f["jornada_id"],
+                "numero": f["jornada"],
+                "puntos": f["puntos"],
+                "jugo": bool(f["jugo"]),
+                "titular": bool(f["titular"]),
+                "lesionado": bool(f["lesionado"]),
+                "rival_id": f["rival_id"],
+            }
+            for f in filas
+        ]
+
+    def estadisticas_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """`estadisticas_jornada` de las jornadas terminadas, sin las marcadas como
+        "sin datos". El JSON de estadísticas viene decodificado."""
+        filas = self._con.execute(
+            "SELECT e.jugador_id, e.jornada_id, e.rival_id, e.local, e.puntos, "
+            "e.valor_inicio, e.minutos, e.nota, e.estadisticas "
+            "FROM estadisticas_jornada e "
+            "JOIN jornadas j ON j.jornada_id = e.jornada_id "
+            "WHERE e.sin_datos = 0 AND j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY e.jornada_id, e.jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "jornada_id": f["jornada_id"],
+                "rival_id": f["rival_id"],
+                "local": None if f["local"] is None else bool(f["local"]),
+                "puntos": f["puntos"],
+                "valor_inicio": f["valor_inicio"],
+                "minutos": f["minutos"],
+                "nota": f["nota"],
+                "estadisticas": json.loads(f["estadisticas"] or "{}"),
+            }
+            for f in filas
+        ]
+
+    def valores_hasta(self, dia: date, dias: int) -> list[dict]:
+        """Valores de los últimos `dias` días hasta `dia` (incluido)."""
+        filas = self._con.execute(
+            "SELECT jugador_id, fecha, valor FROM valores_historicos "
+            "WHERE fecha <= ? AND fecha > ? ORDER BY jugador_id, fecha",
+            (dia.isoformat(), (dia - timedelta(days=dias)).isoformat()),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "valor": f["valor"],
+            }
+            for f in filas
+        ]
+
+    def estados_externos_en(self, fecha_corte: datetime) -> list[dict]:
+        """Estado de los jugadores en el último día con datos de cada fuente leído
+        hasta el corte, ya emparejados con Mister (los no emparejados se descartan)."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
+            "e.vuelta FROM estado_jugador e JOIN mapeo_jugadores m "
+            "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
+            "WHERE e.leido_en <= ? AND e.fecha = (SELECT MAX(x.fecha) "
+            "FROM estado_jugador x WHERE x.fuente = e.fuente AND x.leido_en <= ?) "
+            "ORDER BY e.fuente, m.jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": f["fuente"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "estado": f["estado"],
+                "probabilidad": f["probabilidad"],
+                "vuelta": f["vuelta"],
+            }
+            for f in filas
+        ]
+
+    def alineaciones_externas_en(self, fecha_corte: datetime) -> list[dict]:
+        """Igual que `estados_externos_en`, para las alineaciones probables."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT m.jugador_id, a.fuente, a.fecha, a.rol, a.probabilidad "
+            "FROM alineaciones_probables a JOIN mapeo_jugadores m "
+            "ON m.fuente = a.fuente AND m.id_externo = a.id_externo "
+            "WHERE a.leido_en <= ? AND a.fecha = (SELECT MAX(x.fecha) "
+            "FROM alineaciones_probables x WHERE x.fuente = a.fuente "
+            "AND x.leido_en <= ?) ORDER BY a.fuente, m.jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": f["fuente"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "rol": f["rol"],
+                "probabilidad": f["probabilidad"],
+            }
+            for f in filas
+        ]
+
+    def jornadas_todas(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT jornada_id, numero, inicio, fin FROM jornadas ORDER BY jornada_id"
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "numero": f["numero"],
+                "inicio": _fecha_o_none(f["inicio"]),
+                "fin": _fecha_o_none(f["fin"]),
+            }
+            for f in filas
+        ]
+
+    def calendario_todo(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT jornada_id, equipo_id, rival_id, inicio, local FROM calendario "
+            "ORDER BY jornada_id, equipo_id"
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "equipo_id": f["equipo_id"],
+                "rival_id": f["rival_id"],
+                "inicio": _fecha_o_none(f["inicio"]),
+                "local": None if f["local"] is None else bool(f["local"]),
+            }
+            for f in filas
+        ]
+
+    def jugadores_activos(self) -> list[dict]:
+        filas = self._con.execute(
+            "SELECT id, nombre, posicion, equipo_id FROM jugadores "
+            "WHERE activo = 1 ORDER BY id"
+        )
+        return [
+            {
+                "jugador_id": f["id"],
+                "nombre": f["nombre"],
+                "posicion": f["posicion"],
+                "equipo_id": f["equipo_id"],
+            }
+            for f in filas
+        ]
+
+    # --- Lecturas de mi situación (logic/features.py: cargar_situacion) -----------
+
+    def mi_id(self) -> int | None:
+        """ID del manager marcado como yo (`es_yo`); None si aún no se ha leído."""
+        fila = self._con.execute("SELECT id FROM managers WHERE es_yo = 1").fetchone()
+        return fila["id"] if fila else None
+
+    def plantilla_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
+        """Última plantilla leída del manager hasta el corte: `jugadores` (IDs),
+        `detalle` (por jugador: valor, cláusula y sus datos, protegido_hasta) y
+        `leido_en`. None si no hay ninguna."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT jugador_id, valor, clausula, clausula_floor, "
+            "clausula_multiplicador, clausula_paso, escudo, protegido_hasta, "
+            "leido_en FROM plantillas_snapshot "
+            "WHERE manager_id = ? AND leido_en <= ? AND fecha = (SELECT MAX(fecha) "
+            "FROM plantillas_snapshot WHERE manager_id = ? AND leido_en <= ?) "
+            "ORDER BY jugador_id",
+            (manager_id, ts, manager_id, ts),
+        ).fetchall()
+        if not filas:
+            return None
+        return {
+            "jugadores": [f["jugador_id"] for f in filas],
+            "detalle": [
+                {"jugador_id": f["jugador_id"], **_clausula_de(f)} for f in filas
+            ],
+            "leido_en": datetime.fromisoformat(filas[0]["leido_en"]),
+        }
+
+    def saldo_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
+        """Último saldo leído del manager hasta el corte: `saldo` y `saldo_futuro`
+        (este puede ser None)."""
+        ts = _iso(fecha_corte)
+        fila = self._con.execute(
+            "SELECT saldo, saldo_futuro FROM saldo_snapshot "
+            "WHERE manager_id = ? AND leido_en <= ? ORDER BY fecha DESC LIMIT 1",
+            (manager_id, ts),
+        ).fetchone()
+        return None if fila is None else dict(fila)
+
+    def mercado_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Ofertas de la última lectura del mercado hasta el corte que siguen
+        abiertas (`fecha_cierre` > corte). Incluye `leido_en`."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT jugador_id, precio_salida, valor, vendedor_id, fecha_cierre, "
+            "leido_en FROM mercado_snapshot WHERE fecha_cierre > ? AND leido_en = "
+            "(SELECT MAX(leido_en) FROM mercado_snapshot WHERE leido_en <= ?) "
+            "ORDER BY fecha_cierre, jugador_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "precio_salida": f["precio_salida"],
+                "valor": f["valor"],
+                "vendedor_id": f["vendedor_id"],
+                "fecha_cierre": datetime.fromisoformat(f["fecha_cierre"]),
+                "leido_en": datetime.fromisoformat(f["leido_en"]),
+            }
+            for f in filas
+        ]
+
+    def ofertas_pendientes_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Ofertas recibidas que estaban pendientes en la última lectura hasta el
+        corte: vistas por primera vez hasta el corte y que seguían pendientes (o
+        desaparecieron en una lectura posterior). Solo se guarda el último estado, así
+        que una oferta que cambió a otro estado distinto de "desaparecida" no se
+        reconstruye para cortes anteriores."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT * FROM ofertas_recibidas WHERE vista_en <= ? AND (estado = "
+            "'pending' OR (estado = 'desaparecida' AND actualizada_en > ?)) "
+            "ORDER BY oferta_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "oferta_id": f["oferta_id"],
+                "jugador_id": f["jugador_id"],
+                "ofertante_id": f["ofertante_id"],
+                "importe": f["importe"],
+                "tipo": f["tipo"],
+                "dias_cesion": f["dias_cesion"],
+                "trueque": tuple(json.loads(f["trueque"])),
+                "publica": bool(f["publica"]),
+                "caduca": _fecha_o_none(f["caduca"]),
+                "vista_en": datetime.fromisoformat(f["vista_en"]),
+            }
+            for f in filas
+        ]
+
+    def clasificacion_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Última clasificación leída hasta el corte: manager_id, puntos_totales,
+        es_yo y activo."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT c.manager_id, c.puntos_totales, m.es_yo, m.activo "
+            "FROM clasificacion_snapshot c JOIN managers m ON m.id = c.manager_id "
+            "WHERE c.leido_en <= ? AND c.fecha = (SELECT MAX(fecha) "
+            "FROM clasificacion_snapshot WHERE leido_en <= ?) ORDER BY c.manager_id",
+            (ts, ts),
+        )
+        return [
+            {
+                "manager_id": f["manager_id"],
+                "puntos_totales": f["puntos_totales"],
+                "es_yo": bool(f["es_yo"]),
+                "activo": bool(f["activo"]),
+            }
+            for f in filas
+        ]
+
+    # --- Lecturas de la liga y los rivales (M5, logic/rivals.py) ------------------
+
+    def managers_activos(self) -> list[dict]:
+        """Managers que siguen en la liga (yo incluido): id, nombre y es_yo."""
+        filas = self._con.execute(
+            "SELECT id, nombre, es_yo FROM managers WHERE activo = 1 ORDER BY id"
+        )
+        return [
+            {"id": f["id"], "nombre": f["nombre"], "es_yo": bool(f["es_yo"])}
+            for f in filas
+        ]
+
+    def eventos_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Traspasos del feed resueltos hasta el corte (`fecha` <= corte), de más
+        antiguo a más reciente."""
+        filas = self._con.execute(
+            "SELECT evento_id, jugador_id, fecha, tipo, comprador_id, vendedor_id, "
+            "precio FROM eventos_liga WHERE fecha <= ? "
+            "ORDER BY fecha, evento_id, jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "evento_id": f["evento_id"],
+                "jugador_id": f["jugador_id"],
+                "fecha": datetime.fromisoformat(f["fecha"]),
+                "tipo": f["tipo"],
+                "comprador_id": f["comprador_id"],
+                "vendedor_id": f["vendedor_id"],
+                "precio": f["precio"],
+            }
+            for f in filas
+        ]
+
+    def resultados_jornada_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Resultado de cada manager en las jornadas terminadas (`fin` <= corte):
+        `cobro` es el dinero que recibió al acabar la jornada."""
+        filas = self._con.execute(
+            "SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, j.fin "
+            "FROM resultados_jornada r "
+            "JOIN jornadas j ON j.jornada_id = r.jornada_id "
+            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY r.jornada_id, r.manager_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "manager_id": f["manager_id"],
+                "puntos": f["puntos"],
+                "cobro": f["cobro"],
+                "fin": datetime.fromisoformat(f["fin"]),
+            }
+            for f in filas
+        ]
+
+    def plantillas_rivales_hasta(self, fecha_corte: datetime) -> dict[int, list[dict]]:
+        """Última plantilla leída hasta el corte de cada manager activo que no soy yo:
+        `manager_id` → [{jugador_id, posicion, protegido_hasta, valor, clausula,
+        clausula_floor, clausula_multiplicador, clausula_paso, escudo}] (los datos
+        de cláusula son None en lecturas anteriores a la migración 6). Sin plantilla
+        leída, no hay clave."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta, "
+            "p.valor, p.clausula, p.clausula_floor, p.clausula_multiplicador, "
+            "p.clausula_paso, p.escudo "
+            "FROM plantillas_snapshot p "
+            "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "LEFT JOIN jugadores j ON j.id = p.jugador_id "
+            "WHERE p.leido_en <= ? AND p.fecha = (SELECT MAX(x.fecha) "
+            "FROM plantillas_snapshot x WHERE x.manager_id = p.manager_id "
+            "AND x.leido_en <= ?) ORDER BY p.manager_id, p.jugador_id",
+            (ts, ts),
+        )
+        plantillas: dict[int, list[dict]] = {}
+        for f in filas:
+            plantillas.setdefault(f["manager_id"], []).append(
+                {
+                    "jugador_id": f["jugador_id"],
+                    "posicion": f["posicion"],
+                    **_clausula_de(f),
+                }
+            )
+        return plantillas
+
+    # --- Recomendaciones --------------------------------------------------------
+
+    def guardar_recomendaciones(
+        self,
+        recomendaciones: Iterable[Recomendacion],
+        fecha_corte: datetime,
+        inputs: dict,
+    ) -> None:
+        """Guarda las recomendaciones del día (`fecha` = día de Madrid del corte).
+        Idempotente: repetir el día rehace las de cada tipo que se guarda, salvo las
+        que ya tienen resultado evaluado."""
+        recomendaciones = list(recomendaciones)
+        dia = dia_madrid(fecha_corte).isoformat()
+        inputs_json = json.dumps(inputs, ensure_ascii=False)
+        with self._con:
+            for tipo in {r.tipo for r in recomendaciones}:
+                self._con.execute(
+                    "DELETE FROM recomendaciones WHERE fecha = ? AND tipo = ? "
+                    "AND id NOT IN (SELECT recomendacion_id "
+                    "FROM resultado_recomendaciones)",
+                    (dia, tipo),
+                )
+            self._con.executemany(
+                "INSERT INTO recomendaciones (fecha, tipo, jugador_id, accion, "
+                "importe, score, explicacion_json, inputs_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        dia,
+                        r.tipo,
+                        r.jugador_id,
+                        r.accion,
+                        r.importe,
+                        r.score,
+                        json.dumps(
+                            [
+                                {"descripcion": f.descripcion, "aporte": f.aporte}
+                                for f in r.factores
+                            ],
+                            ensure_ascii=False,
+                        ),
+                        inputs_json,
+                    )
+                    for r in recomendaciones
+                ],
+            )

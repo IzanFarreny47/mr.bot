@@ -1,0 +1,189 @@
+import dataclasses
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from core.api_client import _parsear_clasificacion, _parsear_mercado, _parsear_plantilla
+from core.models import EventoLiga, JugadorCatalogo, OfertaRecibida, Saldo, Traspaso
+from logic.features import cargar_situacion
+from tests.builders import LEIDO, inicio, poblar
+from tests.util import datos, texto
+
+YO = 900008
+T0 = datetime(
+    2026, 10, 27, 5, 10, tzinfo=UTC
+)  # el mercado de la fixture cierra a las 16:00
+T1 = T0 + timedelta(hours=3)
+
+
+@pytest.fixture
+def liga(bd):
+    """Calendario de jornadas (builders) y una lectura de la liga a las 05:10."""
+    poblar(bd)
+    bd.guardar_clasificacion(
+        _parsear_clasificacion(texto("clasificacion.html")), YO, T0
+    )
+    plantilla = dataclasses.replace(
+        _parsear_plantilla(datos("perfil_manager.json")),
+        manager_id=YO,
+        saldo=Saldo(actual=3_000_000, futuro=1_000_000, deuda_maxima=0),
+    )
+    bd.guardar_plantilla(plantilla, T0, proteccion_dias=1)
+    bd.guardar_mercado(_parsear_mercado(texto("mercado.html")), T0)
+    return bd, plantilla
+
+
+def test_lee_mi_situacion(liga):
+    bd, plantilla = liga
+    s = cargar_situacion(bd, T1)
+    assert s.mi_id == YO
+    assert s.mis_jugadores == tuple(sorted(j.jugador_id for j in plantilla.jugadores))
+    assert (s.saldo, s.saldo_futuro) == (3_000_000, 1_000_000)
+    assert len(s.mercado) == 2
+    assert {"jugador_id", "precio_salida", "valor", "vendedor_id", "fecha_cierre"} <= (
+        s.mercado[0].keys()
+    )
+    assert (s.mis_puntos, s.puntos_lider) == (564, 574)
+    assert s.datos_leidos_en == T0
+
+
+def test_lee_la_liga_y_los_rivales(liga):
+    bd, plantilla = liga
+    ids = [j.jugador_id for j in plantilla.jugadores]
+    bd.guardar_jugadores(
+        [JugadorCatalogo(ids[0], "A", "DEL", 1, 1, 1, 0, 0.0, None, None, None)], LEIDO
+    )
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    compra = Traspaso(7, "X", None, 900005, 1_500_000, "normal", 0)
+    antes = T0 - timedelta(days=1)
+    despues = T1 + timedelta(days=1)
+    bd.guardar_eventos(
+        [
+            EventoLiga(1, "transfer", antes, antes, traspasos=(compra,)),
+            EventoLiga(2, "transfer", despues, despues, traspasos=(compra,)),
+        ]
+    )
+    s = cargar_situacion(bd, T1)
+    assert [m["id"] for m in s.liga.managers] == [900005, 900008]
+    assert [(e["evento_id"], e["tipo"]) for e in s.liga.eventos] == [(1, "compra")]
+    assert s.liga.resultados == ()
+    assert s.liga.plantillas_rivales == {900005: ("DEL",)}
+    assert s.liga.puntos == {900005: 574, 900008: 564}
+
+
+def test_lee_las_ofertas_pendientes_y_los_jugadores_de_los_rivales(liga):
+    bd, plantilla = liga
+    mia = OfertaRecibida(7, plantilla.jugadores[0].jugador_id, 900005, 5_000_000,
+                         "normal", 0, (3,), "pending", False, None)  # fmt: skip
+    bd.guardar_ofertas_recibidas([mia], T0)
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    s = cargar_situacion(bd, T1)
+    (oferta,) = s.ofertas_recibidas
+    assert (oferta["oferta_id"], oferta["importe"], oferta["trueque"]) == (
+        7,
+        5_000_000,
+        (3,),
+    )
+    assert cargar_situacion(bd, T0 - timedelta(hours=1)).ofertas_recibidas == ()
+    jugadores = s.liga.jugadores_rivales[900005]
+    assert {j["jugador_id"] for j in jugadores} == {
+        j.jugador_id for j in plantilla.jugadores
+    }
+    primero = plantilla.jugadores[0]
+    protegido = next(
+        j["protegido_hasta"] for j in jugadores if j["jugador_id"] == primero.jugador_id
+    )
+    assert protegido == primero.fecha_compra + timedelta(days=1)
+
+
+def test_lee_mis_clausulas_y_las_de_los_rivales(liga):
+    bd, plantilla = liga
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    s = cargar_situacion(bd, T1)
+    por_id = {j.jugador_id: j for j in plantilla.jugadores}
+    assert {d["jugador_id"] for d in s.mis_clausulas} == set(por_id)
+    for d in s.mis_clausulas:
+        j = por_id[d["jugador_id"]]
+        assert (d["clausula"], d["clausula_floor"], d["clausula_paso"]) == (
+            j.clausula,
+            j.clausula_floor,
+            j.clausula_paso,
+        )
+        assert d["escudo"] is False
+        assert d["protegido_hasta"] == j.fecha_compra + timedelta(days=1)
+    for d in s.liga.jugadores_rivales[900005]:
+        assert d["clausula"] == por_id[d["jugador_id"]].clausula
+        assert d["clausula_floor"] == por_id[d["jugador_id"]].clausula_floor
+    assert cargar_situacion(bd, T0 - timedelta(hours=1)).mis_clausulas == ()
+
+
+def test_la_proxima_jornada_es_la_primera_que_no_ha_acabado(liga):
+    bd, _ = liga
+    # El 27-oct a las 08:10 UTC la jornada 9 (27-29 oct) es la primera sin acabar.
+    s = cargar_situacion(bd, T1)
+    assert (s.proxima_jornada.jornada_id, s.proxima_jornada.numero) == (109, 9)
+    assert s.proxima_jornada.inicio == inicio(9)
+
+
+def test_el_lider_solo_cuenta_managers_activos(liga):
+    bd, _ = liga
+    # El inactivo (900009) tiene 74 puntos; el líder es el 900005 con 574.
+    assert cargar_situacion(bd, T1).puntos_lider == 574
+
+
+def test_no_mira_al_futuro(liga):
+    bd, plantilla = liga
+    antes = cargar_situacion(bd, T1)
+    reducida = dataclasses.replace(plantilla, jugadores=plantilla.jugadores[:1])
+    tarde = T0 + timedelta(hours=25)  # otro día: el mismo día se sobrescribe
+    bd.guardar_plantilla(
+        dataclasses.replace(reducida, saldo=Saldo(1, 1, 0)), tarde, proteccion_dias=1
+    )
+    bd.guardar_clasificacion(
+        [
+            dataclasses.replace(m, puntos=9999)
+            for m in _parsear_clasificacion(texto("clasificacion.html"))
+        ],
+        YO,
+        tarde,
+    )
+    assert cargar_situacion(bd, T1) == antes
+    despues = cargar_situacion(bd, tarde + timedelta(minutes=1))
+    assert len(despues.mis_jugadores) == 1
+    assert despues.saldo == 1
+    assert despues.puntos_lider == 9999
+    assert despues.datos_leidos_en == tarde
+
+
+def test_las_ofertas_cerradas_no_cuentan(liga):
+    bd, _ = liga
+    cerrado = datetime(2026, 10, 27, 16, 30, tzinfo=UTC)
+    assert cargar_situacion(bd, cerrado).mercado == ()
+
+
+def test_sin_datos_todo_queda_vacio(bd):
+    s = cargar_situacion(bd, LEIDO)
+    assert s.mi_id is None
+    assert s.mis_jugadores == ()
+    assert s.saldo is None
+    assert s.mercado == ()
+    assert s.mis_clausulas == ()
+    assert s.mis_puntos is None
+    assert s.puntos_lider is None
+    assert s.proxima_jornada is None
+    assert s.datos_leidos_en is None
+    assert s.liga.managers == ()
+    assert s.liga.eventos == ()
+    assert s.liga.puntos == {}

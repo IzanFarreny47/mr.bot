@@ -17,13 +17,22 @@ from core.api_client import (
     _fecha_mister,
     _parsear_catalogo,
     _parsear_clasificacion,
+    _parsear_equipos,
+    _parsear_estadisticas_jornada,
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
+    _parsear_ofertas_recibidas,
     _parsear_plantilla,
     _parsear_saldo,
 )
-from core.models import PuntosJornada, Saldo
+from core.models import (
+    EquipoLaLiga,
+    OfertaRecibida,
+    PartidoProximo,
+    PuntosJornada,
+    Saldo,
+)
 from tests.util import datos, texto
 
 BASE = "https://mister.mundodeportivo.com"
@@ -108,6 +117,7 @@ def test_plantilla_se_parsea_con_jugadores_y_alineacion():
     assert jugador.clausula == 23829000
     assert jugador.clausula_floor == 7943000
     assert jugador.clausula_multiplicador == 3.0
+    assert jugador.clausula_paso == 3
     assert jugador.origen == "clause"
     assert jugador.en_venta is False
     # "2026-09-07 00:26:17" es hora de Madrid (CEST, +2).
@@ -147,8 +157,99 @@ def test_ficha_de_jugador_se_parsea():
     assert jugador.clausula == 21991500
     assert len(jugador.historico_valor) == 5
     assert jugador.historico_valor[0] == (date(2026, 10, 22), 15107000)
-    assert jugador.puntos_jornadas[0] == PuntosJornada(4050, 9, 14)
-    assert jugador.puntos_jornadas[1].puntos is None
+    # J9: entró desde el banquillo y marcó.
+    assert jugador.puntos_jornadas[0] == PuntosJornada(
+        4050, 9, 14, equipo_jugo=True, titular=False, eventos=("sub_in", "goal"),
+        rival_id=4, inicio=datetime(2026, 10, 16, 19, 0, tzinfo=UTC),
+        fin=datetime(2026, 10, 19, 19, 0, tzinfo=UTC),
+    )  # fmt: skip
+    # J10: su equipo jugó y él no (lesionado).
+    j10 = jugador.puntos_jornadas[1]
+    assert (j10.puntos, j10.jugo, j10.equipo_jugo, j10.lesionado) == (
+        None, False, True, True,
+    )  # fmt: skip
+    # J11: aún no se ha jugado.
+    assert not jugador.puntos_jornadas[2].equipo_jugo
+    assert jugador.puntos_jornadas[2].inicio == datetime(
+        2026, 10, 30, 20, 0, tzinfo=UTC
+    )  # CET
+    assert jugador.proximo_partido == PartidoProximo(
+        4052, 3, 48, datetime.fromtimestamp(1793476800, UTC)
+    )
+
+
+def test_estadisticas_de_un_titular_se_parsean():
+    est = _parsear_estadisticas_jornada(datos("jornada_titular.json"))
+    assert (est.jugador_id, est.jornada_id, est.partido_id) == (58954, 4051, 38021)
+    assert (est.equipo_id, est.rival_id, est.local) == (15, 3, False)
+    assert (est.goles_favor, est.goles_contra) == (2, 1)
+    assert (est.puntos, est.valor_inicio) == (16, 24657000)
+    assert (est.minutos, est.nota) == (90, 8.2)
+    assert est.estadisticas["goals"] == 2
+    assert est.estadisticas["keyPass"] == 2
+    assert est.estadisticas["expectedGoals"] == 1.5968
+
+
+def test_estadisticas_de_un_suplente_se_parsean():
+    est = _parsear_estadisticas_jornada(datos("jornada_suplente.json"))
+    assert (est.jugador_id, est.equipo_id, est.rival_id) == (53098, 20, 19)
+    assert est.minutos == 25
+    assert est.puntos == 5
+
+
+def test_estadisticas_de_un_equipo_local_miran_los_goles_al_reves():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["match_team_id"] = 3
+    est = _parsear_estadisticas_jornada(contenido)
+    assert (est.local, est.rival_id) == (True, 15)
+    assert (est.goles_favor, est.goles_contra) == (1, 2)
+
+
+@pytest.mark.parametrize("vacio", ["", None])
+def test_estadisticas_sin_stats_quedan_vacias_y_la_nota_sale_del_proveedor(vacio):
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["stats"] = vacio
+    est = _parsear_estadisticas_jornada(contenido)
+    assert est.estadisticas == {}
+    assert (est.minutos, est.nota) == (0, 8.2)  # `mainProvider.rating`
+
+
+def test_estadisticas_con_clave_obligatoria_ausente_es_contrato_roto():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    del contenido["id_match"]
+    with pytest.raises(ContratoRoto):
+        _con_contrato("x", _parsear_estadisticas_jornada, contenido)
+
+
+def test_estadisticas_con_stats_ilegible_es_contrato_roto():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["stats"] = "{no es json"
+    with pytest.raises(ContratoRoto):
+        _con_contrato("x", _parsear_estadisticas_jornada, contenido)
+
+
+def test_ficha_sin_proximo_partido_lo_deja_en_none():
+    for vacio in ({}, [], None):
+        datos_ficha = copy.deepcopy(datos("ficha_jugador.json"))
+        datos_ficha["next_match"] = vacio
+        assert _parsear_jugador(datos_ficha).proximo_partido is None
+    sin_clave = copy.deepcopy(datos("ficha_jugador.json"))
+    del sin_clave["next_match"]
+    assert _parsear_jugador(sin_clave).proximo_partido is None
+
+
+def test_equipos_ignoran_el_id_cero():
+    equipos = _parsear_equipos(
+        {
+            "0": {"id": 0, "name": "void", "active": False},
+            "3": {"id": 3, "name": "Barcelona", "active": True},
+            "99": {"id": 99, "name": "Descendido", "active": False},
+        }
+    )
+    assert equipos == [
+        EquipoLaLiga(3, "Barcelona", True),
+        EquipoLaLiga(99, "Descendido", False),
+    ]
 
 
 def _ficha_propia() -> dict:
@@ -351,6 +452,14 @@ def test_sesion_toma_x_auth_y_manager_de_la_pagina_inicial(red):
     assert red.llamadas[0][:2] == ("GET", URL_INICIO)
 
 
+def test_get_equipos_sale_de_la_configuracion_sin_peticiones_extra(red):
+    cliente = red.cliente(_servidor({}))
+    cliente.manager_id  # noqa: B018 - abre la sesión (1 petición)
+    cliente._cfg["teams"] = {"3": {"id": 3, "name": "Barcelona", "active": True}}
+    assert cliente.get_equipos() == [EquipoLaLiga(3, "Barcelona", True)]
+    assert len(red.llamadas) == 1
+
+
 def test_get_saldo_hace_dos_peticiones_y_una_pausa(red):
     cliente = red.cliente(_servidor({"/ajax/balance": _ok(datos("saldo.json"))}))
     saldo = cliente.get_saldo()
@@ -450,6 +559,133 @@ def test_el_tope_de_peticiones_se_respeta(red):
     with pytest.raises(LimitePeticiones):
         cliente.get_saldo()
     assert len(red.llamadas) == 2
+
+
+def test_get_estadisticas_jornada_pide_jugador_y_jornada(red):
+    cliente = red.cliente(
+        _servidor({"/ajax/player-gameweek": _ok(datos("jornada_titular.json"))})
+    )
+    est = cliente.get_estadisticas_jornada(58954, 4051)
+
+    assert est.minutos == 90
+    assert red.llamadas[-1][2] == {"id_gameweek": 4051, "id_player": 58954}
+
+
+def test_estadisticas_con_400_es_none_y_no_se_reintenta(red):
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": RespuestaFalsa(400)}))
+    assert cliente.get_estadisticas_jornada(1, 4051) is None
+    assert len(red.llamadas) == 2  # la página de inicio y una sola petición
+    assert red.esperas == [2.0]  # solo la pausa entre peticiones, sin reintento
+
+
+def test_estadisticas_con_404_es_contrato_roto(red):
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": RespuestaFalsa(404)}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_estadisticas_jornada(1, 4051)
+
+
+def test_un_400_en_otro_endpoint_sigue_siendo_contrato_roto(red):
+    cliente = red.cliente(_servidor({"/ajax/balance": RespuestaFalsa(400)}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_saldo()
+
+
+# --- Ofertas recibidas ------------------------------------------------------------
+
+
+def _ofertas_con(**cambios) -> dict:
+    """El fixture de ofertas con `cambios` en la oferta principal y en su lista."""
+    d = copy.deepcopy(datos("ofertas_recibidas.json"))
+    entrada = d["offers"]["48657"]
+    entrada.update(cambios)
+    entrada["offers"][0].update(cambios)
+    return d
+
+
+def test_ofertas_recibidas_se_parsean():
+    (oferta,) = _parsear_ofertas_recibidas(datos("ofertas_recibidas.json"))
+    assert oferta == OfertaRecibida(
+        oferta_id=700021,
+        jugador_id=48657,
+        ofertante_id=900006,
+        importe=21318000,
+        tipo="normal",
+        dias_cesion=0,
+        trueque=(),
+        estado="pending",
+        publica=False,
+        caduca=None,
+    )
+
+
+def test_ofertas_recibidas_sin_ninguna_es_una_lista_vacia():
+    # PHP devuelve [] en vez de {} cuando no hay ofertas.
+    assert _parsear_ofertas_recibidas({"count": {}, "offers": []}) == []
+    assert _parsear_ofertas_recibidas({"count": {}, "offers": {}}) == []
+
+
+def test_ofertas_recibidas_aplana_todas_las_ofertas_de_un_jugador():
+    d = copy.deepcopy(datos("ofertas_recibidas.json"))
+    segunda = copy.deepcopy(d["offers"]["48657"]["offers"][0])
+    segunda.update(id_bid=700022, bid=22000000, id_uc=900007)
+    d["offers"]["48657"]["offers"].append(segunda)
+    ofertas = _parsear_ofertas_recibidas(d)
+    assert [(o.oferta_id, o.importe, o.ofertante_id) for o in ofertas] == [
+        (700021, 21318000, 900006),
+        (700022, 22000000, 900007),
+    ]
+
+
+def test_ofertas_recibidas_con_lista_vacia_usan_la_oferta_principal():
+    d = datos("ofertas_recibidas.json")
+    d["offers"]["48657"]["offers"] = []
+    (oferta,) = _parsear_ofertas_recibidas(d)
+    assert (oferta.oferta_id, oferta.importe) == (700021, 21318000)
+
+
+def test_ofertas_recibidas_aceptan_el_trueque_con_ids_o_con_jugadores():
+    con_ids = _parsear_ofertas_recibidas(_ofertas_con(barter=[101, "102"]))
+    assert con_ids[0].trueque == (101, 102)
+    con_objetos = _parsear_ofertas_recibidas(
+        _ofertas_con(barter=[{"id": 101, "name": "A"}, {"id": 102, "name": "B"}])
+    )
+    assert con_objetos[0].trueque == (101, 102)
+
+
+def test_ofertas_recibidas_cesion_publica_y_caducidad():
+    d = _ofertas_con(
+        type="loan", days=3, public=1, expiration_date="2026-10-28 05:00:00"
+    )
+    (oferta,) = _parsear_ofertas_recibidas(d)
+    assert (oferta.tipo, oferta.dias_cesion, oferta.publica) == ("loan", 3, True)
+    assert oferta.caduca == datetime(2026, 10, 28, 4, 0, tzinfo=UTC)
+
+
+def test_ofertas_recibidas_con_clave_obligatoria_ausente_es_contrato_roto():
+    d = datos("ofertas_recibidas.json")
+    del d["offers"]["48657"]["offers"][0]["bid"]
+    with pytest.raises(ContratoRoto):
+        _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, d)
+    with pytest.raises(ContratoRoto):
+        _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, {})
+
+
+def test_get_ofertas_recibidas_pide_el_endpoint_con_cuerpo_vacio(red):
+    ruta = "/ajax/sw/offers-received"
+    cliente = red.cliente(_servidor({ruta: _ok(datos("ofertas_recibidas.json"))}))
+    (oferta,) = cliente.get_ofertas_recibidas()
+
+    assert oferta.importe == 21318000
+    assert [(m, u.removeprefix(BASE), d) for m, u, d in red.llamadas][1:] == [
+        ("POST", ruta, {"post": ""})
+    ]
+
+
+def test_get_ofertas_recibidas_con_respuesta_rota_es_contrato_roto(red):
+    ruta = "/ajax/sw/offers-received"
+    cliente = red.cliente(_servidor({ruta: _ok({"count": {}})}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_ofertas_recibidas()
 
 
 def test_catalogo_pagina_hasta_recibir_una_pagina_vacia(red):
@@ -576,3 +812,27 @@ def test_los_errores_no_filtran_la_cookie_ni_x_auth(red, respuesta):
         cliente.get_saldo()
     assert COOKIE not in str(e.value)
     assert secreto_auth not in str(e.value)
+
+
+def test_estadisticas_sin_valor_de_inicio_no_son_contrato_roto():
+    # Jornadas antiguas de fichajes recientes: Mister no da "value".
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    del contenido["value"]
+    est = _parsear_estadisticas_jornada(contenido)
+    assert est.valor_inicio is None
+    assert est.minutos == 90
+
+
+def test_estadisticas_con_goles_sin_numero_no_son_contrato_roto():
+    # Partido aplazado o suspendido: Mister da "-" en los goles.
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["goals_home"] = contenido["goals_away"] = "-"
+    est = _parsear_estadisticas_jornada(contenido)
+    assert (est.goles_favor, est.goles_contra) == (None, None)
+
+
+def test_get_estadisticas_jornada_de_partido_aplazado_es_none(red):
+    aplazado = copy.deepcopy(datos("jornada_titular.json"))
+    aplazado.update(status="postponed", points="-")
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": _ok(aplazado)}))
+    assert cliente.get_estadisticas_jornada(58954, 4049) is None

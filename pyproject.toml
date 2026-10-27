@@ -12,7 +12,6 @@ dependencies = [
     "numpy>=1.26",
     "tzdata",                # zonas horarias en Windows (zoneinfo no las trae)
     "beautifulsoup4>=4.12",
-    "pulp>=2.8",
     "apscheduler>=3.10,<4",  # la 4.x cambia la API
 ]
 
