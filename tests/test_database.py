@@ -21,6 +21,8 @@ from core.models import (
     EquipoLaLiga,
     EstadoExterno,
     EventoLiga,
+    JugadorCatalogo,
+    ResultadoJornada,
     Saldo,
     Traspaso,
 )
@@ -482,6 +484,100 @@ def test_fecha_efectiva_es_final_date_o_created():
 
 def test_ultima_fecha_evento_sin_eventos(bd):
     assert bd.ultima_fecha_evento() is None
+
+
+# --- Lecturas de la liga y los rivales (M5) ---------------------------------------
+
+
+def _liga_con_rivales(bd):
+    """Managers 900005 (rival), 900008 (yo) y 900009 (inactivo), cada uno con
+    plantilla; dos jugadores catalogados con su posición."""
+    managers = _parsear_clasificacion(texto("clasificacion.html"))
+    bd.guardar_clasificacion(managers, 900008, T0)
+    plantilla = _parsear_plantilla(datos("perfil_manager.json"))
+    ids = [j.jugador_id for j in plantilla.jugadores]
+    bd.guardar_jugadores(
+        [
+            JugadorCatalogo(ids[0], "Uno", "DEL", 1, 1, 1, 0, 0.0, None, None, None),
+            JugadorCatalogo(ids[1], "Dos", "POR", 1, 1, 1, 0, 0.0, None, None, None),
+        ],
+        T0,
+    )
+    for manager in (900005, 900008, 900009):
+        bd.guardar_plantilla(
+            dataclasses.replace(plantilla, manager_id=manager, saldo=None),
+            T0,
+            proteccion_dias=1,
+        )
+    return plantilla, ids
+
+
+def test_managers_activos_incluye_al_que_soy_yo_y_no_a_los_inactivos(bd):
+    _liga_con_rivales(bd)
+    activos = bd.managers_activos()
+    assert [(m["id"], m["es_yo"]) for m in activos] == [(900005, False), (900008, True)]
+    assert all(m["nombre"] for m in activos)
+
+
+def test_eventos_y_resultados_hasta_el_corte(bd):
+    antes = datetime(2026, 10, 20, 5, tzinfo=UTC)
+    despues = datetime(2026, 10, 22, 5, tzinfo=UTC)
+    bd._con.execute(
+        "INSERT INTO jornadas (jornada_id, numero, inicio, fin) VALUES "
+        "(1, 1, '2026-10-17T00:00:00+00:00', '2026-10-19T00:00:00+00:00'), "
+        "(2, 2, '2026-10-24T00:00:00+00:00', '2026-10-26T00:00:00+00:00')"
+    )
+    resultado = ResultadoJornada(900001, 1, 60, 1000, False, 700_000)
+    bd.guardar_eventos(
+        [
+            EventoLiga(
+                1, "transfer", antes, antes, 1,
+                (Traspaso(7, "X", None, 900001, 1_500_000, "normal", 0),),
+                (resultado,),
+            ),
+            EventoLiga(
+                2, "transfer", despues, despues, 2,
+                (Traspaso(8, "Y", 900001, None, 2_000_000, "normal", 0),),
+                (dataclasses.replace(resultado, cobro=9),),
+            ),
+        ]
+    )  # fmt: skip
+    corte = datetime(2026, 10, 21, tzinfo=UTC)
+    (evento,) = bd.eventos_hasta(corte)
+    assert evento == {
+        "evento_id": 1,
+        "jugador_id": 7,
+        "fecha": antes,
+        "tipo": "compra",
+        "comprador_id": 900001,
+        "vendedor_id": None,
+        "precio": 1_500_000,
+    }
+    (res,) = bd.resultados_jornada_hasta(corte)
+    assert (res["jornada_id"], res["manager_id"], res["cobro"]) == (1, 900001, 700_000)
+    assert res["fin"] == datetime(2026, 10, 19, tzinfo=UTC)
+    assert len(bd.eventos_hasta(datetime(2026, 10, 23, tzinfo=UTC))) == 2
+    assert len(bd.resultados_jornada_hasta(datetime(2026, 10, 27, tzinfo=UTC))) == 2
+
+
+def test_plantillas_rivales_solo_de_activos_que_no_soy_yo(bd):
+    _, ids = _liga_con_rivales(bd)
+    plantillas = bd.plantillas_rivales_hasta(T1)
+    assert list(plantillas) == [900005]
+    posiciones = {j["jugador_id"]: j["posicion"] for j in plantillas[900005]}
+    assert posiciones == {ids[0]: "DEL", ids[1]: "POR"}
+
+
+def test_plantillas_rivales_usa_la_ultima_leida_y_no_mira_al_futuro(bd):
+    plantilla, ids = _liga_con_rivales(bd)
+    reducida = dataclasses.replace(
+        plantilla, manager_id=900005, jugadores=plantilla.jugadores[:1], saldo=None
+    )
+    bd.guardar_plantilla(reducida, T1 + timedelta(days=1), proteccion_dias=1)
+    assert len(bd.plantillas_rivales_hasta(T1)[900005]) == 2
+    tarde = bd.plantillas_rivales_hasta(T1 + timedelta(days=2))
+    assert [j["jugador_id"] for j in tarde[900005]] == [ids[0]]
+    assert bd.plantillas_rivales_hasta(T0 - timedelta(days=1)) == {}
 
 
 # --- Ejecuciones --------------------------------------------------------------

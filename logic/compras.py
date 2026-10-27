@@ -3,16 +3,19 @@
 Para cada oferta: valor justo para mí, puja máxima (con margen, recorte por poca
 confianza y los límites de saldo y exposición), puja sugerida que maximiza el beneficio
 esperado y clasificación. Después, entre las buenas, la combinación que cabe en el saldo
-y en las plazas libres (mochila exacta). La competencia sale de `competencia.p_ganar`.
+y en las plazas libres (mochila exacta). La competencia sale de `competencia.p_ganar`,
+que con el modelo de rivales (M5) usa los datos de la liga; M5 también aporta el valor
+defensivo (quitarle un jugador a un rival directo) y las pujas rivales esperadas.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from logic import competencia
+from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
 from logic.optimizer import mejores_onces
+from logic.rivals import ModeloRivales
 from logic.rules import (
     disponible_pujas,
     plazas_libres,
@@ -54,6 +57,12 @@ class Compra:
     tipos: tuple[str, ...]  # el primero es el principal
     confianza: float
     factores: tuple[Factor, ...]
+    # M5: mejor puja rival (si puja alguno), rival más probable y valor defensivo.
+    rivales_p50: int | None = None
+    rivales_p80: int | None = None
+    rival_probable: int | None = None
+    rivales_esperados: float = 0.0
+    valor_defensivo: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,14 +91,18 @@ def rejilla_pujas(precio_salida: int, puja_maxima: int, paso: int) -> list[int]:
 
 
 def mejor_puja(
-    oferta: dict, valor_justo: int, puja_maxima: int, config: dict
+    oferta: dict,
+    valor_justo: int,
+    puja_maxima: int,
+    config: dict,
+    modelo: ModeloRivales | None = None,
 ) -> tuple[int, float, float] | None:
     """`(puja, p_ganar, beneficio)` de la `x` de la rejilla que maximiza
     `p_ganar(x) × (valor_justo − x)`; a igualdad, la más barata."""
     mejor: tuple[int, float, float] | None = None
     paso = config["mercado"]["paso_puja"]
     for x in rejilla_pujas(oferta["precio_salida"], puja_maxima, paso):
-        p = competencia.p_ganar(oferta, x, config)
+        p = competencia.p_ganar(oferta, x, config, modelo)
         beneficio = p * (valor_justo - x)
         if mejor is None or beneficio > mejor[2]:
             mejor = (x, p, beneficio)
@@ -159,8 +172,9 @@ def _factores(
     multiplicador: float | None,
     recorte: float,
     config: dict,
+    extra: tuple[Factor, ...] = (),
 ) -> tuple[Factor, ...]:
-    factores: list[Factor] = []
+    factores: list[Factor] = list(extra)
     marginal = valoracion.ep_marginal_h
     if round(marginal, 1) != 0:
         factores.append(
@@ -210,6 +224,52 @@ def _factores(
     return principales(factores)
 
 
+def _ep_horizonte(perfil: PerfilJugador, config: dict) -> float:
+    """EP del jugador en el horizonte, descontado: Σ γ^k × EP_k (no el marginal)."""
+    gamma = config["descuento_jornadas"]
+    eps = perfil.eps[: config["horizonte_jornadas"]]
+    return sum(gamma**k * ep for k, ep in enumerate(eps))
+
+
+def _factores_rivales(
+    oferta: dict,
+    defensa: rivals.Defensa | None,
+    p50: int,
+    modelo: ModeloRivales,
+    config: dict,
+) -> tuple[Factor, ...]:
+    """Factores de M5: sobrepago típico, rivales que probablemente pujan y defensiva."""
+    factores: list[Factor] = []
+    referencia = oferta.get("valor") or oferta["precio_salida"]
+    sobrepago = rivals.sobrepago_tipico(oferta, modelo, config)
+    if sobrepago is not None:
+        factores.append(
+            Factor(
+                f"Los rivales suelen pagar un {sobrepago * 100:+.0f} % sobre el valor "
+                "por jugadores así",
+                -sobrepago * referencia,
+            )
+        )
+    n = round(rivals.rivales_esperados(oferta, modelo, config))
+    if n >= 1:
+        texto = (
+            "Probablemente puje 1 rival"
+            if n == 1
+            else f"Probablemente pujen {n} rivales"
+        )
+        factores.append(Factor(texto, -max(0, p50 - oferta["precio_salida"])))
+    if defensa is not None:
+        rival = modelo.nombres.get(defensa.rival_id, f"el manager {defensa.rival_id}")
+        factores.append(
+            Factor(
+                f"Le quitas a {rival} (a {abs(defensa.distancia_puntos)} pts de ti) "
+                f"un {oferta['posicion']} que necesita",
+                defensa.valor,
+            )
+        )
+    return tuple(factores)
+
+
 def evaluar_oferta(
     oferta: dict,
     perfil: PerfilJugador,
@@ -220,17 +280,34 @@ def evaluar_oferta(
     precio: PrecioPunto,
     limite: int,
     config: dict,
+    modelo: ModeloRivales | None = None,
 ) -> Compra | dict:
     """La compra evaluada o, si no hay puja posible, un dict con el porqué (para el
-    contexto del informe). `limite` es el menor de saldo disponible y exposición."""
+    contexto del informe). `limite` es el menor de saldo disponible y exposición.
+    Con `modelo` (M5) la competencia sale de los datos de la liga y se suma el valor
+    defensivo al valor justo."""
     cfg = config["mercado"]
+    oferta = {**oferta, "posicion": j.posicion}
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
+    defensa = None
+    if modelo is not None:
+        defensa = rivals.valor_defensivo(
+            oferta,
+            _ep_horizonte(perfil, config),
+            precio.euros_por_punto,
+            modelo,
+            config,
+        )
+    if defensa is not None:
+        valoracion = replace(
+            valoracion, valor_justo=valoracion.valor_justo + defensa.valor
+        )
     sin_recorte = valoracion.valor_justo * (1 - cfg["margen_seguridad"])
     recortada = confianza < cfg["umbral_confianza"]
     maxima = sin_recorte * (1 - cfg["recorte_confianza"]) if recortada else sin_recorte
     puja_maxima = int(min(maxima, limite))
     salida = oferta["precio_salida"]
-    mejor = mejor_puja(oferta, valoracion.valor_justo, puja_maxima, config)
+    mejor = mejor_puja(oferta, valoracion.valor_justo, puja_maxima, config, modelo)
     if mejor is None:
         if maxima < salida:
             motivo = "El precio de salida supera lo que vale para ti"
@@ -247,6 +324,20 @@ def evaluar_oferta(
         }
     puja, p, beneficio = mejor
     tipos = _tipos(perfil, valoracion, j, features, precio, config)
+    if defensa is not None:
+        tipos = sorted(
+            [*tipos, ("defensiva", float(defensa.valor))], key=lambda t: -t[1]
+        )
+    p50 = p80 = None
+    probable = None
+    esperados = 0.0
+    extra: tuple[Factor, ...] = ()
+    if modelo is not None and modelo.perfiles:
+        p50, p80 = rivals.pujas_rivales_esperadas(oferta, modelo, config)
+        masprobable = rivals.rival_mas_probable(oferta, modelo, config)
+        probable = masprobable[0] if masprobable else None
+        esperados = rivals.rivales_esperados(oferta, modelo, config)
+        extra = _factores_rivales(oferta, defensa, p50, modelo, config)
     recorte = int(sin_recorte - maxima) if recortada else 0
     return Compra(
         jugador_id=perfil.jugador_id,
@@ -270,7 +361,13 @@ def evaluar_oferta(
             _es_capitan(perfil, mi_plantilla, config),
             recorte,
             config,
+            extra,
         ),
+        rivales_p50=p50,
+        rivales_p80=p80,
+        rival_probable=probable,
+        rivales_esperados=esperados,
+        valor_defensivo=defensa.valor if defensa else 0,
     )
 
 
@@ -329,6 +426,11 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "precio_salida": compra.precio_salida,
             "vendedor": compra.vendedor_id,
             "tope_exposicion": tope,
+            "pujas_rivales_p50": compra.rivales_p50,
+            "pujas_rivales_p80": compra.rivales_p80,
+            "rival_probable": compra.rival_probable,
+            "rivales_esperados": compra.rivales_esperados,
+            "valor_defensivo": compra.valor_defensivo,
         },
     )
 
@@ -409,10 +511,12 @@ def recomendar_compras(
     confianzas: dict[int, float],
     precio: PrecioPunto,
     config: dict,
+    modelo: ModeloRivales | None = None,
 ) -> ResultadoCompras:
     """Pujas recomendadas hoy, o una única recomendación "no_pujar" con el motivo.
     `perfiles_mercado` y `confianzas` (la menor de M1 y M2) cubren a los jugadores
-    del mercado que están en las features."""
+    del mercado que están en las features. `modelo` es el de rivales (M5); sin él
+    se usa la competencia provisional."""
     cfg = config["mercado"]
     disponible = disponible_pujas(situacion, config)
     plazas = plazas_libres(situacion, config)
@@ -445,6 +549,7 @@ def recomendar_compras(
             precio,
             limite,
             config,
+            modelo,
         )
         if isinstance(evaluada, Compra):
             compras.append(evaluada)
@@ -465,6 +570,7 @@ def recomendar_compras(
             precio,
             limite,
             config,
+            modelo,
         )
 
     elegidas = _elegir_en_conjunto(

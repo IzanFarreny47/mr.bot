@@ -1398,6 +1398,83 @@ class BaseDatos:
             for f in filas
         ]
 
+    # --- Lecturas de la liga y los rivales (M5, logic/rivals.py) ------------------
+
+    def managers_activos(self) -> list[dict]:
+        """Managers que siguen en la liga (yo incluido): id, nombre y es_yo."""
+        filas = self._con.execute(
+            "SELECT id, nombre, es_yo FROM managers WHERE activo = 1 ORDER BY id"
+        )
+        return [
+            {"id": f["id"], "nombre": f["nombre"], "es_yo": bool(f["es_yo"])}
+            for f in filas
+        ]
+
+    def eventos_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Traspasos del feed resueltos hasta el corte (`fecha` <= corte), de más
+        antiguo a más reciente."""
+        filas = self._con.execute(
+            "SELECT evento_id, jugador_id, fecha, tipo, comprador_id, vendedor_id, "
+            "precio FROM eventos_liga WHERE fecha <= ? "
+            "ORDER BY fecha, evento_id, jugador_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "evento_id": f["evento_id"],
+                "jugador_id": f["jugador_id"],
+                "fecha": datetime.fromisoformat(f["fecha"]),
+                "tipo": f["tipo"],
+                "comprador_id": f["comprador_id"],
+                "vendedor_id": f["vendedor_id"],
+                "precio": f["precio"],
+            }
+            for f in filas
+        ]
+
+    def resultados_jornada_hasta(self, fecha_corte: datetime) -> list[dict]:
+        """Resultado de cada manager en las jornadas terminadas (`fin` <= corte):
+        `cobro` es el dinero que recibió al acabar la jornada."""
+        filas = self._con.execute(
+            "SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, j.fin "
+            "FROM resultados_jornada r "
+            "JOIN jornadas j ON j.jornada_id = r.jornada_id "
+            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            "ORDER BY r.jornada_id, r.manager_id",
+            (_iso(fecha_corte),),
+        )
+        return [
+            {
+                "jornada_id": f["jornada_id"],
+                "manager_id": f["manager_id"],
+                "puntos": f["puntos"],
+                "cobro": f["cobro"],
+                "fin": datetime.fromisoformat(f["fin"]),
+            }
+            for f in filas
+        ]
+
+    def plantillas_rivales_hasta(self, fecha_corte: datetime) -> dict[int, list[dict]]:
+        """Última plantilla leída hasta el corte de cada manager activo que no soy yo:
+        `manager_id` → [{jugador_id, posicion}]. Sin plantilla leída, no hay clave."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT p.manager_id, p.jugador_id, j.posicion "
+            "FROM plantillas_snapshot p "
+            "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "LEFT JOIN jugadores j ON j.id = p.jugador_id "
+            "WHERE p.leido_en <= ? AND p.fecha = (SELECT MAX(x.fecha) "
+            "FROM plantillas_snapshot x WHERE x.manager_id = p.manager_id "
+            "AND x.leido_en <= ?) ORDER BY p.manager_id, p.jugador_id",
+            (ts, ts),
+        )
+        plantillas: dict[int, list[dict]] = {}
+        for f in filas:
+            plantillas.setdefault(f["manager_id"], []).append(
+                {"jugador_id": f["jugador_id"], "posicion": f["posicion"]}
+            )
+        return plantillas
+
     # --- Recomendaciones --------------------------------------------------------
 
     def guardar_recomendaciones(

@@ -267,13 +267,16 @@ class MisterClient:
     def get_estadisticas_jornada(
         self, jugador_id: int, jornada_id: int
     ) -> EstadisticasJornada | None:
-        """None si el jugador no jugó esa jornada (Mister responde HTTP 400)."""
+        """None si el jugador no jugó esa jornada (Mister responde HTTP 400) o si el
+        partido se aplazó (`status: "postponed"`, con `points: "-"`)."""
         datos = self._pedir_json(
             "/ajax/player-gameweek",
             {"id_gameweek": jornada_id, "id_player": jugador_id},
             sin_datos=(400,),
         )
-        if datos is None:
+        if datos is None or (
+            isinstance(datos, dict) and datos.get("status") == "postponed"
+        ):
             return None
         return _con_contrato(
             "estadísticas de jornada", _parsear_estadisticas_jornada, datos
@@ -577,6 +580,11 @@ def _parsear_puntos_jornada(j: dict) -> PuntosJornada:
     )
 
 
+def _goles(valor) -> int | None:
+    """Mister da "-" en vez de goles en partidos aplazados o suspendidos."""
+    return int(valor) if str(valor).lstrip("-").isdigit() else None
+
+
 def _parsear_estadisticas_jornada(datos: dict) -> EstadisticasJornada:
     # `stats` llega como texto JSON; vacío o nulo si no hay detalle.
     stats = json.loads(datos["stats"]) if datos["stats"] else {}
@@ -596,8 +604,10 @@ def _parsear_estadisticas_jornada(datos: dict) -> EstadisticasJornada:
         equipo_id=equipo_id,
         rival_id=visitante_id if equipo_id == local_id else local_id,
         local=equipo_id == local_id,
-        goles_favor=int(datos["goals_home" if equipo_id == local_id else "goals_away"]),
-        goles_contra=int(
+        goles_favor=_goles(
+            datos["goals_home" if equipo_id == local_id else "goals_away"]
+        ),
+        goles_contra=_goles(
             datos["goals_away" if equipo_id == local_id else "goals_home"]
         ),
         puntos=None if puntos is None else int(puntos),

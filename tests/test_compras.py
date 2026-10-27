@@ -50,6 +50,7 @@ def correr(
     mis=MIS,
     confianzas=None,
     config=CONFIG,
+    modelo=None,
 ):
     sit = Situacion(
         CORTE,
@@ -67,7 +68,7 @@ def correr(
     )
     confianzas = confianzas or dict.fromkeys(perfiles, 1.0)
     return recomendar_compras(
-        sit, perfiles, list(mis), feats, confianzas, PRECIO, config
+        sit, perfiles, list(mis), feats, confianzas, PRECIO, config, modelo
     )
 
 

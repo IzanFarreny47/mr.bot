@@ -101,8 +101,8 @@ mercado:
   max_exposicion_jugador: 0.25
   sobrepago_rival_por_defecto: 0.08
   top_n_informe: 8             # ofertas "no" que se muestran como contexto en el informe
-  dispersion_pujas_rivales: 0.10   # σ (log) de la mejor puja rival; provisional hasta M5
-  p_sin_pujas: 0.25                # prob. de que ningún rival puje; provisional hasta M5
+  dispersion_pujas_rivales: 0.10   # σ (log) de la puja rival sin datos (previo de M5 y modelo provisional)
+  p_sin_pujas: 0.25                # prob. de que ningún rival puje (solo el modelo provisional, sin rivales conocidos)
   paso_puja: 10000                 # pujas en múltiplos de 10.000 €
   umbral_compra_clara: 300000      # beneficio esperado (€) para 🟢
   umbral_interesante: 50000        # beneficio esperado (€) para 🟡
@@ -112,6 +112,17 @@ mercado:
   umbral_revalorizacion: 0.05      # subida esperada en 7 días para "especulativa" (y caída desde el máximo para "vuelta_lesion")
   umbral_titular_vuelta: 0.6       # fracción de titularidades previas para "vuelta_lesion"
   margen_calendario: 0.05          # rivales del horizonte con fuerza ≥ 1 + esto: "calendario"
+
+rivales:                       # M5: competencia en las pujas (logic/rivals.py)
+  prior_compras: 5             # compras "ficticias" con la media de la liga
+  franjas_valor: [1000000, 5000000, 15000000]   # límites de franja de precio (vacío = sin franjas)
+  dias_actividad: 21           # ventana de la actividad (compras por semana)
+  necesidad_base: 0.2          # necesidad de cualquier posición aunque la tenga cubierta
+  q_base: 0.35                 # prob. de que un rival medio puje por un jugador cualquiera
+  q_max: 0.9
+  peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
+  distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
+  factor_defensivo: 0.3        # cuánto vale para mí un punto que le quito a un rival directo
 
 tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
   subida_fuerte: 3.0

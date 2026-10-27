@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from core.api_client import _parsear_clasificacion, _parsear_mercado, _parsear_plantilla
-from core.models import Saldo
+from core.models import EventoLiga, JugadorCatalogo, Saldo, Traspaso
 from logic.features import cargar_situacion
 from tests.builders import LEIDO, inicio, poblar
 from tests.util import datos, texto
@@ -45,6 +45,34 @@ def test_lee_mi_situacion(liga):
     )
     assert (s.mis_puntos, s.puntos_lider) == (564, 574)
     assert s.datos_leidos_en == T0
+
+
+def test_lee_la_liga_y_los_rivales(liga):
+    bd, plantilla = liga
+    ids = [j.jugador_id for j in plantilla.jugadores]
+    bd.guardar_jugadores(
+        [JugadorCatalogo(ids[0], "A", "DEL", 1, 1, 1, 0, 0.0, None, None, None)], LEIDO
+    )
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    compra = Traspaso(7, "X", None, 900005, 1_500_000, "normal", 0)
+    antes = T0 - timedelta(days=1)
+    despues = T1 + timedelta(days=1)
+    bd.guardar_eventos(
+        [
+            EventoLiga(1, "transfer", antes, antes, traspasos=(compra,)),
+            EventoLiga(2, "transfer", despues, despues, traspasos=(compra,)),
+        ]
+    )
+    s = cargar_situacion(bd, T1)
+    assert [m["id"] for m in s.liga.managers] == [900005, 900008]
+    assert [(e["evento_id"], e["tipo"]) for e in s.liga.eventos] == [(1, "compra")]
+    assert s.liga.resultados == ()
+    assert s.liga.plantillas_rivales == {900005: ("DEL",)}
+    assert s.liga.puntos == {900005: 574, 900008: 564}
 
 
 def test_la_proxima_jornada_es_la_primera_que_no_ha_acabado(liga):
@@ -101,3 +129,6 @@ def test_sin_datos_todo_queda_vacio(bd):
     assert s.puntos_lider is None
     assert s.proxima_jornada is None
     assert s.datos_leidos_en is None
+    assert s.liga.managers == ()
+    assert s.liga.eventos == ()
+    assert s.liga.puntos == {}

@@ -1,7 +1,8 @@
 """Línea de órdenes del bot: `python main.py backfill` (fichas y estadísticas por
 jornada; se reanuda si se corta), `python main.py recoger` y `python main.py recomendar`
 (motor de recomendaciones sobre lo ya guardado; no usa la red) y
-`python main.py vender <importe>` (plan de venta para llegar a un saldo)."""
+`python main.py vender <importe>` (plan de venta para llegar a un saldo) y
+`python main.py rivales` (ficha de cada rival: sobreprecio, actividad y necesidades)."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from core.paths import RAIZ, ruta_bd
 from core.recogida import backfill, recoger
 from logic.features import cargar_datos, cargar_situacion
 from logic.recommender import ResultadoMotor, ejecutar_motor
+from logic.rivals import ModeloRivales, construir_modelo
 
 MENSAJE_SIN_TOKEN = (
     "Falta MISTER_REFRESH_TOKEN: copia la cookie refresh-token de Mister en .env"
@@ -107,11 +109,18 @@ def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
         if r.tipo == "mercado":
             lineas.append(f"  Hoy no pujes: {d['motivo']}")
             continue
+        rivales = ""
+        if d.get("pujas_rivales_p50") is not None:
+            rivales = (
+                f" · rivales: p50 {_euros(d['pujas_rivales_p50'])} / "
+                f"p80 {_euros(d['pujas_rivales_p80'])}"
+            )
         lineas.append(
             f"  {_MARCAS[d['clasificacion']]} {d['nombre']} ({d['posicion']}) · "
             f"salida {_euros(d['precio_salida'])} · puja sugerida {_euros(r.importe)} "
             f"(máx. {_euros(d['puja_maxima'])}) · gana al {d['p_ganar'] * 100:.0f} % · "
             f"beneficio esperado {_euros(round(r.score))} · {', '.join(d['tipos'])}"
+            f"{rivales}"
         )
         lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
     contexto = resultado.inputs.get("mercado", {}).get("contexto", [])
@@ -210,6 +219,56 @@ def _x(multiplicador: float) -> str:
     return "x" + f"{multiplicador:g}".replace(".", ",")
 
 
+def texto_rivales(modelo: ModeloRivales) -> str:
+    """Una ficha por rival activo: lo que se sabe de cómo puja y cómo está."""
+    lineas = [
+        f"Rivales ({len(modelo.perfiles)}): {modelo.n_subastas} compras al mercado "
+        f"observadas en la liga · sobreprecio típico "
+        f"{(modelo.liga_mediana - 1) * 100:+.0f} % (± {modelo.liga_sigma * 100:.0f} %) "
+        f"· confianza {modelo.confianza * 100:.0f} %"
+    ]
+    for rid, p in sorted(modelo.perfiles.items()):
+        nombre = modelo.nombres.get(rid, f"manager {rid}")
+        necesidades = " · ".join(
+            f"{pos} {v * 100:.0f} %" for pos, v in p.necesidades.items()
+        )
+        if p.distancia_puntos is None:
+            distancia = "desconocida"
+        elif p.distancia_puntos == 0:
+            distancia = "empatado contigo"
+        elif p.distancia_puntos > 0:
+            distancia = f"{p.distancia_puntos} pts por delante de ti"
+        else:
+            distancia = f"{-p.distancia_puntos} pts por detrás de ti"
+        if p.saldo_flujo is None:
+            saldo = "desconocido"
+        else:
+            saldo = (
+                f"{'+' if p.saldo_flujo > 0 else ''}{_euros(p.saldo_flujo)} desde el "
+                "primer movimiento del feed (relativo: no conocemos su saldo inicial, "
+                "poca fiabilidad)"
+            )
+        lineas += [
+            "",
+            f"{nombre} (confianza {p.confianza * 100:.0f} %)",
+            f"  Compras en el histórico: {p.n_compras} · sobreprecio típico "
+            f"{(p.mediana_ratio - 1) * 100:+.0f} % (± {p.sigma_log * 100:.0f} %) · "
+            f"actividad {_coma(p.compras_por_semana)} compras/semana",
+            f"  Necesidades: {necesidades}",
+            f"  Saldo por flujo: {saldo}",
+            f"  Puntos: {distancia}",
+        ]
+        lineas += [f"  · {f}" for f in p.factores]
+    return "\n".join(lineas)
+
+
+def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
+    """Modelo de los rivales con lo que hay en la BD (no usa la red ni guarda nada)."""
+    datos = cargar_datos(bd, ahora)
+    situacion = cargar_situacion(bd, ahora)
+    return construir_modelo(datos, situacion, config, ahora)
+
+
 def recomendar(
     config: dict,
     bd: BaseDatos,
@@ -233,7 +292,7 @@ def recomendar(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="main.py", description=__doc__)
     parser.add_argument(
-        "comando", choices=["backfill", "recoger", "recomendar", "vender"]
+        "comando", choices=["backfill", "recoger", "recomendar", "vender", "rivales"]
     )
     parser.add_argument(
         "importe", nargs="?", type=int, help="saldo a conseguir (€), solo para vender"
@@ -253,6 +312,13 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(errors="replace")
         print(texto_resultado(resultado))
+        return 0
+    if args.comando == "rivales":
+        with BaseDatos(ruta_bd()) as bd:
+            modelo = rivales(cargar_config(), bd, datetime.now(UTC))
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")
+        print(texto_rivales(modelo))
         return 0
     if args.comando == "vender":
         with BaseDatos(ruta_bd()) as bd:

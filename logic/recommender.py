@@ -1,7 +1,7 @@
 """Recomendador: encadena variables, modelos, valoración, decisiones y guardarraíles.
 
 Paso 4a: precio del punto y alineación (D3). Paso 4b: pujas en el mercado (D1).
-Paso 5: ventas (D2) y saldo (D6).
+Paso 5: ventas (D2) y saldo (D6). Paso 6: rivales (M5) y competencia en las pujas.
 Pura: la BD se lee antes (`cargar_datos`, `cargar_situacion`) y la fecha se pasa
 como argumento.
 """
@@ -22,6 +22,7 @@ from logic.optimizer import (
     multiplicador_capitan,
     valor_inicio_estimado,
 )
+from logic.rivals import construir_modelo, resumen_modelo
 from logic.rules import datos_frescos, validar_once
 from logic.saldo import gestionar_saldo
 from logic.tipos import Factor, Recomendacion, principales
@@ -314,6 +315,8 @@ def ejecutar_motor(
             valor_inicio_estimado(valor.valor, valor, dias, config),
         )  # fmt: skip
         confianzas_mercado[jid] = min(disp[jid].confianza, puntos[jid].confianza)
+    rivales = construir_modelo(datos, situacion, config, fecha_corte)
+    inputs["rivales"] = resumen_modelo(rivales)
     compras = recomendar_compras(
         situacion,
         perfiles_mercado,
@@ -322,6 +325,7 @@ def ejecutar_motor(
         confianzas_mercado,
         precio,
         config,
+        rivales,
     )
     alertas += compras.alertas
     inputs["mercado"] = compras.inputs

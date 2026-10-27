@@ -110,8 +110,8 @@ class EstadisticasJornada:
     equipo_id: int
     rival_id: int
     local: bool
-    goles_favor: int
-    goles_contra: int
+    goles_favor: int | None  # None si Mister da "-" (partido aplazado o suspendido)
+    goles_contra: int | None
     puntos: int | None
     valor_inicio: int | None  # valor al empezar la jornada (fija el multiplicador)
     minutos: int

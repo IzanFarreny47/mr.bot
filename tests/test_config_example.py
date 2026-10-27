@@ -26,6 +26,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "reglas",
         "riesgo",
         "mercado",
+        "rivales",
         "tendencia_umbrales_pct_dia",
         "disponibilidad",
         "puntos_esperados",
@@ -87,3 +88,18 @@ def test_config_example_tiene_los_parametros_de_d2_y_d6():
         "candidatos_plan",
     }
     assert config["saldo"].keys() == {"mercados_aviso"}
+
+
+def test_config_example_tiene_los_parametros_de_m5():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["rivales"].keys() == {
+        "prior_compras",
+        "franjas_valor",
+        "dias_actividad",
+        "necesidad_base",
+        "q_base",
+        "q_max",
+        "peso_necesidad",
+        "distancia_rival_directo",
+        "factor_defensivo",
+    }

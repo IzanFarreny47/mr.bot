@@ -715,3 +715,18 @@ def test_estadisticas_sin_valor_de_inicio_no_son_contrato_roto():
     est = _parsear_estadisticas_jornada(contenido)
     assert est.valor_inicio is None
     assert est.minutos == 90
+
+
+def test_estadisticas_con_goles_sin_numero_no_son_contrato_roto():
+    # Partido aplazado o suspendido: Mister da "-" en los goles.
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["goals_home"] = contenido["goals_away"] = "-"
+    est = _parsear_estadisticas_jornada(contenido)
+    assert (est.goles_favor, est.goles_contra) == (None, None)
+
+
+def test_get_estadisticas_jornada_de_partido_aplazado_es_none(red):
+    aplazado = copy.deepcopy(datos("jornada_titular.json"))
+    aplazado.update(status="postponed", points="-")
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": _ok(aplazado)}))
+    assert cliente.get_estadisticas_jornada(58954, 4049) is None

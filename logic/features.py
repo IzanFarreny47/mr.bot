@@ -171,6 +171,26 @@ class JornadaProxima:
 
 
 @dataclass(frozen=True, slots=True)
+class DatosLiga:
+    """Lo que se sabe de la liga y los rivales a `fecha_corte` (plan C.1.6, M5).
+
+    - managers: id, nombre, es_yo (solo los activos, yo incluido)
+    - eventos: evento_id, jugador_id, fecha (datetime UTC), tipo, comprador_id,
+      vendedor_id, precio
+    - resultados: jornada_id, manager_id, puntos, cobro, fin (datetime UTC)
+    - plantillas_rivales: manager_id → posiciones de los jugadores de su última
+      plantilla leída (sin clave = plantilla desconocida)
+    - puntos: manager_id → puntos totales en la última clasificación (activos)
+    """
+
+    managers: tuple[dict, ...] = ()
+    eventos: tuple[dict, ...] = ()
+    resultados: tuple[dict, ...] = ()
+    plantillas_rivales: dict[int, tuple[str, ...]] = field(default_factory=dict)
+    puntos: dict[int, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
 class Situacion:
     """Mi situación en la liga a `fecha_corte` (plan C.1.7). `None` / vacío = no hay
     datos. Dinero en euros; `mercado` son ofertas abiertas con jugador_id,
@@ -186,6 +206,7 @@ class Situacion:
     puntos_lider: int | None = None  # el líder entre los managers activos
     proxima_jornada: JornadaProxima | None = None
     datos_leidos_en: datetime | None = None  # la más antigua de plantilla y mercado
+    liga: DatosLiga = field(default_factory=DatosLiga)
 
 
 def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
@@ -222,6 +243,18 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         else None,
         # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
         datos_leidos_en=min(lecturas, default=None),
+        liga=DatosLiga(
+            managers=tuple(bd.managers_activos()),
+            eventos=tuple(bd.eventos_hasta(fecha_corte)),
+            resultados=tuple(bd.resultados_jornada_hasta(fecha_corte)),
+            plantillas_rivales={
+                manager: tuple(j["posicion"] for j in jugadores if j["posicion"])
+                for manager, jugadores in bd.plantillas_rivales_hasta(
+                    fecha_corte
+                ).items()
+            },
+            puntos={m["manager_id"]: m["puntos_totales"] for m in activos},
+        ),
     )
 
 

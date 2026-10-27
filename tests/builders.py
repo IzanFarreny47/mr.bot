@@ -128,6 +128,17 @@ CONFIG_MODELOS = {
         "umbral_titular_vuelta": 0.6,
         "margen_calendario": 0.05,
     },
+    "rivales": {
+        "prior_compras": 5,
+        "franjas_valor": [1_000_000, 5_000_000, 15_000_000],
+        "dias_actividad": 21,
+        "necesidad_base": 0.2,
+        "q_base": 0.35,
+        "q_max": 0.9,
+        "peso_necesidad": 0.6,
+        "distancia_rival_directo": 40,
+        "factor_defensivo": 0.3,
+    },
     "disponibilidad": {
         "umbral_alinear": 0.6,
         "factor_duda": 0.5,
