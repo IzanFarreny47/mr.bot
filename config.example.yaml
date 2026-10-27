@@ -51,8 +51,18 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 
-venta:
+venta:                         # D2 (logic/ventas.py)
   liquidez_permanente: true    # tener siempre prescindibles en el mercado
+  factor_precio_juego: 1.0     # el juego puja ≈ el valor del jugador
+  umbral_venta: 300000         # ganancia (€) para recomendar vender
+  umbral_bajada: 0.03          # bajada esperada en 7 días que cuenta como señal
+  umbral_titularidad: 0.4      # P(titular) por debajo: señal de pérdida de rol
+  umbral_ep_prescindible: 0.5  # pts extra en mi once (horizonte) por debajo: prescindible
+  max_ventas_plan: 4           # "vender para conseguir X": como mucho tantos jugadores
+  candidatos_plan: 12          # ... elegidos entre los de menor aporte a mi once
+
+saldo:                         # D6 (logic/saldo.py)
+  mercados_aviso: 1            # con este número de mercados (o menos) antes de la jornada, alerta urgente
 
 horizonte_jornadas: 4          # H
 descuento_jornadas: 0.85       # γ

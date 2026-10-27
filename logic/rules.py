@@ -2,17 +2,19 @@
 
 Este archivo cubre los del once (3), los datos desactualizados (5) y los de las pujas
 (1 saldo y 6 exposición, con D1). El 4 (recorte por confianza) lo aplica `compras.py`
-al calcular la puja máxima. El 2 (ventas) llegará con D2.
+al calcular la puja máxima. El 2 (ventas) es `validar_ventas`, con D2.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from logic.availability import PrediccionDisponibilidad
 from logic.features import Situacion
-from logic.optimizer import Once
+from logic.optimizer import Once, mejores_onces
 from logic.tipos import Recomendacion
+from logic.valuation import PerfilJugador, candidatos_jornada
 
 
 def validar_once(
@@ -117,3 +119,48 @@ def validar_pujas(
     if len(pujas) > plazas_libres(situacion, config):
         problemas.append("Hay más pujas que plazas libres en la plantilla")
     return problemas
+
+
+def problemas_plantilla(
+    plantilla: list[PerfilJugador],
+    config: dict,
+    exigir_completo: bool = True,
+    antes: list[PerfilJugador] | None = None,
+) -> list[str]:
+    """Problemas de una plantilla para la próxima jornada (lista vacía = válida):
+    bajo los `liga.minimos_posicion` o sin un once posible. Con `exigir_completo`, el
+    mejor once tampoco puede incluir a nadie con P(jugar) bajo el umbral.
+
+    Con `antes` (la plantilla antes de vender), una posición que ya estaba bajo el
+    mínimo solo es problema si se reduce aún más: si no, con 4 defensas y mínimo 5
+    no se podría vender ni a un delantero."""
+    problemas: list[str] = []
+    for posicion, minimo in config["liga"]["minimos_posicion"].items():
+        hay = sum(1 for p in plantilla if p.posicion == posicion)
+        habia = (
+            sum(1 for p in antes if p.posicion == posicion)
+            if antes is not None
+            else minimo
+        )
+        if hay < minimo and hay < habia:
+            problemas.append(f"Quedarían {hay} {posicion} y el mínimo es {minimo}")
+    onces = mejores_onces(candidatos_jornada(plantilla, 0), config, n=1)
+    if not onces:
+        problemas.append("La plantilla se quedaría sin un once válido")
+    elif exigir_completo and not onces[0].completo:
+        problemas.append("El once incluiría titulares con poca probabilidad de jugar")
+    return problemas
+
+
+def validar_ventas(
+    vendidos: Iterable[int], plantilla: list[PerfilJugador], config: dict
+) -> list[str]:
+    """Problemas de vender a `vendidos` de mi `plantilla` (guardarraíl 2): sin once
+    válido o bajo los mínimos por posición. Si el once ya no era completo antes de
+    vender (lesiones), no se exige que lo sea después."""
+    fuera = set(vendidos)
+    antes = mejores_onces(candidatos_jornada(plantilla, 0), config, n=1)
+    resto = [p for p in plantilla if p.jugador_id not in fuera]
+    return problemas_plantilla(
+        resto, config, bool(antes) and antes[0].completo, antes=plantilla
+    )

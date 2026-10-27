@@ -289,7 +289,7 @@ def con_mercado(*ofertas, saldo=30_000_000, **cambios):
 
 def test_sin_ofertas_dice_que_hoy_no_se_puja():
     r = motor()
-    alineacion, mercado = r.recomendaciones
+    alineacion, *_, mercado = r.recomendaciones
     assert alineacion.tipo == "alineacion"
     assert (mercado.tipo, mercado.accion) == ("mercado", "no_pujar")
     assert "No hay jugadores" in mercado.detalle["motivo"]
@@ -327,3 +327,63 @@ def test_con_saldo_negativo_no_puja():
     r = motor(liga_con_fichable(), con_mercado(oferta_fichable(), saldo=-1_000_000))
     assert not [x for x in r.recomendaciones if x.tipo == "puja"]
     assert r.recomendaciones[-1].accion == "no_pujar"
+
+
+# --- Ventas (D2) y saldo (D6) -------------------------------------------------------
+
+
+def test_los_prescindibles_se_ponen_en_el_mercado_sin_romper_los_minimos():
+    r = motor()
+    ventas = [x for x in r.recomendaciones if x.tipo == "venta"]
+    # 15 jugadores justos de mínimos (2 POR): solo el 2.º portero puede ir al mercado.
+    assert [(x.accion, x.jugador_id, x.importe) for x in ventas] == [
+        ("poner_en_mercado", 1, 6_000_000)
+    ]
+    guardado = json.loads(json.dumps(r.inputs))
+    assert len(guardado["ventas"]["jugadores"]) == 15
+    assert {j["clasificacion"] for j in guardado["ventas"]["jugadores"]} == {
+        "en_mercado",
+        "mantener",
+    }
+    assert all(j["motivo"] for j in guardado["ventas"]["jugadores"])
+
+
+def test_con_saldo_suficiente_el_saldo_no_da_alertas():
+    r = motor()
+    assert not [x for x in r.recomendaciones if x.tipo == "saldo"]
+    assert r.inputs["saldo"]["saldo_proyectado"] == 5_000_000
+    assert r.inputs["saldo"]["alertas"] == []
+
+
+def test_saldo_negativo_da_alerta_urgente_con_plan_de_venta():
+    sit = situacion(saldo=-1_000_000, saldo_futuro=-1_000_000)
+    r = motor(sit=sit)
+    (urgente,) = (x for x in r.recomendaciones if x.tipo == "saldo")
+    assert urgente.accion == "cubrir_saldo"
+    assert urgente.detalle["plan"]["jugadores"] == [1]
+    assert urgente.detalle["mercados_antes_de_jornada"] == 3
+    assert r.inputs["saldo"]["saldo_proyectado"] == -1_000_000
+    # Primero lo urgente.
+    assert [x.tipo for x in r.recomendaciones][:2] == ["alineacion", "saldo"]
+
+
+def test_las_pujas_recomendadas_entran_en_el_saldo_proyectado():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+    assert r.inputs["saldo"]["pujas"] == puja.importe
+    assert r.inputs["saldo"]["saldo_proyectado"] == 30_000_000 - puja.importe
+    assert r.inputs["saldo"]["saldo_proyectado"] >= 0
+
+
+def test_vender_para_un_objetivo_devuelve_los_planes():
+    r = ejecutar_motor(mini_liga(), None, situacion(), CONFIG_MOTOR, CORTE, 8_000_000)
+    assert r.planes_venta
+    assert r.planes_venta[0].jugadores == (1,)  # 5M + 6M ≥ 8M, sin tocar los mínimos
+    assert motor().planes_venta == ()
+
+
+def test_las_ventas_usan_la_config():
+    otra = deepcopy(CONFIG_MOTOR)
+    otra["venta"]["liquidez_permanente"] = False
+    r = motor(config=otra)
+    assert not [x for x in r.recomendaciones if x.tipo == "venta"]

@@ -16,6 +16,7 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         "fuentes",
         "liga",
         "venta",
+        "saldo",
         "horizonte_jornadas",
         "descuento_jornadas",
         "ewma_alpha",
@@ -71,3 +72,18 @@ def test_config_example_tiene_los_parametros_de_mercado_de_d1():
         "umbral_titular_vuelta",
         "margen_calendario",
     }
+
+
+def test_config_example_tiene_los_parametros_de_d2_y_d6():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["venta"].keys() == {
+        "liquidez_permanente",
+        "factor_precio_juego",
+        "umbral_venta",
+        "umbral_bajada",
+        "umbral_titularidad",
+        "umbral_ep_prescindible",
+        "max_ventas_plan",
+        "candidatos_plan",
+    }
+    assert config["saldo"].keys() == {"mercados_aviso"}

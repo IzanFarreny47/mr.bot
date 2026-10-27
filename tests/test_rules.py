@@ -11,10 +11,12 @@ from logic.rules import (
     tope_exposicion,
     validar_once,
     validar_pujas,
+    validar_ventas,
 )
 from logic.tipos import Recomendacion
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE
+from tests.test_valuation import mi_plantilla
 
 POSICIONES = ["POR"] * 2 + ["DEF"] * 6 + ["MED"] * 6 + ["DEL"] * 4
 
@@ -155,3 +157,34 @@ def test_no_mas_pujas_que_plazas_libres():
 def test_el_tope_de_exposicion_es_un_porcentaje_del_patrimonio():
     assert tope_exposicion(100_000_000, CONFIG) == 25_000_000
     assert tope_exposicion(-5, CONFIG) == 0
+
+
+# --- Ventas (guardarraíl 2) ---
+
+
+def test_validar_ventas_acepta_vender_al_sobrante():
+    assert validar_ventas([18], mi_plantilla(), CONFIG) == []
+
+
+def test_validar_ventas_rechaza_bajar_de_los_minimos_por_posicion():
+    problemas = validar_ventas([1, 2], mi_plantilla(), CONFIG)
+    assert any("0 POR" in p for p in problemas)
+    assert any("sin un once válido" in p for p in problemas)
+
+
+def test_validar_ventas_rechaza_dejar_la_plantilla_sin_once():
+    sin_delanteros = validar_ventas([15, 16, 17, 18], mi_plantilla(), CONFIG)
+    assert any("DEL" in p for p in sin_delanteros)
+
+
+def test_validar_ventas_no_exige_once_completo_si_ya_no_lo_era():
+    mis = [replace(p, p_juega=0.3) if p.jugador_id == 3 else p for p in mi_plantilla()]
+    assert validar_ventas([18], mis, CONFIG) == []
+
+
+def test_con_una_posicion_ya_bajo_el_minimo_se_puede_vender_de_otra():
+    # 4 defensas con mínimo 5 (caso real): vender un delantero sobrante sí,
+    # vender otro defensa no (empeora una posición que ya estaba corta).
+    corta = [p for p in mi_plantilla() if p.jugador_id not in (3, 4)]
+    assert validar_ventas([18], corta, CONFIG) == []
+    assert any("DEF" in p for p in validar_ventas([5], corta, CONFIG))

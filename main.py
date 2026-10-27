@@ -1,6 +1,7 @@
 """Línea de órdenes del bot: `python main.py backfill` (fichas y estadísticas por
 jornada; se reanuda si se corta), `python main.py recoger` y `python main.py recomendar`
-(motor de recomendaciones sobre lo ya guardado; no usa la red)."""
+(motor de recomendaciones sobre lo ya guardado; no usa la red) y
+`python main.py vender <importe>` (plan de venta para llegar a un saldo)."""
 
 from __future__ import annotations
 
@@ -84,6 +85,8 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
                     f"{_coma(alt.ep_total)} pts"
                 )
     lineas += _texto_mercado(resultado)
+    lineas += _texto_ventas(resultado)
+    lineas += _texto_saldo(resultado)
     if resultado.alertas:
         lineas += ["", "Avisos:"] + [f"  ! {a}" for a in resultado.alertas]
     return "\n".join(lineas)
@@ -123,25 +126,121 @@ def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
     return lineas
 
 
+_ACCIONES_VENTA = {"vender": "Vender", "poner_en_mercado": "Poner en el mercado"}
+
+
+def _texto_ventas(resultado: ResultadoMotor) -> list[str]:
+    """Sección de ventas: vender y poner en el mercado, con sus factores."""
+    if "ventas" not in resultado.inputs:
+        return []
+    recs = [r for r in resultado.recomendaciones if r.tipo == "venta"]
+    lineas = ["", "Ventas:"]
+    if not recs:
+        return [*lineas, "  Nada que vender"]
+    for r in recs:
+        d = r.detalle
+        ya = " · ya en el mercado" if d["ya_en_mercado"] else ""
+        lineas.append(
+            f"  {_ACCIONES_VENTA[r.accion]}: {d['nombre']} ({d['posicion']}) · "
+            f"precio esperado {_euros(r.importe)} · vale {_euros(d['valor_justo'])} "
+            f"para ti · ganancia {_euros(round(r.score))}{ya}"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+        if d["cuando"]:
+            lineas.append(f"      · {d['cuando']}")
+    return lineas
+
+
+def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
+    """Sección de saldo: actual, pujas recomendadas, proyectado y alertas."""
+    saldo = resultado.inputs.get("saldo")
+    if saldo is None:
+        return []
+    actual = (
+        saldo["saldo_futuro"] if saldo["saldo_futuro"] is not None else saldo["saldo"]
+    )
+    lineas = [
+        "",
+        "Saldo:",
+        f"  Saldo actual: {_euros(actual) if actual is not None else 'desconocido'}",
+        f"  Pujas recomendadas: {_euros(saldo['pujas'])}",
+        "  Saldo proyectado al empezar la jornada: "
+        f"{_euros(saldo['saldo_proyectado'])}",
+    ]
+    lineas += [f"  ! {a}" for a in saldo["alertas"]]
+    nombres = resultado.inputs.get("jugadores", {})
+    for plan in saldo["plan"][:1]:
+        lineas += _texto_plan_dict(plan, nombres)
+    return lineas
+
+
+def _texto_plan_dict(plan: dict, nombres: dict) -> list[str]:
+    if not plan["jugadores"]:
+        return []
+    quienes = ", ".join(nombres[j]["nombre"] for j in plan["jugadores"])
+    return [
+        f"  Plan de venta: {quienes} · ingresas {_euros(plan['ingreso'])} · "
+        f"pierdes {_coma(plan['perdida_ep_h'])} pts esperados"
+    ]
+
+
+def texto_plan_venta(resultado: ResultadoMotor, objetivo: int) -> str:
+    """Los planes de "vender para conseguir X" en español."""
+    if not resultado.planes_venta:
+        avisos = [f"  ! {a}" for a in resultado.alertas]
+        cabecera = f"No se puede calcular el plan para {_euros(objetivo)}"
+        return "\n".join([cabecera, *avisos])
+    nombres = resultado.inputs.get("jugadores", {})
+    lineas = [f"Vender para conseguir {_euros(objetivo)}:"]
+    for i, plan in enumerate(resultado.planes_venta, start=1):
+        if not plan.jugadores:
+            lineas += [f"  {f.descripcion}" for f in plan.factores]
+            continue
+        etiqueta = "Plan recomendado" if i == 1 else f"Alternativa {i - 1}"
+        quienes = ", ".join(nombres[j]["nombre"] for j in plan.jugadores)
+        lineas.append(
+            f"  {etiqueta}: {quienes} · ingresas {_euros(plan.ingreso)} · "
+            f"pierdes {_coma(plan.perdida_ep_h)} pts esperados"
+        )
+        lineas += [f"      · {f.descripcion}" for f in plan.factores]
+    return "\n".join(lineas)
+
+
 def _x(multiplicador: float) -> str:
     return "x" + f"{multiplicador:g}".replace(".", ",")
 
 
-def recomendar(config: dict, bd: BaseDatos, ahora: datetime) -> ResultadoMotor:
-    """Calcula las recomendaciones con lo que hay en la BD y las guarda."""
+def recomendar(
+    config: dict,
+    bd: BaseDatos,
+    ahora: datetime,
+    objetivo_venta: int | None = None,
+    guardar: bool = True,
+) -> ResultadoMotor:
+    """Calcula las recomendaciones con lo que hay en la BD y las guarda. Con
+    `objetivo_venta` calcula también el plan de venta para llegar a ese saldo."""
     datos = cargar_datos(bd, ahora)
     datos_ayer = cargar_datos(bd, ahora - timedelta(days=1))
     situacion = cargar_situacion(bd, ahora)
-    resultado = ejecutar_motor(datos, datos_ayer, situacion, config, ahora)
-    if resultado.recomendaciones:
+    resultado = ejecutar_motor(
+        datos, datos_ayer, situacion, config, ahora, objetivo_venta
+    )
+    if guardar and resultado.recomendaciones:
         bd.guardar_recomendaciones(resultado.recomendaciones, ahora, resultado.inputs)
     return resultado
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="main.py", description=__doc__)
-    parser.add_argument("comando", choices=["backfill", "recoger", "recomendar"])
+    parser.add_argument(
+        "comando", choices=["backfill", "recoger", "recomendar", "vender"]
+    )
+    parser.add_argument(
+        "importe", nargs="?", type=int, help="saldo a conseguir (€), solo para vender"
+    )
     args = parser.parse_args(argv)
+    if args.comando == "vender" and (args.importe is None or args.importe <= 0):
+        parser.error("vender necesita un importe en euros, p. ej. vender 5000000")
 
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -154,6 +253,15 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(sys.stdout, "reconfigure"):
             sys.stdout.reconfigure(errors="replace")
         print(texto_resultado(resultado))
+        return 0
+    if args.comando == "vender":
+        with BaseDatos(ruta_bd()) as bd:
+            resultado = recomendar(
+                cargar_config(), bd, datetime.now(UTC), args.importe, guardar=False
+            )
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")
+        print(texto_plan_venta(resultado, args.importe))
         return 0
     token = os.environ.get("MISTER_REFRESH_TOKEN")
     if not token:

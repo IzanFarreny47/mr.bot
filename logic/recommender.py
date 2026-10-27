@@ -1,6 +1,7 @@
 """Recomendador: encadena variables, modelos, valoración, decisiones y guardarraíles.
 
 Paso 4a: precio del punto y alineación (D3). Paso 4b: pujas en el mercado (D1).
+Paso 5: ventas (D2) y saldo (D6).
 Pura: la BD se lee antes (`cargar_datos`, `cargar_situacion`) y la fecha se pasa
 como argumento.
 """
@@ -22,6 +23,7 @@ from logic.optimizer import (
     valor_inicio_estimado,
 )
 from logic.rules import datos_frescos, validar_once
+from logic.saldo import gestionar_saldo
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
     PerfilJugador,
@@ -31,6 +33,7 @@ from logic.valuation import (
     perfil_jugador,
     precio_punto,
 )
+from logic.ventas import PlanVenta, Senales, evaluar_ventas, vender_para
 
 _SEGUNDOS_HORA = 3600
 
@@ -45,6 +48,7 @@ class ResultadoMotor:
     recomendaciones: tuple[Recomendacion, ...]
     # Lo esencial usado para decidir, listo para guardar (JSON) y para mostrar.
     inputs: dict
+    planes_venta: tuple[PlanVenta, ...] = ()  # solo si se pidió "vender para X"
 
 
 def _x(multiplicador: float) -> str:
@@ -184,9 +188,11 @@ def ejecutar_motor(
     situacion: Situacion,
     config: dict,
     fecha_corte: datetime,
+    objetivo_venta: int | None = None,
 ) -> ResultadoMotor:
-    """Todo el recorrido del paso 4a. `datos_ayer` son los mismos datos cargados con
-    corte un día antes (M3 compara la P(titular) y las bajas con las de ayer)."""
+    """Todo el recorrido del motor. `datos_ayer` son los mismos datos cargados con
+    corte un día antes (M3 compara la P(titular) y las bajas con las de ayer).
+    Con `objetivo_venta` (€) calcula además los planes de "vender para conseguir X"."""
     if not datos_frescos(situacion.datos_leidos_en, fecha_corte, config):
         leido = situacion.datos_leidos_en
         if leido is None:
@@ -233,6 +239,7 @@ def ejecutar_motor(
     perfiles: dict[int, PerfilJugador] = {}
     nombres: dict[int, str] = {}
     confianzas: dict[int, float] = {}
+    senales: dict[int, Senales] = {}
     for jid in situacion.mis_jugadores:
         j = hoy.jugadores.get(jid)
         if j is None:
@@ -245,6 +252,14 @@ def ejecutar_motor(
         )  # fmt: skip
         nombres[jid] = j.nombre
         confianzas[jid] = puntos[jid].confianza
+        senales[jid] = Senales(
+            disp[jid].p_disponible,
+            disp[jid].p_titular,
+            valor.pct_1d,
+            valor.pct_7d,
+            valor.techo_probable,
+            confianzas[jid],
+        )
         if not valor.valor:
             alertas.append(
                 f"{j.nombre} no tiene valor de mercado: el capitán no es fiable"
@@ -310,12 +325,31 @@ def ejecutar_motor(
     )
     alertas += compras.alertas
     inputs["mercado"] = compras.inputs
+
+    ventas = evaluar_ventas(situacion, perfiles, senales, hoy, precio, config)
+    alertas += ventas.alertas
+    inputs["ventas"] = ventas.inputs
+    saldo = gestionar_saldo(
+        situacion, compras.recomendaciones, perfiles, hoy, precio, config
+    )
+    inputs["saldo"] = saldo.inputs
+    planes: tuple[PlanVenta, ...] = ()
+    if objetivo_venta is not None:
+        planes = tuple(
+            vender_para(objetivo_venta, situacion, perfiles, hoy, precio, config)
+        )
     return ResultadoMotor(
         fecha_corte=fecha_corte,
         precio=precio,
         once=mejor,
         alternativas=alternativas,
         alertas=tuple(alertas),
-        recomendaciones=(recomendacion, *compras.recomendaciones),
+        recomendaciones=(
+            recomendacion,
+            *saldo.recomendaciones,
+            *ventas.recomendaciones,
+            *compras.recomendaciones,
+        ),
         inputs=inputs,
+        planes_venta=planes,
     )
