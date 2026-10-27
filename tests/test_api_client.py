@@ -142,6 +142,12 @@ def test_plantilla_detecta_al_capitan():
     assert _parsear_plantilla(datos).alineacion.capitan_id == 28773
 
 
+def test_plantilla_ignora_los_huecos_vacios_del_once():
+    datos = copy.deepcopy(_datos("perfil_manager.json"))
+    datos["lineup"]["positions"]["2"]["4"] = {"id": 0, "position": 2, "slot": 4}
+    assert _parsear_plantilla(datos).alineacion.titulares == (7893, 28773)
+
+
 def test_ficha_de_jugador_se_parsea():
     jugador = _parsear_jugador(_datos("ficha_jugador.json"))
     assert jugador.jugador_id == 59415
@@ -524,6 +530,17 @@ def test_feed_sigue_paginando_si_una_pagina_no_trae_final_date(red):
 
     offsets = [d["offset"] for m, u, d in red.llamadas if u.endswith("/ajax/feed")]
     assert offsets == [0, 20]
+
+
+def test_el_final_del_feed_no_es_contrato_roto(red):
+    def feed(datos):
+        if datos["offset"] == 0:
+            return _ok(_datos("feed_pagina.json"))
+        return RespuestaFalsa(cuerpo={"status": "end"})
+
+    cliente = red.cliente(_servidor({"/ajax/feed": feed}))
+    eventos = cliente.get_feed(desde=datetime(2020, 1, 1, tzinfo=UTC))
+    assert len(eventos) == 3
 
 
 def test_la_sesion_va_en_la_cookie_refresh_token():

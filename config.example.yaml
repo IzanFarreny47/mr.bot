@@ -10,6 +10,14 @@ api:                           # ritmo con Mister (B, Fase 2)
   max_peticiones: 100          # tope por ejecución
   timeout_s: 20
 
+backfill:                      # descarga inicial del histórico (python main.py backfill)
+  pausa_min_s: 2.0
+  pausa_max_s: 4.0
+  max_peticiones: 700          # ~535 fichas + catálogo; se reanuda si se corta
+
+recogida:                      # pasada diaria (python main.py recoger)
+  max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
+
 liga:                          # reglas de la liga (A.10); otros usuarios las cambian
   managers: 8
   puntuacion: sofascore

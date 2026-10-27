@@ -122,6 +122,11 @@ class MisterClient:
     # --- Sesión ---------------------------------------------------------------
 
     @property
+    def peticiones(self) -> int:
+        """Peticiones hechas en esta ejecución (reintentos incluidos)."""
+        return self._peticiones
+
+    @property
     def manager_id(self) -> int:
         """`id_uc` del usuario en la liga (sale de `_FG_cfg`)."""
         return int(self._sesion()["user"]["id_uc"])
@@ -189,6 +194,8 @@ class MisterClient:
             cuerpo = r.json()
         except ValueError as e:
             raise ContratoRoto(ruta, "la respuesta no es JSON") from e
+        if isinstance(cuerpo, dict) and cuerpo.get("status") == "end":
+            return []  # el feed responde {"status": "end"} pasada la última página
         if not isinstance(cuerpo, dict) or cuerpo.get("status") != "ok":
             estado = cuerpo.get("status") if isinstance(cuerpo, dict) else None
             raise ContratoRoto(ruta, f"status={estado!r}")
@@ -434,6 +441,8 @@ def _parsear_alineacion(datos: dict) -> Alineacion | None:
     titulares, capitan = [], None
     for huecos in posiciones.values():
         for jugador in huecos.values():
+            if not jugador["id"]:  # hueco sin nadie alineado: {id: 0, position, slot}
+                continue
             titulares.append(int(jugador["id"]))
             if jugador["captain"]:
                 capitan = int(jugador["id"])

@@ -11,6 +11,8 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
     secciones = {
         "perfil",
         "api",
+        "backfill",
+        "recogida",
         "liga",
         "venta",
         "horizonte_jornadas",
