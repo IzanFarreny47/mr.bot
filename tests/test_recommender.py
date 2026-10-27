@@ -550,6 +550,12 @@ def clausulazo(eid, antes, comprador=5, vendedor=6):
     }
 
 
+# En los escenarios de cláusulas D5 no sugiere ofertas a rivales: si no, propondría
+# ofrecer por el 16 (más barato si el rival acepta) y ya no se probaría el clausulazo.
+CONFIG_CLAUSULAS = deepcopy(CONFIG_MOTOR)
+CONFIG_CLAUSULAS["ofertas"]["max_sugerencias"] = 0
+
+
 def con_clausulas(*, eventos=None, hoy_me_clausulan=False, **cambios):
     """Rival 5 con el 16 (floor 3M: cláusula 4,5M, a precio de ganga). Mi 14 tiene
     floor 3M (cláusula 4,5M) pero para mí vale 10M; el resto, floor 6M."""
@@ -592,7 +598,7 @@ def clausulas(r, accion):
 
 
 def test_recomienda_blindar_y_clausular_y_el_gasto_cuenta_en_el_saldo():
-    r = motor(liga_con_fichable(), con_clausulas())
+    r = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
     (blindar,) = clausulas(r, "blindar")
     (clausular,) = clausulas(r, "clausular")
     assert blindar.jugador_id == 14
@@ -608,7 +614,9 @@ def test_recomienda_blindar_y_clausular_y_el_gasto_cuenta_en_el_saldo():
 
 
 def test_si_hoy_me_han_clausulado_no_se_blinda_a_nadie_pero_se_puede_atacar():
-    r = motor(liga_con_fichable(), con_clausulas(hoy_me_clausulan=True))
+    r = motor(
+        liga_con_fichable(), con_clausulas(hoy_me_clausulan=True), CONFIG_CLAUSULAS
+    )
     assert clausulas(r, "blindar") == []
     assert r.inputs["clausulas"]["defensa"]["motivo"] == (
         "Hoy ya te han clausulado: nadie más puede hasta mañana"

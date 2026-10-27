@@ -7,6 +7,7 @@ import main
 from logic.recommender import ejecutar_motor
 from tests.builders import CORTE
 from tests.test_recommender import (
+    CONFIG_CLAUSULAS,
     CONFIG_MOTOR,
     con_clausulas,
     con_liga,
@@ -282,7 +283,7 @@ def test_la_orden_recomendar_imprime_las_ofertas(monkeypatch, tmp_path, capsys):
 
 
 def motor_con_clausulas(**cambios):
-    return motor(liga_con_fichable(), con_clausulas(**cambios))
+    return motor(liga_con_fichable(), con_clausulas(**cambios), CONFIG_CLAUSULAS)
 
 
 def test_texto_sin_nada_que_hacer_con_las_clausulas_lo_dice():
