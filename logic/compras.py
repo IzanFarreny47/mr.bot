@@ -359,6 +359,48 @@ def _contexto(compra: Compra) -> dict:
     }
 
 
+def _elegir_en_conjunto(
+    buenas: list[Compra],
+    evaluar,
+    perfiles: dict[int, PerfilJugador],
+    mi_plantilla: list[PerfilJugador],
+    disponible: int,
+    plazas: int,
+    paso: int,
+) -> list[Compra]:
+    """Mochila con las compras valoradas en conjunto, no una a una.
+
+    Cada compra se valora por separado contra mi plantilla: si elijo varias, todas
+    cuentan, por ejemplo, con ser mi capitán x3, y solo una puede serlo. Se revalúa
+    cada elegida como si las anteriores ya fueran mías (de más a menos beneficio),
+    se quitan las que dejan de merecer la pena y se repite hasta que nada cambia.
+    Los valores solo bajan, así que termina.
+    """
+    candidatas = {c.jugador_id: c for c in buenas}
+    elegidas: list[Compra] = []
+    for _ in range(len(buenas) + 1):
+        elegidas = elegir_combinacion(
+            list(candidatas.values()), disponible, plazas, paso
+        )
+        plantilla = list(mi_plantilla)
+        revaluadas: list[Compra] = []
+        cambios = False
+        for compra in sorted(elegidas, key=lambda c: -c.beneficio):
+            nueva = evaluar(compra.jugador_id, plantilla)
+            if not isinstance(nueva, Compra) or nueva.clasificacion == NO:
+                del candidatas[compra.jugador_id]
+                cambios = True
+                continue
+            if nueva.beneficio < compra.beneficio - 1:
+                cambios = True
+            candidatas[compra.jugador_id] = nueva
+            revaluadas.append(nueva)
+            plantilla.append(perfiles[compra.jugador_id])
+        if not cambios:
+            return revaluadas
+    return elegidas
+
+
 def recomendar_compras(
     situacion: Situacion,
     perfiles_mercado: dict[int, PerfilJugador],
@@ -410,7 +452,33 @@ def recomendar_compras(
             descartadas.append(evaluada)
 
     buenas = [c for c in compras if c.clasificacion != NO]
-    elegidas = elegir_combinacion(buenas, disponible, plazas, cfg["paso_puja"])
+    por_id = {o["jugador_id"]: o for o in ofertas}
+
+    def evaluar(jid: int, plantilla: list[PerfilJugador]) -> Compra | dict:
+        return evaluar_oferta(
+            por_id[jid],
+            perfiles_mercado[jid],
+            features.jugadores[jid],
+            features,
+            confianzas.get(jid, 0.0),
+            plantilla,
+            precio,
+            limite,
+            config,
+        )
+
+    elegidas = _elegir_en_conjunto(
+        buenas,
+        evaluar,
+        perfiles_mercado,
+        mi_plantilla,
+        disponible,
+        plazas,
+        cfg["paso_puja"],
+    )
+    # Las revaluadas sustituyen a las de valor individual en el contexto.
+    revaluadas = {c.jugador_id: c for c in elegidas}
+    compras = [revaluadas.get(c.jugador_id, c) for c in compras]
     recomendaciones = [
         _recomendacion_puja(c, tope_exposicion(patrimonio, config)) for c in elegidas
     ]

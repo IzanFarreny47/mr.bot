@@ -452,3 +452,16 @@ def test_con_varias_buenas_se_respetan_las_plazas_libres():
     mis = [*MIS, *[perfil(100 + i, "DEF", 4.0) for i in range(5)]]  # 23: 2 plazas
     r = correr([oferta(j) for j in perfiles], perfiles, mis=mis)
     assert len(pujas(r)) == 2
+
+
+def test_las_pujas_combinadas_se_valoran_en_conjunto():
+    # Dos delanteros baratos y buenos: por separado los dos serían mi capitán x3,
+    # pero juntos solo uno puede serlo, así que el segundo vale menos.
+    sola = pujas(correr([oferta(20)], {20: delantero(20)}))
+    perfiles = {20: delantero(20), 21: delantero(21)}
+    juntas = pujas(correr([oferta(20), oferta(21)], perfiles))
+    assert len(sola) == 1 and len(juntas) == 2
+    primera, segunda = sorted(juntas, key=lambda r: -r.score)
+    assert primera.score == pytest.approx(sola[0].score)
+    assert segunda.score < primera.score
+    assert sum(r.score for r in juntas) < 2 * sola[0].score
