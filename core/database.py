@@ -37,14 +37,14 @@ def _iso(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat(timespec="seconds")
 
 
-def _dia(d: date) -> str:
-    return d.isoformat()
+def _marcas(leido_en: datetime) -> tuple[str, str]:
+    """(día de Madrid, instante UTC) de una lectura."""
+    return dia_madrid(leido_en).isoformat(), _iso(leido_en)
 
 
 # La posición en la lista + 1 es la versión del esquema. Nunca se edita una
 # migración ya publicada: se añade otra al final. Las sentencias se separan por ";".
 _MIGRACION_1 = """
-CREATE TABLE version_esquema (version INTEGER NOT NULL);
 CREATE TABLE jugadores (
     id INTEGER PRIMARY KEY,
     nombre TEXT NOT NULL,
@@ -52,6 +52,7 @@ CREATE TABLE jugadores (
     equipo_id INTEGER,
     activo INTEGER NOT NULL DEFAULT 1,
     puntos_ficha INTEGER,
+    ficha_leida_en TEXT,
     actualizado_en TEXT NOT NULL
 );
 CREATE TABLE equipos_laliga (
@@ -211,12 +212,7 @@ CREATE TABLE ejecuciones (
     estado TEXT NOT NULL,
     peticiones INTEGER,
     error TEXT
-);
-CREATE TABLE backfill_hecho (
-    jugador_id INTEGER PRIMARY KEY,
-    leido_en TEXT NOT NULL
-);
-INSERT INTO version_esquema (version) VALUES (0)
+)
 """
 
 MIGRACIONES: list[str] = [_MIGRACION_1]
@@ -232,20 +228,17 @@ WHERE valores_historicos.valor != excluded.valor
 """
 
 
+_TIPOS = {"clause": "clausulazo", "loan": "cesion", "loan_back": "vuelta_cesion"}
+
+
 def tipo_traspaso(t: Traspaso) -> str:
-    if t.tipo == "clause":
-        return "clausulazo"
-    if t.tipo == "loan":
-        return "cesion"
-    if t.tipo == "loan_back":
-        return "vuelta_cesion"
     if t.tipo == "normal":
         if t.origen_id is None:
             return "compra"
         if t.destino_id is None:
             return "venta"
         return "traspaso"
-    return t.tipo
+    return _TIPOS.get(t.tipo, t.tipo)
 
 
 class BaseDatos:
@@ -267,14 +260,7 @@ class BaseDatos:
 
     @property
     def version(self) -> int:
-        existe = self._con.execute(
-            "SELECT 1 FROM sqlite_master "
-            "WHERE type = 'table' AND name = 'version_esquema'"
-        ).fetchone()
-        if existe is None:
-            return 0
-        fila = self._con.execute("SELECT MAX(version) FROM version_esquema").fetchone()
-        return fila[0] or 0
+        return self._con.execute("PRAGMA user_version").fetchone()[0]
 
     # --- Migraciones ------------------------------------------------------------
 
@@ -303,7 +289,7 @@ class BaseDatos:
             self._con.execute("BEGIN")
             for sentencia in sentencias:
                 self._con.execute(sentencia)
-            self._con.execute("UPDATE version_esquema SET version = ?", (numero,))
+            self._con.execute(f"PRAGMA user_version = {int(numero)}")
             self._con.commit()
         except sqlite3.Error:
             self._con.rollback()
@@ -353,7 +339,7 @@ class BaseDatos:
     def guardar_valores_catalogo(
         self, catalogo: Iterable[JugadorCatalogo], leido_en: datetime
     ) -> None:
-        dia, ts = _dia(dia_madrid(leido_en)), _iso(leido_en)
+        dia, ts = _marcas(leido_en)
         with self._con:
             self._con.executemany(
                 _UPSERT_VALOR,
@@ -367,12 +353,13 @@ class BaseDatos:
                 """
                 INSERT INTO jugadores
                     (id, nombre, posicion, equipo_id, activo, puntos_ficha,
-                     actualizado_en)
-                VALUES (?, ?, ?, ?, 1, ?, ?)
+                     ficha_leida_en, actualizado_en)
+                VALUES (?, ?, ?, ?, 1, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     nombre = excluded.nombre, posicion = excluded.posicion,
                     equipo_id = excluded.equipo_id,
                     puntos_ficha = excluded.puntos_ficha,
+                    ficha_leida_en = excluded.ficha_leida_en,
                     actualizado_en = excluded.actualizado_en
                 """,
                 (
@@ -382,12 +369,13 @@ class BaseDatos:
                     detalle.equipo_id,
                     detalle.puntos,
                     ts,
+                    ts,
                 ),
             )
             self._con.executemany(
                 _UPSERT_VALOR,
                 [
-                    (detalle.jugador_id, _dia(fecha), valor, "ficha", ts)
+                    (detalle.jugador_id, fecha.isoformat(), valor, "ficha", ts)
                     for fecha, valor in detalle.historico_valor
                 ],
             )
@@ -406,18 +394,11 @@ class BaseDatos:
                     if p.puntos is not None
                 ],
             )
-            self._con.execute(
-                """
-                INSERT INTO backfill_hecho (jugador_id, leido_en) VALUES (?, ?)
-                ON CONFLICT(jugador_id) DO UPDATE SET leido_en = excluded.leido_en
-                """,
-                (detalle.jugador_id, ts),
-            )
 
     def guardar_mercado(
         self, ofertas: Iterable[OfertaMercado], leido_en: datetime
     ) -> None:
-        dia, ts = _dia(dia_madrid(leido_en)), _iso(leido_en)
+        dia, ts = _marcas(leido_en)
         with self._con:
             self._con.executemany(
                 """
@@ -448,7 +429,7 @@ class BaseDatos:
         self, managers: Iterable[Manager], mi_id: int, leido_en: datetime
     ) -> None:
         managers = list(managers)
-        dia, ts = _dia(dia_madrid(leido_en)), _iso(leido_en)
+        dia, ts = _marcas(leido_en)
         with self._con:
             self._con.executemany(
                 """
@@ -498,7 +479,7 @@ class BaseDatos:
     def guardar_plantilla(
         self, plantilla: Plantilla, leido_en: datetime, proteccion_dias: int
     ) -> None:
-        dia, ts = _dia(dia_madrid(leido_en)), _iso(leido_en)
+        dia, ts = _marcas(leido_en)
         proteccion = timedelta(days=proteccion_dias)
         with self._con:
             # Se rehace entera: un jugador vendido entre dos lecturas desaparece.
@@ -549,59 +530,65 @@ class BaseDatos:
                 )
 
     def guardar_eventos(self, eventos: Iterable[EventoLiga]) -> None:
+        eventos = list(eventos)
+        traspasos = [
+            (
+                e.evento_id,
+                t.jugador_id,
+                _iso(e.fecha_efectiva),
+                tipo_traspaso(t),
+                t.destino_id,
+                t.origen_id,
+                t.precio,
+                t.dias_cesion,
+            )
+            for e in eventos
+            for t in e.traspasos
+        ]
+        resultados = [
+            (
+                e.jornada_id,
+                r.manager_id,
+                r.posicion,
+                r.puntos,
+                r.valor_equipo,
+                int(r.saldo_negativo),
+                r.cobro,
+            )
+            for e in eventos
+            if e.jornada_id is not None
+            for r in e.resultados
+        ]
         with self._con:
-            for e in eventos:
-                fecha = _iso(e.fecha_final or e.fecha)
-                for t in e.traspasos:
-                    self._con.execute(
-                        """
-                        INSERT INTO eventos_liga
-                            (evento_id, jugador_id, fecha, tipo, comprador_id,
-                             vendedor_id, precio, dias_cesion)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(evento_id, jugador_id) DO UPDATE SET
-                            fecha = excluded.fecha, tipo = excluded.tipo,
-                            comprador_id = excluded.comprador_id,
-                            vendedor_id = excluded.vendedor_id,
-                            precio = excluded.precio,
-                            dias_cesion = excluded.dias_cesion
-                        """,
-                        (
-                            e.evento_id,
-                            t.jugador_id,
-                            fecha,
-                            tipo_traspaso(t),
-                            t.destino_id,
-                            t.origen_id,
-                            t.precio,
-                            t.dias_cesion,
-                        ),
-                    )
-                if e.jornada_id is None:
-                    continue
-                for r in e.resultados:
-                    self._con.execute(
-                        """
-                        INSERT INTO resultados_jornada
-                            (jornada_id, manager_id, posicion, puntos, valor_equipo,
-                             saldo_negativo, cobro)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(jornada_id, manager_id) DO UPDATE SET
-                            posicion = excluded.posicion, puntos = excluded.puntos,
-                            valor_equipo = excluded.valor_equipo,
-                            saldo_negativo = excluded.saldo_negativo,
-                            cobro = excluded.cobro
-                        """,
-                        (
-                            e.jornada_id,
-                            r.manager_id,
-                            r.posicion,
-                            r.puntos,
-                            r.valor_equipo,
-                            int(r.saldo_negativo),
-                            r.cobro,
-                        ),
-                    )
+            self._con.executemany(
+                """
+                INSERT INTO eventos_liga
+                    (evento_id, jugador_id, fecha, tipo, comprador_id,
+                     vendedor_id, precio, dias_cesion)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(evento_id, jugador_id) DO UPDATE SET
+                    fecha = excluded.fecha, tipo = excluded.tipo,
+                    comprador_id = excluded.comprador_id,
+                    vendedor_id = excluded.vendedor_id,
+                    precio = excluded.precio,
+                    dias_cesion = excluded.dias_cesion
+                """,
+                traspasos,
+            )
+            self._con.executemany(
+                """
+                INSERT INTO resultados_jornada
+                    (jornada_id, manager_id, posicion, puntos, valor_equipo,
+                     saldo_negativo, cobro)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(jornada_id, manager_id) DO UPDATE SET
+                    posicion = excluded.posicion, puntos = excluded.puntos,
+                    valor_equipo = excluded.valor_equipo,
+                    saldo_negativo = excluded.saldo_negativo,
+                    cobro = excluded.cobro
+                """,
+                resultados,
+            )
 
     def iniciar_ejecucion(self, tipo: str, inicio: datetime) -> int:
         with self._con:
@@ -637,7 +624,7 @@ class BaseDatos:
         if dias is not None:
             hoy = hoy or dia_madrid(datetime.now(UTC))
             sql += " AND fecha > ?"
-            params.append(_dia(hoy - timedelta(days=dias)))
+            params.append((hoy - timedelta(days=dias)).isoformat())
         filas = self._con.execute(sql + " ORDER BY fecha", params).fetchall()
         return [(date.fromisoformat(f["fecha"]), f["valor"]) for f in filas]
 
@@ -654,27 +641,21 @@ class BaseDatos:
         maxima = self._con.execute("SELECT MAX(fecha) FROM eventos_liga").fetchone()[0]
         return datetime.fromisoformat(maxima) if maxima else None
 
-    def jugadores_sin_backfill(self, ids: Iterable[int]) -> list[int]:
-        hechos = {
-            f[0] for f in self._con.execute("SELECT jugador_id FROM backfill_hecho")
-        }
-        return [i for i in ids if i not in hechos]
-
-    def jugadores_con_puntos_nuevos(
-        self, catalogo: Iterable[JugadorCatalogo]
-    ) -> list[int]:
-        """Ids cuyo total de puntos ha cambiado desde su ficha, primero los de ficha
-        más antigua: así el tope por ejecución no deja siempre fuera a los mismos."""
-        guardados = {
-            f["id"]: (f["puntos_ficha"], f["leido_en"] or "")
+    def fichas_pendientes(self, catalogo: Iterable[JugadorCatalogo]) -> list[int]:
+        """Ids del catálogo cuya ficha falta (nunca leída) o está desfasada (su total
+        de puntos ha cambiado). Primero las nunca leídas y después las más antiguas,
+        para que el tope por ejecución no deje siempre fuera a los mismos."""
+        guardadas = {
+            f["id"]: (f["puntos_ficha"], f["ficha_leida_en"])
             for f in self._con.execute(
-                "SELECT j.id, j.puntos_ficha, b.leido_en FROM jugadores j "
-                "LEFT JOIN backfill_hecho b ON b.jugador_id = j.id"
+                "SELECT id, puntos_ficha, ficha_leida_en FROM jugadores"
             )
         }
-        nuevos = [
-            j.jugador_id
-            for j in catalogo
-            if guardados.get(j.jugador_id, (None, ""))[0] != j.puntos
-        ]
-        return sorted(nuevos, key=lambda i: guardados.get(i, (None, ""))[1])
+        nunca, desfasadas = [], []
+        for j in catalogo:
+            puntos, leida = guardadas.get(j.jugador_id, (None, None))
+            if leida is None:
+                nunca.append(j.jugador_id)
+            elif puntos != j.puntos:
+                desfasadas.append((leida, j.jugador_id))
+        return nunca + [i for _, i in sorted(desfasadas, key=lambda d: d[0])]

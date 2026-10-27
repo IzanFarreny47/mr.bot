@@ -261,9 +261,9 @@ class MisterClient:
     def get_feed(self, desde: datetime | None = None) -> list[EventoLiga]:
         """Eventos de la liga.
 
-        Sin `desde`, solo la primera página; con `desde`, pagina hasta llegar a
-        esa fecha y devuelve los eventos resueltos (`fecha_final`) en ella o
-        después. Mister ordena el feed por `final_date` (>= `created`): una venta
+        Pagina hasta llegar a `desde` y devuelve los eventos cuya fecha efectiva
+        está en ella o después; sin `desde`, pagina todo el histórico hasta el
+        final. Mister ordena el feed por `final_date` (>= `created`): una venta
         creada ayer aparece hoy al cerrarse el mercado.
         """
         eventos: list[EventoLiga] = []
@@ -277,11 +277,13 @@ class MisterClient:
                 admite_fin=True,
             )
             nuevos = _con_contrato("feed", _parsear_feed, datos)
-            if desde is None:
-                return nuevos
-            eventos.extend(e for e in nuevos if (e.fecha_final or e.fecha) >= desde)
+            if not nuevos:
+                return eventos
+            eventos.extend(
+                e for e in nuevos if desde is None or e.fecha_efectiva >= desde
+            )
             finales = [e.fecha_final for e in nuevos if e.fecha_final]
-            if not nuevos or (finales and min(finales) < desde):
+            if desde is not None and finales and min(finales) < desde:
                 return eventos
         return eventos
 

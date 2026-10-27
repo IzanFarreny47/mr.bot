@@ -7,12 +7,11 @@ import logging
 import os
 import sys
 from datetime import UTC, datetime
-from pathlib import Path
 
-import yaml
 from dotenv import load_dotenv
 
 from core.api_client import MisterClient, MisterError, TokenCaducado
+from core.config import cargar_config
 from core.database import BaseDatos
 from core.paths import RAIZ, ruta_bd
 from core.recogida import backfill, recoger
@@ -26,40 +25,12 @@ MENSAJE_TOKEN_CADUCADO = (
 )
 
 
-def combinar_config(base: dict, propia: dict) -> dict:
-    """`config.yaml` sobre `config.example.yaml`: las secciones que falten en un
-    config.yaml antiguo toman los valores por defecto."""
-    resultado = dict(base)
-    for clave, valor in propia.items():
-        if isinstance(valor, dict) and isinstance(base.get(clave), dict):
-            resultado[clave] = combinar_config(base[clave], valor)
-        else:
-            resultado[clave] = valor
-    return resultado
-
-
-def cargar_config() -> dict:
-    def leer(nombre: str) -> dict:
-        return yaml.safe_load((RAIZ / nombre).read_text(encoding="utf-8")) or {}
-
-    config = leer("config.example.yaml")
-    if (RAIZ / "config.yaml").exists():
-        config = combinar_config(config, leer("config.yaml"))
-    return config
-
-
 def _crear_cliente(config: dict, token: str, comando: str) -> MisterClient:
     ajustes = dict(config["api"])
     if comando == "backfill":
         for clave in ("pausa_min_s", "pausa_max_s", "max_peticiones"):
             ajustes[clave] = config["backfill"][clave]
     return MisterClient(token, **ajustes)
-
-
-def _ejecutar(comando: str, cliente: MisterClient, bd: BaseDatos, config: dict):
-    if comando == "backfill":
-        return backfill(cliente, bd)
-    return recoger(cliente, bd, config)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -70,7 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    load_dotenv(Path(RAIZ) / ".env")
+    load_dotenv(RAIZ / ".env")
     token = os.environ.get("MISTER_REFRESH_TOKEN")
     if not token:
         print(MENSAJE_SIN_TOKEN, file=sys.stderr)
@@ -80,33 +51,31 @@ def main(argv: list[str] | None = None) -> int:
     cliente = _crear_cliente(config, token, args.comando)
     with BaseDatos(ruta_bd()) as bd:
         ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))
+        estado, error, codigo = "error", None, 1
         try:
-            resumen = _ejecutar(args.comando, cliente, bd, config)
+            resumen = (
+                backfill(cliente, bd)
+                if args.comando == "backfill"
+                else recoger(cliente, bd, config)
+            )
+            estado = "ok" if resumen.completo else "incompleta"
+            codigo = 0
         except TokenCaducado:
             error, codigo = MENSAJE_TOKEN_CADUCADO, 2
         except MisterError as e:
-            error, codigo = f"{type(e).__name__}: {e}", 1
+            error = f"{type(e).__name__}: {e}"
         except BaseException as e:
             # Fallo propio (BD, código...) o Ctrl+C: se deja constancia y se propaga.
-            bd.terminar_ejecucion(
-                ejecucion,
-                datetime.now(UTC),
-                "error",
-                cliente.peticiones,
-                f"{type(e).__name__}: {e}",
-            )
+            error = f"{type(e).__name__}: {e}"
             raise
-        else:
-            estado = "ok" if resumen.completo else "incompleta"
+        finally:
             bd.terminar_ejecucion(
-                ejecucion, datetime.now(UTC), estado, cliente.peticiones
+                ejecucion, datetime.now(UTC), estado, cliente.peticiones, error
             )
+        if codigo == 0:
             print(resumen)
-            return 0
-        bd.terminar_ejecucion(
-            ejecucion, datetime.now(UTC), "error", cliente.peticiones, error
-        )
-        print(error, file=sys.stderr)
+        else:
+            print(error, file=sys.stderr)
         return codigo
 
 

@@ -1,8 +1,6 @@
 import dataclasses
-import json
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -15,30 +13,13 @@ from core.api_client import (
     _parsear_mercado,
     _parsear_plantilla,
 )
-from core.database import MIGRACIONES, BaseDatos, dia_madrid, tipo_traspaso
+from core.database import MIGRACIONES, BaseDatos, tipo_traspaso
 from core.models import EventoLiga, Saldo, Traspaso
+from core.tiempo import dia_madrid
+from tests.util import contar, datos, texto
 
-FIXTURES = Path(__file__).parent / "fixtures" / "mister"
 T0 = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
 T1 = T0 + timedelta(hours=12)
-
-
-def _texto(nombre: str) -> str:
-    return (FIXTURES / nombre).read_text(encoding="utf-8")
-
-
-def _datos(nombre: str):
-    return json.loads(_texto(nombre))["data"]
-
-
-@pytest.fixture
-def bd():
-    with BaseDatos(":memory:") as base:
-        yield base
-
-
-def _contar(bd: BaseDatos, tabla: str) -> int:
-    return bd._con.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
 
 
 def _traspaso(tipo: str, origen, destino) -> Traspaso:
@@ -55,14 +36,15 @@ def test_bd_nueva_tiene_todas_las_tablas(bd):
         for f in bd._con.execute("SELECT name FROM sqlite_master WHERE type='table'")
     }
     esperadas = {
-        "version_esquema", "jugadores", "equipos_laliga", "partidos",
+        "jugadores", "equipos_laliga", "partidos",
         "valores_historicos", "puntos_jornada", "estado_jugador",
         "alineaciones_probables", "mercado_snapshot", "managers",
         "clasificacion_snapshot", "plantillas_snapshot", "saldo_snapshot",
         "eventos_liga", "resultados_jornada", "mis_pujas", "recomendaciones",
-        "resultado_recomendaciones", "ejecuciones", "backfill_hecho",
+        "resultado_recomendaciones", "ejecuciones",
     }  # fmt: skip
     assert esperadas <= tablas
+    assert not {"version_esquema", "backfill_hecho"} & tablas
 
 
 def test_reabrir_no_cambia_nada_ni_crea_copia(tmp_path):
@@ -81,7 +63,7 @@ def test_migracion_pendiente_hace_copia_y_sube_version(tmp_path, monkeypatch):
 
     with BaseDatos(ruta) as bd:
         assert bd.version == 2
-        assert _contar(bd, "nueva") == 0
+        assert contar(bd, "nueva") == 0
     assert (tmp_path / "mister.db.v1.bak").is_file()
 
 
@@ -121,7 +103,7 @@ def test_fecha_sin_zona_se_rechaza(bd):
 
 
 def _catalogo_de(n: int):
-    base = _parsear_catalogo(_datos("lista_jugadores.json"))[0]
+    base = _parsear_catalogo(datos("lista_jugadores.json"))[0]
     return [dataclasses.replace(base, jugador_id=1000 + i) for i in range(n)]
 
 
@@ -129,7 +111,7 @@ def test_guardar_jugadores_es_idempotente_y_desactiva_los_que_faltan(bd):
     catalogo = _catalogo_de(10)
     bd.guardar_jugadores(catalogo, T0)
     bd.guardar_jugadores(catalogo, T0)
-    assert _contar(bd, "jugadores") == 10
+    assert contar(bd, "jugadores") == 10
 
     bd.guardar_jugadores(catalogo[:9], T1)  # uno deja LaLiga
     activos = {
@@ -151,8 +133,8 @@ def test_un_catalogo_recortado_no_desactiva_a_nadie(bd):
 
 
 def test_guardar_jugadores_no_toca_puntos_ficha(bd):
-    catalogo = _parsear_catalogo(_datos("lista_jugadores.json"))
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+    catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
     bd.guardar_ficha(ficha, T0)
     bd.guardar_jugadores(
         [dataclasses.replace(catalogo[0], jugador_id=ficha.jugador_id)], T1
@@ -164,10 +146,10 @@ def test_guardar_jugadores_no_toca_puntos_ficha(bd):
 
 
 def test_valores_catalogo_idempotentes_y_leido_en_es_la_primera_lectura(bd):
-    catalogo = _parsear_catalogo(_datos("lista_jugadores.json"))
+    catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
     bd.guardar_valores_catalogo(catalogo, T0)
     bd.guardar_valores_catalogo(catalogo, T1)
-    assert _contar(bd, "valores_historicos") == 3
+    assert contar(bd, "valores_historicos") == 3
 
     jid = catalogo[0].jugador_id
     fila = bd._con.execute(
@@ -187,14 +169,15 @@ def test_valores_catalogo_idempotentes_y_leido_en_es_la_primera_lectura(bd):
     assert fila["leido_en"] == "2026-10-27T17:10:00+00:00"
 
 
-def test_guardar_ficha_guarda_valores_puntos_y_marca_backfill(bd):
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+def test_guardar_ficha_guarda_valores_puntos_y_marca_la_lectura(bd):
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
     bd.guardar_ficha(ficha, T0)
     bd.guardar_ficha(ficha, T1)
 
-    assert _contar(bd, "valores_historicos") == 5
-    assert _contar(bd, "puntos_jornada") == 1  # solo la jornada con puntos
-    assert _contar(bd, "backfill_hecho") == 1
+    assert contar(bd, "valores_historicos") == 5
+    assert contar(bd, "puntos_jornada") == 1  # solo la jornada con puntos
+    fila = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()
+    assert fila[0] == "2026-10-27T17:10:00+00:00"
     assert bd.historico_valor(ficha.jugador_id)[-1] == (date(2026, 10, 26), 14661000)
     assert bd.puntos_ultimas(ficha.jugador_id, 5) == [(9, 14)]
     fila = bd._con.execute(
@@ -207,7 +190,7 @@ def test_guardar_ficha_guarda_valores_puntos_y_marca_backfill(bd):
 
 
 def test_historico_valor_ordenado_y_filtrado_por_dias(bd):
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
     bd.guardar_ficha(ficha, T0)
     hoy = date(2026, 10, 26)
 
@@ -220,7 +203,7 @@ def test_historico_valor_ordenado_y_filtrado_por_dias(bd):
 
 
 def test_puntos_ultimas_devuelve_las_n_ultimas_en_orden(bd):
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
     from core.models import PuntosJornada
 
     jornadas = tuple(PuntosJornada(4000 + i, i, i * 2) for i in range(1, 6))
@@ -228,31 +211,34 @@ def test_puntos_ultimas_devuelve_las_n_ultimas_en_orden(bd):
     assert bd.puntos_ultimas(ficha.jugador_id, 3) == [(3, 6), (4, 8), (5, 10)]
 
 
-def test_jugadores_sin_backfill_respeta_el_orden(bd):
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
-    bd.guardar_ficha(ficha, T0)
-    assert bd.jugadores_sin_backfill([5, ficha.jugador_id, 3]) == [5, 3]
+def test_fichas_pendientes(bd):
+    catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
+    assert bd.fichas_pendientes(catalogo) == [j.jugador_id for j in catalogo]
 
-
-def test_jugadores_con_puntos_nuevos(bd):
-    catalogo = _parsear_catalogo(_datos("lista_jugadores.json"))
-    assert bd.jugadores_con_puntos_nuevos(catalogo) == [j.jugador_id for j in catalogo]
-
-    ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
     bd.guardar_jugadores(catalogo, T0)
     for j in catalogo[:2]:
         bd.guardar_ficha(
             dataclasses.replace(ficha, jugador_id=j.jugador_id, puntos=j.puntos), T0
         )
-    assert bd.jugadores_con_puntos_nuevos(catalogo) == [catalogo[2].jugador_id]
+    # Las fichas al día no salen.
+    assert bd.fichas_pendientes(catalogo) == [catalogo[2].jugador_id]
 
-    subido = [
-        dataclasses.replace(catalogo[0], puntos=catalogo[0].puntos + 3),
-        *catalogo[1:],
-    ]
-    # Primero el que nunca tuvo ficha; después, por antigüedad de la ficha.
-    assert bd.jugadores_con_puntos_nuevos(subido) == [
+
+def test_fichas_pendientes_primero_nunca_leidas_y_despues_las_mas_antiguas(bd):
+    catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_jugadores(catalogo, T0)
+    # La del segundo se leyó antes que la del primero; la del tercero, nunca.
+    for j, momento in ((catalogo[1], T0), (catalogo[0], T1)):
+        bd.guardar_ficha(
+            dataclasses.replace(ficha, jugador_id=j.jugador_id, puntos=j.puntos),
+            momento,
+        )
+    subido = [dataclasses.replace(j, puntos=j.puntos + 3) for j in catalogo[:2]]
+    assert bd.fichas_pendientes([*subido, catalogo[2]]) == [
         catalogo[2].jugador_id,
+        catalogo[1].jugador_id,
         catalogo[0].jugador_id,
     ]
 
@@ -261,10 +247,10 @@ def test_jugadores_con_puntos_nuevos(bd):
 
 
 def test_guardar_mercado_idempotente(bd):
-    ofertas = _parsear_mercado(_texto("mercado.html"))
+    ofertas = _parsear_mercado(texto("mercado.html"))
     bd.guardar_mercado(ofertas, T0)
     bd.guardar_mercado(ofertas, T1)
-    assert _contar(bd, "mercado_snapshot") == 2
+    assert contar(bd, "mercado_snapshot") == 2
     fila = bd._con.execute(
         "SELECT * FROM mercado_snapshot WHERE jugador_id = 69889"
     ).fetchone()
@@ -275,11 +261,11 @@ def test_guardar_mercado_idempotente(bd):
 
 
 def test_guardar_clasificacion_idempotente_y_marca_es_yo(bd):
-    managers = _parsear_clasificacion(_texto("clasificacion.html"))
+    managers = _parsear_clasificacion(texto("clasificacion.html"))
     bd.guardar_clasificacion(managers, 900008, T0)
     bd.guardar_clasificacion(managers, 900008, T1)
-    assert _contar(bd, "managers") == 3
-    assert _contar(bd, "clasificacion_snapshot") == 3
+    assert contar(bd, "managers") == 3
+    assert contar(bd, "clasificacion_snapshot") == 3
 
     yo = bd._con.execute("SELECT id FROM managers WHERE es_yo = 1").fetchall()
     assert [f["id"] for f in yo] == [900008]
@@ -298,10 +284,10 @@ def test_guardar_clasificacion_idempotente_y_marca_es_yo(bd):
 
 
 def test_guardar_plantilla_rehace_el_dia_y_calcula_proteccion(bd):
-    plantilla = _parsear_plantilla(_datos("perfil_manager.json"))
+    plantilla = _parsear_plantilla(datos("perfil_manager.json"))
     bd.guardar_plantilla(plantilla, T0, proteccion_dias=1)
-    assert _contar(bd, "plantillas_snapshot") == 2
-    assert _contar(bd, "saldo_snapshot") == 0
+    assert contar(bd, "plantillas_snapshot") == 2
+    assert contar(bd, "saldo_snapshot") == 0
 
     quitado = plantilla.jugadores[1].jugador_id
     reducida = dataclasses.replace(plantilla, jugadores=plantilla.jugadores[:1])
@@ -324,12 +310,12 @@ def test_guardar_plantilla_rehace_el_dia_y_calcula_proteccion(bd):
 
 def test_guardar_plantilla_con_saldo_guarda_saldo_snapshot(bd):
     plantilla = dataclasses.replace(
-        _parsear_plantilla(_datos("perfil_manager.json")),
+        _parsear_plantilla(datos("perfil_manager.json")),
         saldo=Saldo(actual=3000000, futuro=2500000, deuda_maxima=25000000),
     )
     bd.guardar_plantilla(plantilla, T0, proteccion_dias=1)
     bd.guardar_plantilla(plantilla, T1, proteccion_dias=1)
-    assert _contar(bd, "saldo_snapshot") == 1
+    assert contar(bd, "saldo_snapshot") == 1
     fila = bd._con.execute("SELECT * FROM saldo_snapshot").fetchone()
     assert (fila["saldo"], fila["saldo_futuro"], fila["es_estimado"]) == (
         3000000,
@@ -359,11 +345,11 @@ def test_tipo_traspaso(tipo, origen, destino, esperado):
 
 
 def test_guardar_eventos_idempotente_con_traspasos_y_resultados(bd):
-    eventos = _parsear_feed(_datos("feed_pagina.json"))
+    eventos = _parsear_feed(datos("feed_pagina.json"))
     bd.guardar_eventos(eventos)
     bd.guardar_eventos(eventos)
-    assert _contar(bd, "eventos_liga") == 1
-    assert _contar(bd, "resultados_jornada") == 2
+    assert contar(bd, "eventos_liga") == 1
+    assert contar(bd, "resultados_jornada") == 2
 
     fila = bd._con.execute("SELECT * FROM eventos_liga").fetchone()
     assert (fila["jugador_id"], fila["tipo"], fila["precio"]) == (
@@ -393,6 +379,13 @@ def test_guardar_eventos_usa_fecha_final_si_existe(bd):
     )
     bd.guardar_eventos([evento])
     assert bd.ultima_fecha_evento() == final
+
+
+def test_fecha_efectiva_es_final_date_o_created():
+    creado = datetime(2026, 10, 20, 10, 0, tzinfo=UTC)
+    final = datetime(2026, 10, 21, 5, 0, tzinfo=UTC)
+    assert EventoLiga(1, "transfer", creado, final).fecha_efectiva == final
+    assert EventoLiga(1, "transfer", creado, None).fecha_efectiva == creado
 
 
 def test_ultima_fecha_evento_sin_eventos(bd):

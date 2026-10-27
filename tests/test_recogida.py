@@ -1,7 +1,5 @@
 import dataclasses
-import json
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -19,18 +17,10 @@ from core.api_client import (
 from core.database import BaseDatos
 from core.models import Saldo
 from core.recogida import backfill, recoger
+from tests.util import contar, datos, texto
 
-FIXTURES = Path(__file__).parent / "fixtures" / "mister"
 AHORA = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
 CONFIG = {"liga": {"proteccion_clausula_dias": 1}, "recogida": {"max_fichas": 2}}
-
-
-def _texto(nombre: str) -> str:
-    return (FIXTURES / nombre).read_text(encoding="utf-8")
-
-
-def _datos(nombre: str):
-    return json.loads(_texto(nombre))["data"]
 
 
 class ClienteFalso:
@@ -45,10 +35,10 @@ class ClienteFalso:
         self.equipos_pedidos: list[int] = []
         self.pidio_mi_equipo = 0
         self.fichas_rotas: set[int] = set()
-        self._ficha = _parsear_jugador(_datos("ficha_jugador.json"))
+        self._ficha = _parsear_jugador(datos("ficha_jugador.json"))
 
     def get_todos_los_jugadores(self):
-        return _parsear_catalogo(_datos("lista_jugadores.json"))
+        return _parsear_catalogo(datos("lista_jugadores.json"))
 
     def get_jugador(self, jugador_id):
         if (
@@ -65,14 +55,14 @@ class ClienteFalso:
         )
 
     def get_mercado(self):
-        return _parsear_mercado(_texto("mercado.html"))
+        return _parsear_mercado(texto("mercado.html"))
 
     def get_clasificacion(self):
-        return _parsear_clasificacion(_texto("clasificacion.html"))
+        return _parsear_clasificacion(texto("clasificacion.html"))
 
     def get_equipo_manager(self, manager_id):
         self.equipos_pedidos.append(manager_id)
-        plantilla = _parsear_plantilla(_datos("perfil_manager.json"))
+        plantilla = _parsear_plantilla(datos("perfil_manager.json"))
         return dataclasses.replace(plantilla, manager_id=manager_id)
 
     def get_mi_equipo(self):
@@ -85,31 +75,27 @@ class ClienteFalso:
 
     def get_feed(self, desde=None):
         self.desde_feed.append(desde)
-        return _parsear_feed(_datos("feed_pagina.json"))
+        return _parsear_feed(datos("feed_pagina.json"))
 
 
-@pytest.fixture
-def bd():
-    with BaseDatos(":memory:") as base:
-        yield base
-
-
-def _contar(bd: BaseDatos, tabla: str) -> int:
-    return bd._con.execute(f"SELECT COUNT(*) FROM {tabla}").fetchone()[0]
+def _fichas_leidas(bd: BaseDatos) -> int:
+    return bd._con.execute(
+        "SELECT COUNT(*) FROM jugadores WHERE ficha_leida_en IS NOT NULL"
+    ).fetchone()[0]
 
 
 def test_backfill_se_corta_y_se_reanuda_sin_repetir_fichas(bd):
     primero = ClienteFalso(fichas_maximas=2)
     resumen = backfill(primero, bd, ahora=lambda: AHORA)
     assert (resumen.descargados, resumen.pendientes, resumen.completo) == (2, 1, False)
-    assert _contar(bd, "jugadores") == 3
-    assert _contar(bd, "backfill_hecho") == 2
+    assert contar(bd, "jugadores") == 3
+    assert _fichas_leidas(bd) == 2
 
     segundo = ClienteFalso()
     resumen = backfill(segundo, bd, ahora=lambda: AHORA)
     assert (resumen.descargados, resumen.pendientes, resumen.completo) == (1, 0, True)
     assert not set(segundo.fichas_pedidas) & set(primero.fichas_pedidas)
-    assert _contar(bd, "backfill_hecho") == 3
+    assert _fichas_leidas(bd) == 3
 
     tercero = ClienteFalso()
     assert backfill(tercero, bd, ahora=lambda: AHORA).descargados == 0
@@ -122,7 +108,7 @@ def test_una_ficha_ilegible_no_para_el_backfill(bd):
     cliente.fichas_rotas = {rota}
     resumen = backfill(cliente, bd, ahora=lambda: AHORA)
     assert (resumen.descargados, resumen.pendientes, resumen.completo) == (2, 1, False)
-    assert bd.jugadores_sin_backfill([rota]) == [rota]  # se reintentará
+    assert rota in bd.fichas_pendientes(cliente.get_todos_los_jugadores())  # reintento
 
 
 def test_recoger_llena_todas_las_tablas_con_tope_de_fichas(bd):
@@ -141,11 +127,11 @@ def test_recoger_llena_todas_las_tablas_con_tope_de_fichas(bd):
     assert cliente.pidio_mi_equipo == 1
     assert cliente.equipos_pedidos == [900005, 900008]
     assert 900009 not in cliente.equipos_pedidos
-    assert _contar(bd, "mercado_snapshot") == 2
-    assert _contar(bd, "clasificacion_snapshot") == 3
-    assert _contar(bd, "plantillas_snapshot") == 4
-    assert _contar(bd, "valores_historicos") > 3
-    assert _contar(bd, "eventos_liga") == 1
+    assert contar(bd, "mercado_snapshot") == 2
+    assert contar(bd, "clasificacion_snapshot") == 3
+    assert contar(bd, "plantillas_snapshot") == 4
+    assert contar(bd, "valores_historicos") > 3
+    assert contar(bd, "eventos_liga") == 1
     saldos = bd._con.execute("SELECT manager_id FROM saldo_snapshot").fetchall()
     assert [f["manager_id"] for f in saldos] == [900008]
 
@@ -155,9 +141,9 @@ def test_recoger_pide_el_feed_desde_la_ultima_fecha_guardada(bd):
     recoger(cliente, bd, CONFIG, ahora=lambda: AHORA)
     recoger(cliente, bd, CONFIG, ahora=lambda: AHORA)
 
-    assert cliente.desde_feed[0] == datetime(2000, 1, 1, tzinfo=UTC)
+    assert cliente.desde_feed[0] is None
     assert cliente.desde_feed[1] == datetime(2026, 10, 21, 15, 24, 57, tzinfo=UTC)
-    assert _contar(bd, "eventos_liga") == 1
+    assert contar(bd, "eventos_liga") == 1
 
 
 def test_recoger_sin_cambios_de_puntos_no_pide_fichas(bd):
@@ -175,7 +161,7 @@ def test_recoger_con_limite_en_fichas_no_falla_y_queda_incompleto(bd):
     assert resumen.completo is False
     assert resumen.fichas == 1
     assert resumen.fichas_pendientes == 2
-    assert _contar(bd, "plantillas_snapshot") == 4  # lo anterior queda guardado
+    assert contar(bd, "plantillas_snapshot") == 4  # lo anterior queda guardado
 
 
 def test_recoger_propaga_el_limite_en_pasos_previos(bd):
@@ -185,7 +171,7 @@ def test_recoger_propaga_el_limite_en_pasos_previos(bd):
 
     with pytest.raises(LimitePeticiones):
         recoger(SinMercado(), bd, CONFIG, ahora=lambda: AHORA)
-    assert _contar(bd, "jugadores") == 3  # el catálogo ya estaba guardado
+    assert contar(bd, "jugadores") == 3  # el catálogo ya estaba guardado
 
 
 def test_main_sin_token_devuelve_1(monkeypatch, capsys):
@@ -196,7 +182,7 @@ def test_main_sin_token_devuelve_1(monkeypatch, capsys):
 
 
 def test_combinar_config_rellena_las_secciones_que_faltan():
-    from main import combinar_config
+    from core.config import combinar_config
 
     base = {
         "api": {"pausa_min_s": 1.0, "timeout_s": 20},

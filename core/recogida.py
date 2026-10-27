@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from core.api_client import ContratoRoto, LimitePeticiones, MisterNoDisponible
 from core.database import BaseDatos
+from core.models import JugadorCatalogo
 
 log = logging.getLogger(__name__)
 
@@ -24,7 +25,10 @@ def _ahora() -> datetime:
 class ResumenBackfill:
     descargados: int
     pendientes: int
-    completo: bool
+
+    @property
+    def completo(self) -> bool:
+        return self.pendientes == 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,18 +43,23 @@ class ResumenRecogida:
     completo: bool
 
 
-def backfill(
-    cliente, bd: BaseDatos, *, ahora: Callable[[], datetime] = _ahora
-) -> ResumenBackfill:
+def _guardar_catalogo(
+    cliente, bd: BaseDatos, ahora: Callable[[], datetime]
+) -> list[JugadorCatalogo]:
     catalogo = cliente.get_todos_los_jugadores()
     momento = ahora()
     bd.guardar_jugadores(catalogo, momento)
     bd.guardar_valores_catalogo(catalogo, momento)
+    return catalogo
 
-    pendientes = bd.jugadores_sin_backfill(j.jugador_id for j in catalogo)
+
+def backfill(
+    cliente, bd: BaseDatos, *, ahora: Callable[[], datetime] = _ahora
+) -> ResumenBackfill:
+    catalogo = _guardar_catalogo(cliente, bd, ahora)
+    pendientes = bd.fichas_pendientes(catalogo)
     descargados, _ = _descargar_fichas(cliente, bd, pendientes, ahora)
-    quedan = len(pendientes) - descargados
-    return ResumenBackfill(descargados, quedan, completo=quedan == 0)
+    return ResumenBackfill(descargados, len(pendientes) - descargados)
 
 
 def _descargar_fichas(
@@ -84,10 +93,7 @@ def recoger(
     *,
     ahora: Callable[[], datetime] = _ahora,
 ) -> ResumenRecogida:
-    catalogo = cliente.get_todos_los_jugadores()
-    momento = ahora()
-    bd.guardar_jugadores(catalogo, momento)
-    bd.guardar_valores_catalogo(catalogo, momento)
+    catalogo = _guardar_catalogo(cliente, bd, ahora)
 
     ofertas = cliente.get_mercado()
     bd.guardar_mercado(ofertas, ahora())
@@ -108,12 +114,11 @@ def recoger(
         bd.guardar_plantilla(plantilla, ahora(), proteccion)
         plantillas += 1
 
-    # La primera vez se baja todo el histórico que conserve Mister.
-    desde = bd.ultima_fecha_evento() or datetime(2000, 1, 1, tzinfo=UTC)
-    eventos = cliente.get_feed(desde)
+    # Sin eventos guardados (None) se baja todo el histórico que conserve Mister.
+    eventos = cliente.get_feed(bd.ultima_fecha_evento())
     bd.guardar_eventos(eventos)
 
-    por_actualizar = bd.jugadores_con_puntos_nuevos(catalogo)
+    por_actualizar = bd.fichas_pendientes(catalogo)
     lote = por_actualizar[: config["recogida"]["max_fichas"]]
     fichas, completo = _descargar_fichas(cliente, bd, lote, ahora)
     return ResumenRecogida(
