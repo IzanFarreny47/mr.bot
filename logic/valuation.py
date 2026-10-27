@@ -7,13 +7,16 @@ que en las últimas jornadas de cada mitad el dinero sobrante vale menos que los
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
 from logic.features import FeaturesJugador
 from logic.market_trend import PrediccionValor
-from logic.optimizer import CandidatoOnce, mejores_onces
+from logic.optimizer import CandidatoOnce, Once, mejores_onces
 from logic.tipos import Factor, principales
 
 
@@ -146,9 +149,44 @@ def candidatos_jornada(perfiles: list[PerfilJugador], k: int) -> list[CandidatoO
     ]
 
 
-def _ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+# Caché del mejor once de la ejecución en curso: la misma plantilla se evalúa decenas
+# de veces (cada jugador contra mi plantilla sin él, ventas, ofertas...). Solo existe
+# dentro de `cache_onces()`; fuera, cada llamada calcula y nada se guarda.
+_cache: ContextVar[dict | None] = ContextVar("cache_onces", default=None)
+
+
+@contextmanager
+def cache_onces() -> Iterator[None]:
+    """Memoriza `mejor_once` mientras dure el bloque (una ejecución del motor). La
+    clave es el conjunto de IDs: en una ejecución cada ID tiene un único perfil."""
+    token = _cache.set({})
+    try:
+        yield
+    finally:
+        _cache.reset(token)
+
+
+def mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> Once | None:
+    """Mejor once de la jornada `k` del horizonte con esa plantilla, o None si no se
+    puede formar ninguno."""
+    cache = _cache.get()
+    clave = None
+    if cache is not None:
+        ids = frozenset(p.jugador_id for p in perfiles)
+        if len(ids) == len(perfiles):  # con IDs repetidos el conjunto no identifica
+            clave = (ids, k)
+            if clave in cache:
+                return cache[clave]
     onces = mejores_onces(candidatos_jornada(perfiles, k), config, n=1)
-    return onces[0].ep_total if onces else 0.0
+    resultado = onces[0] if onces else None
+    if clave is not None:
+        cache[clave] = resultado
+    return resultado
+
+
+def _ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+    once = mejor_once(perfiles, k, config)
+    return once.ep_total if once else 0.0
 
 
 def ep_marginal(

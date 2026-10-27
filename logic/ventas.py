@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 from itertools import combinations
 
 from logic.features import Features, FeaturesJugador, Situacion
-from logic.optimizer import mejores_onces
 from logic.rules import (
     problemas_plantilla,
     saldo_proyectado,
@@ -23,8 +22,8 @@ from logic.tipos import Factor, Recomendacion
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
-    candidatos_jornada,
     ep_marginal,
+    mejor_once,
     millones,
     valor_para_mi,
 )
@@ -408,8 +407,8 @@ def evaluar_ventas(
 def _ep_por_jornada(plantilla: list[PerfilJugador], config: dict) -> list[float]:
     ep = []
     for k in range(config["horizonte_jornadas"]):
-        onces = mejores_onces(candidatos_jornada(plantilla, k), config, n=1)
-        ep.append(onces[0].ep_total if onces else 0.0)
+        once = mejor_once(plantilla, k, config)
+        ep.append(once.ep_total if once else 0.0)
     return ep
 
 
@@ -464,8 +463,8 @@ def vender_para(
         for j in situacion.mis_jugadores
         if j in perfiles and j not in excluir
     ]
-    onces = mejores_onces(candidatos_jornada(mis, 0), config, n=1)
-    exigir_completo = bool(onces) and onces[0].completo
+    once = mejor_once(mis, 0, config)
+    exigir_completo = once is not None and once.completo
     vendibles = [
         p
         for p in mis

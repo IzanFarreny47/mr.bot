@@ -7,8 +7,9 @@ capitanes, y el resultado es el óptimo (el capitán se decide junto con el once
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass
+from heapq import nsmallest
+from operator import itemgetter
 
 from logic.market_trend import PrediccionValor
 from logic.tipos import Factor
@@ -77,66 +78,15 @@ def _orden(c: CandidatoOnce) -> tuple[float, float, int]:
     return (-c.ep, -c.p20, c.jugador_id)
 
 
-def _formar(
-    candidatos: list[CandidatoOnce],
-    necesarios: dict[str, int],
-    umbral: float,
-    forzado: CandidatoOnce | None,
-) -> tuple[list[CandidatoOnce], bool] | None:
-    """Mejor once de la formación con `forzado` dentro (si lo hay). Primero los
-    elegibles (P(jugar) ≥ umbral) por EP; si faltan, los mejores no elegibles que
-    puedan jugar. None si no se llena."""
-    por_posicion: dict[str, list[CandidatoOnce]] = defaultdict(list)
-    for c in candidatos:
-        if c is not forzado and c.p_juega > 0:
-            por_posicion[c.posicion].append(c)
-    titulares: list[CandidatoOnce] = []
-    completo = True
-    for posicion in _ORDEN_POSICIONES:
-        dentro = [forzado] if forzado and forzado.posicion == posicion else []
-        pool = sorted(por_posicion[posicion], key=_orden)
-        elegibles = [c for c in pool if c.p_juega >= umbral]
-        resto = [c for c in pool if c.p_juega < umbral]
-        faltan = necesarios[posicion] - len(dentro)
-        if faltan < 0:
-            return None
-        elegidos = (elegibles + resto)[:faltan]
-        if len(elegidos) < faltan:
-            return None
-        dentro += elegidos
-        completo = completo and all(c.p_juega >= umbral for c in dentro)
-        titulares += sorted(dentro, key=_orden)
-    return titulares, completo
-
-
-def _opciones_formacion(
-    candidatos: list[CandidatoOnce], formacion: str, config: dict
-) -> list[Once]:
-    umbral = config["disponibilidad"]["umbral_alinear"]
-    minimo_capitan = config["alineacion"]["capitan_min_p_juega"]
-    necesarios = _necesarios(formacion)
-
-    # Sin valor conocido (0) saldría x3: no se arriesga la capitanía con él.
-    fiables = [
-        c
-        for c in candidatos
-        if c.p_juega > 0 and c.p_juega >= minimo_capitan and c.valor_inicio > 0
-    ]
-    onces: list[Once] = []
-    if fiables:
-        for capitan in fiables:
-            base = _formar(candidatos, necesarios, umbral, capitan)
-            if base is not None:
-                onces.append(_construir(formacion, *base, capitan, config))
-    else:
-        # Nadie es fiable: capitán entre los alineados del mejor once.
-        base = _formar(candidatos, necesarios, umbral, None)
-        if base is not None:
-            titulares, completo = base
-            onces += [
-                _construir(formacion, titulares, completo, c, config) for c in titulares
-            ]
-    return onces
+def _lista_posicion(
+    candidatos: list[CandidatoOnce], umbral: float
+) -> tuple[list[CandidatoOnce], int]:
+    """Quien puede jugar en la posición: primero los elegibles (P(jugar) ≥ umbral) por
+    EP y luego el resto, también por EP; y cuántos son elegibles."""
+    pool = sorted((c for c in candidatos if c.p_juega > 0), key=_orden)
+    elegibles = [c for c in pool if c.p_juega >= umbral]
+    resto = [c for c in pool if c.p_juega < umbral]
+    return elegibles + resto, len(elegibles)
 
 
 def _construir(
@@ -173,22 +123,108 @@ def mejores_onces(
     candidatos: list[CandidatoOnce], config: dict, n: int | None = None
 ) -> list[Once]:
     """Los `n` mejores onces (formación, capitán), del mejor al peor; `n` por defecto
-    es 1 + `alineacion.alternativas`. Lista vacía si ninguna formación se llena."""
+    es 1 + `alineacion.alternativas`. Lista vacía si ninguna formación se llena.
+
+    En cada formación, el once con un capitán dado es el de los mejores de cada
+    posición (el prefijo de su lista) y, si el capitán no está en el prefijo de su
+    posición, él ocupa el lugar del último. Se comparan con una clave ligera y solo se
+    construyen los `Once` de los `n` que se devuelven."""
     if n is None:
         n = 1 + config["alineacion"]["alternativas"]
+    umbral = config["disponibilidad"]["umbral_alinear"]
+    minimo_capitan = config["alineacion"]["capitan_min_p_juega"]
     puntos_p20 = {c.jugador_id: c.p20 for c in candidatos}
-    opciones: list[Once] = []
-    for formacion in config["liga"]["formaciones"]:
-        opciones += _opciones_formacion(candidatos, formacion, config)
-
-    def clave(o: Once) -> tuple[float, float, str, int]:
-        riesgo = sum(puntos_p20[j] for j in o.titulares)
-        # Redondeo para que el desempate por P20 no dependa del ruido de los floats.
-        return (
-            -round(o.ep_total, _DECIMALES),
-            -round(riesgo, _DECIMALES),
-            o.formacion,
-            o.capitan_id,
+    listas = {
+        posicion: _lista_posicion(
+            [c for c in candidatos if c.posicion == posicion], umbral
         )
+        for posicion in _ORDEN_POSICIONES
+    }
+    indices = {
+        posicion: {id(c): i for i, c in enumerate(lista)}
+        for posicion, (lista, _) in listas.items()
+    }
+    # Sin valor conocido (0) saldría x3: no se arriesga la capitanía con él.
+    fiables = [
+        c
+        for c in candidatos
+        if c.p_juega > 0 and c.p_juega >= minimo_capitan and c.valor_inicio > 0
+    ]
+    multiplicadores: dict[int, float] = {}
 
-    return sorted(opciones, key=clave)[:n]
+    def multiplicador(valor_inicio: int) -> float:
+        if valor_inicio not in multiplicadores:
+            multiplicadores[valor_inicio] = multiplicador_capitan(valor_inicio, config)
+        return multiplicadores[valor_inicio]
+
+    prefijos: dict[tuple[str, int], list[CandidatoOnce]] = {}
+
+    def prefijo(posicion: str, cuantos: int) -> list[CandidatoOnce]:
+        if (posicion, cuantos) not in prefijos:
+            prefijos[posicion, cuantos] = sorted(
+                listas[posicion][0][:cuantos], key=_orden
+            )
+        return prefijos[posicion, cuantos]
+
+    # (clave, formación, titulares, completo, capitán), en el orden de generación.
+    opciones: list[tuple[tuple, str, list[CandidatoOnce], bool, CandidatoOnce]] = []
+
+    def anotar(formacion, titulares, completo, capitan, ep_sin, riesgo):
+        ep_total = ep_sin + (multiplicador(capitan.valor_inicio) - 1) * capitan.ep
+        # Redondeo para que el desempate por P20 no dependa del ruido de los floats.
+        clave = (
+            -round(ep_total, _DECIMALES),
+            -round(riesgo, _DECIMALES),
+            formacion,
+            capitan.jugador_id,
+        )
+        opciones.append((clave, formacion, titulares, completo, capitan))
+
+    for formacion in config["liga"]["formaciones"]:
+        necesarios = _necesarios(formacion)
+        if any(len(listas[p][0]) < necesarios[p] for p in _ORDEN_POSICIONES):
+            continue
+        # Elegibles de sobra en cada posición: el prefijo es todo elegible.
+        completas = {p: necesarios[p] <= listas[p][1] for p in _ORDEN_POSICIONES}
+        base = [c for p in _ORDEN_POSICIONES for c in prefijo(p, necesarios[p])]
+        completo_base = all(completas.values())
+        ep_base = sum(c.ep for c in base)
+        riesgo_base = sum(puntos_p20[c.jugador_id] for c in base)
+        if not fiables:
+            # Nadie es fiable: capitán entre los alineados del mejor once.
+            for capitan in base:
+                anotar(formacion, base, completo_base, capitan, ep_base, riesgo_base)
+            continue
+        for capitan in fiables:
+            posicion = capitan.posicion
+            indice = indices.get(posicion, {}).get(id(capitan))
+            if indice is None or indice < necesarios[posicion]:
+                anotar(formacion, base, completo_base, capitan, ep_base, riesgo_base)
+                continue
+            cuantos = necesarios[posicion] - 1
+            en_posicion = sorted([*listas[posicion][0][:cuantos], capitan], key=_orden)
+            titulares = [
+                c
+                for p in _ORDEN_POSICIONES
+                for c in (en_posicion if p == posicion else prefijo(p, necesarios[p]))
+            ]
+            completo = (
+                all(v for p, v in completas.items() if p != posicion)
+                and cuantos <= listas[posicion][1]
+                and capitan.p_juega >= umbral
+            )
+            anotar(
+                formacion,
+                titulares,
+                completo,
+                capitan,
+                sum(c.ep for c in titulares),
+                sum(puntos_p20[c.jugador_id] for c in titulares),
+            )
+
+    return [
+        _construir(formacion, titulares, completo, capitan, config)
+        for _, formacion, titulares, completo, capitan in nsmallest(
+            n, opciones, key=itemgetter(0)
+        )
+    ]

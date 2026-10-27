@@ -1,4 +1,5 @@
 import random
+from collections import defaultdict
 from copy import deepcopy
 from itertools import combinations
 
@@ -7,6 +8,9 @@ import pytest
 from logic.market_trend import PrediccionValor
 from logic.optimizer import (
     CandidatoOnce,
+    _construir,
+    _necesarios,
+    _orden,
     cambia_multiplicador,
     mejores_onces,
     multiplicador_capitan,
@@ -327,3 +331,98 @@ def test_jugador_sin_valor_conocido_no_es_capitan():
     once = mejores_onces(plantilla(cambios), CONFIG, n=1)[0]
     assert 1 in once.titulares
     assert once.capitan_id != 1
+
+
+# --- Misma salida que la implementación anterior ----------------------------------
+
+
+def _formar_referencia(candidatos, necesarios, umbral, forzado):
+    por_posicion = defaultdict(list)
+    for x in candidatos:
+        if x is not forzado and x.p_juega > 0:
+            por_posicion[x.posicion].append(x)
+    titulares = []
+    completo = True
+    for posicion in ("POR", "DEF", "MED", "DEL"):
+        dentro = [forzado] if forzado and forzado.posicion == posicion else []
+        pool = sorted(por_posicion[posicion], key=_orden)
+        elegibles = [x for x in pool if x.p_juega >= umbral]
+        resto = [x for x in pool if x.p_juega < umbral]
+        faltan = necesarios[posicion] - len(dentro)
+        if faltan < 0:
+            return None
+        elegidos = (elegibles + resto)[:faltan]
+        if len(elegidos) < faltan:
+            return None
+        dentro += elegidos
+        completo = completo and all(x.p_juega >= umbral for x in dentro)
+        titulares += sorted(dentro, key=_orden)
+    return titulares, completo
+
+
+def _mejores_onces_referencia(candidatos, config, n=None):
+    """Copia de la implementación anterior (un once por formación y capitán, todos
+    construidos y ordenados): referencia de que la rápida da exactamente lo mismo."""
+    if n is None:
+        n = 1 + config["alineacion"]["alternativas"]
+    umbral = config["disponibilidad"]["umbral_alinear"]
+    minimo_capitan = config["alineacion"]["capitan_min_p_juega"]
+    puntos_p20 = {x.jugador_id: x.p20 for x in candidatos}
+    opciones = []
+    for formacion in config["liga"]["formaciones"]:
+        necesarios = _necesarios(formacion)
+        fiables = [
+            x
+            for x in candidatos
+            if x.p_juega > 0 and x.p_juega >= minimo_capitan and x.valor_inicio > 0
+        ]
+        if fiables:
+            for capitan in fiables:
+                base = _formar_referencia(candidatos, necesarios, umbral, capitan)
+                if base is not None:
+                    opciones.append(_construir(formacion, *base, capitan, config))
+        else:
+            base = _formar_referencia(candidatos, necesarios, umbral, None)
+            if base is not None:
+                titulares, completo = base
+                opciones += [
+                    _construir(formacion, titulares, completo, x, config)
+                    for x in titulares
+                ]
+
+    def clave(o):
+        riesgo = sum(puntos_p20[j] for j in o.titulares)
+        return (-round(o.ep_total, 9), -round(riesgo, 9), o.formacion, o.capitan_id)
+
+    return sorted(opciones, key=clave)[:n]
+
+
+def _plantilla_al_azar(azar):
+    """Plantillas de 0 a 25 jugadores con muchos empates (pocos valores posibles),
+    jugadores bajo el umbral de alinear y bajo el de capitán, sin valor y lesionados."""
+    cuantos = azar.choice([0, 5, 11, 14, 16, 18, 20, 25, 25, 25])
+    posiciones = azar.choices(["POR", "DEF", "MED", "DEL"], [1, 3, 3, 2], k=cuantos)
+    return [
+        CandidatoOnce(
+            i + 1,
+            pos,
+            azar.choice([0.0, 2.0, 3.5, 4.0, 4.0, 6.25, 8.1, -1.0]),
+            azar.choice([0.0, 0.2, 0.55, 0.65, 0.9, 1.0, 1.0, 1.0]),
+            azar.choice([1.0, 2.0, 2.0, 3.0]),
+            azar.choice([0, 3_000_000, 4_900_000, 5_000_000, 8_000_000, 12_000_000]),
+        )
+        for i, pos in enumerate(posiciones)
+    ]
+
+
+@pytest.mark.parametrize("semilla", range(300))
+def test_misma_salida_que_la_implementacion_anterior(semilla):
+    azar = random.Random(semilla)
+    candidatos = _plantilla_al_azar(azar)
+    config = deepcopy(CONFIG)
+    config["disponibilidad"]["umbral_alinear"] = azar.choice([0.5, 0.7, 0.95])
+    config["alineacion"]["capitan_min_p_juega"] = azar.choice([0.3, 0.6, 0.95, 1.5])
+    for n in (None, 1, 3, 1000):
+        assert mejores_onces(candidatos, config, n) == _mejores_onces_referencia(
+            candidatos, config, n
+        )

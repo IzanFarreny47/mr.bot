@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
-from logic.optimizer import mejores_onces
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
 from logic.rules import (
@@ -28,7 +27,7 @@ from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
     Valoracion,
-    candidatos_jornada,
+    mejor_once,
     valor_para_mi,
 )
 
@@ -102,13 +101,16 @@ def mejor_puja(
     puja_maxima: int,
     config: dict,
     modelo: ModeloRivales | None = None,
+    preparada: rivals.PujasOferta | None = None,
 ) -> tuple[int, float, float] | None:
     """`(puja, p_ganar, beneficio)` de la `x` de la rejilla que maximiza
-    `p_ganar(x) × (valor_justo − x)`; a igualdad, la más barata."""
+    `p_ganar(x) × (valor_justo − x)`; a igualdad, la más barata. `preparada`: los
+    rivales de la oferta, si ya se calcularon."""
     mejor: tuple[int, float, float] | None = None
     paso = config["mercado"]["paso_puja"]
+    p_ganar = competencia.preparar(oferta, config, modelo, preparada)
     for x in rejilla_pujas(oferta["precio_salida"], puja_maxima, paso):
-        p = competencia.p_ganar(oferta, x, config, modelo)
+        p = p_ganar(x)
         beneficio = p * (valor_justo - x)
         if mejor is None or beneficio > mejor[2]:
             mejor = (x, p, beneficio)
@@ -164,9 +166,9 @@ def _es_capitan(
     perfil: PerfilJugador, mi_plantilla: list[PerfilJugador], config: dict
 ) -> float | None:
     """Multiplicador si con él mi mejor once de la próxima jornada lo hace capitán."""
-    onces = mejores_onces(candidatos_jornada([*mi_plantilla, perfil], 0), config, n=1)
-    if onces and onces[0].capitan_id == perfil.jugador_id:
-        return onces[0].multiplicador
+    once = mejor_once([*mi_plantilla, perfil], 0, config)
+    if once is not None and once.capitan_id == perfil.jugador_id:
+        return once.multiplicador
     return None
 
 
@@ -243,6 +245,7 @@ def _factores_rivales(
     p50: int,
     modelo: ModeloRivales,
     config: dict,
+    preparada: rivals.PujasOferta | None = None,
 ) -> tuple[Factor, ...]:
     """Factores de M5: sobrepago típico, rivales que probablemente pujan y defensiva."""
     factores: list[Factor] = []
@@ -256,7 +259,7 @@ def _factores_rivales(
                 -sobrepago * referencia,
             )
         )
-    n = round(rivals.rivales_esperados(oferta, modelo, config))
+    n = round(rivals.rivales_esperados(oferta, modelo, config, preparada))
     if n >= 1:
         texto = (
             "Probablemente puje 1 rival"
@@ -298,6 +301,7 @@ def evaluar_oferta(
     oferta = {**oferta, "posicion": j.posicion}
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
     defensa = None
+    preparada = rivals.preparar(oferta, modelo, config) if modelo is not None else None
     if modelo is not None:
         defensa = rivals.valor_defensivo(
             oferta,
@@ -305,6 +309,7 @@ def evaluar_oferta(
             precio.euros_por_punto,
             modelo,
             config,
+            preparada,
         )
     if defensa is not None:
         valoracion = replace(
@@ -325,7 +330,9 @@ def evaluar_oferta(
         )
     puja_maxima = int(min(maxima, limite))
     salida = oferta["precio_salida"]
-    mejor = mejor_puja(oferta, valoracion.valor_justo, puja_maxima, config, modelo)
+    mejor = mejor_puja(
+        oferta, valoracion.valor_justo, puja_maxima, config, modelo, preparada
+    )
     if mejor is None:
         if maxima < salida:
             motivo = "El precio de salida supera lo que vale para ti"
@@ -351,11 +358,11 @@ def evaluar_oferta(
     esperados = 0.0
     extra: tuple[Factor, ...] = ()
     if modelo is not None and modelo.perfiles:
-        p50, p80 = rivals.pujas_rivales_esperadas(oferta, modelo, config)
-        masprobable = rivals.rival_mas_probable(oferta, modelo, config)
+        p50, p80 = rivals.pujas_rivales_esperadas(oferta, modelo, config, preparada)
+        masprobable = rivals.rival_mas_probable(oferta, modelo, config, preparada)
         probable = masprobable[0] if masprobable else None
-        esperados = rivals.rivales_esperados(oferta, modelo, config)
-        extra = _factores_rivales(oferta, defensa, p50, modelo, config)
+        esperados = rivals.rivales_esperados(oferta, modelo, config, preparada)
+        extra = _factores_rivales(oferta, defensa, p50, modelo, config, preparada)
     recorte = int(sin_recorte - maxima_confianza) if recortada else 0
     if texto_riesgo is not None:
         extra = (
@@ -407,8 +414,9 @@ def elegir_combinacion(
     if not compras or plazas <= 0 or disponible <= 0:
         return []
     pesos = [-(-c.puja_sugerida // paso) for c in compras]
-    capacidad = min(disponible // paso, sum(pesos))
     maximo = min(plazas, len(compras))
+    # Con a lo sumo `maximo` pujas no se puede gastar más que las más caras juntas.
+    capacidad = min(disponible // paso, sum(sorted(pesos, reverse=True)[:maximo]))
     ancho = capacidad + 1
     # mejor[k][c]: mayor beneficio con a lo sumo k pujas y c unidades de coste.
     mejor = [[0.0] * ancho for _ in range(maximo + 1)]
@@ -508,6 +516,11 @@ def _elegir_en_conjunto(
     Los valores solo bajan, así que termina.
     """
     candidatas = {c.jugador_id: c for c in buenas}
+    # `evaluar` depende solo del jugador y de qué plantilla es: se repite entre rondas,
+    # y con mi plantilla sin cambios ya está hecha (`buenas`).
+    hechas: dict[tuple[int, frozenset[int]], Compra | dict] = {
+        (c.jugador_id, frozenset(p.jugador_id for p in mi_plantilla)): c for c in buenas
+    }
     elegidas: list[Compra] = []
     for _ in range(len(buenas) + 1):
         elegidas = elegir_combinacion(
@@ -517,7 +530,10 @@ def _elegir_en_conjunto(
         revaluadas: list[Compra] = []
         cambios = False
         for compra in sorted(elegidas, key=lambda c: -c.beneficio):
-            nueva = evaluar(compra.jugador_id, plantilla)
+            clave = (compra.jugador_id, frozenset(p.jugador_id for p in plantilla))
+            if clave not in hechas:
+                hechas[clave] = evaluar(compra.jugador_id, plantilla)
+            nueva = hechas[clave]
             if not isinstance(nueva, Compra) or nueva.clasificacion == NO:
                 del candidatas[compra.jugador_id]
                 cambios = True

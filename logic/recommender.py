@@ -37,6 +37,7 @@ from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
+    cache_onces,
     candidatos_jornada,
     millones,
     perfil_jugador,
@@ -202,6 +203,20 @@ def ejecutar_motor(
     """Todo el recorrido del motor. `datos_ayer` son los mismos datos cargados con
     corte un día antes (M3 compara la P(titular) y las bajas con las de ayer).
     Con `objetivo_venta` (€) calcula además los planes de "vender para conseguir X"."""
+    with cache_onces():
+        return _ejecutar_motor(
+            datos, datos_ayer, situacion, config, fecha_corte, objetivo_venta
+        )
+
+
+def _ejecutar_motor(
+    datos: DatosMotor,
+    datos_ayer: DatosMotor | None,
+    situacion: Situacion,
+    config: dict,
+    fecha_corte: datetime,
+    objetivo_venta: int | None,
+) -> ResultadoMotor:
     if not datos_frescos(situacion.datos_leidos_en, fecha_corte, config):
         leido = situacion.datos_leidos_en
         if leido is None:

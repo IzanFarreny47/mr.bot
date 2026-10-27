@@ -374,23 +374,46 @@ def _p_maximo_hasta(x: float, referencia: float, rivales: list) -> float:
     return p
 
 
+@dataclass(frozen=True, slots=True)
+class PujasOferta:
+    """Los rivales de una oferta calculados una vez: `probabilidades` (q de cada rival
+    que puede pujar, sin el vendedor) y `rivales` (`(q, mu, sigma)` de los de q > 0).
+    Sirve para evaluar muchas pujas `x` y las demás cifras de M5 sin repetirlo."""
+
+    referencia: float
+    probabilidades: dict[int, float]
+    rivales: list[tuple[float, float, float]]
+
+    def p_ganar(self, x: float) -> float:
+        return _p_maximo_hasta(x, self.referencia, self.rivales)
+
+
+def preparar(oferta: dict, modelo: ModeloRivales, config: dict) -> PujasOferta:
+    return PujasOferta(
+        _referencia(oferta),
+        probabilidades_puja(oferta, modelo, config),
+        _rivales_de_puja(oferta, modelo, config),
+    )
+
+
 def p_ganar(oferta: dict, x: int, modelo: ModeloRivales, config: dict) -> float:
     """`P(gano | puja = x) = Π_i (1 − q_i + q_i × F_i(x))`: cada rival puja con
     probabilidad `q_i` y, si puja, lo hace según una lognormal de mediana
     `valor × mediana_ratio_i` y σ `sigma_log_i`. Crece con `x` y queda entre
     `Π(1 − q_i)` (nadie puja) y 1."""
-    return _p_maximo_hasta(
-        x, _referencia(oferta), _rivales_de_puja(oferta, modelo, config)
-    )
+    return preparar(oferta, modelo, config).p_ganar(x)
 
 
 def pujas_rivales_esperadas(
-    oferta: dict, modelo: ModeloRivales, config: dict
+    oferta: dict,
+    modelo: ModeloRivales,
+    config: dict,
+    preparada: PujasOferta | None = None,
 ) -> tuple[int, int]:
     """`(p50, p80)` de la mejor puja rival SI alguno puja: cuantiles de la
     distribución del máximo, por bisección. `(0, 0)` si nadie puede pujar."""
-    referencia = _referencia(oferta)
-    rivales = _rivales_de_puja(oferta, modelo, config)
+    preparada = preparada or preparar(oferta, modelo, config)
+    referencia, rivales = preparada.referencia, preparada.rivales
     nadie = math.prod(1 - q for q, _, _ in rivales)
     if not rivales or nadie >= 1:
         return 0, 0
@@ -413,19 +436,28 @@ def pujas_rivales_esperadas(
 
 
 def rival_mas_probable(
-    oferta: dict, modelo: ModeloRivales, config: dict
+    oferta: dict,
+    modelo: ModeloRivales,
+    config: dict,
+    preparada: PujasOferta | None = None,
 ) -> tuple[int, float] | None:
     """`(manager_id, q)` del rival con más probabilidad de pujar; None si no hay."""
-    qs = probabilidades_puja(oferta, modelo, config)
+    qs = (preparada or preparar(oferta, modelo, config)).probabilidades
     if not qs:
         return None
     rid = max(qs, key=lambda r: (qs[r], -r))
     return rid, qs[rid]
 
 
-def rivales_esperados(oferta: dict, modelo: ModeloRivales, config: dict) -> float:
+def rivales_esperados(
+    oferta: dict,
+    modelo: ModeloRivales,
+    config: dict,
+    preparada: PujasOferta | None = None,
+) -> float:
     """Número esperado de rivales que pujan: Σ q_i."""
-    return sum(probabilidades_puja(oferta, modelo, config).values())
+    qs = (preparada or preparar(oferta, modelo, config)).probabilidades
+    return sum(qs.values())
 
 
 def sobrepago_tipico(oferta: dict, modelo: ModeloRivales, config: dict) -> float | None:
@@ -438,7 +470,12 @@ def sobrepago_tipico(oferta: dict, modelo: ModeloRivales, config: dict) -> float
 
 
 def valor_defensivo(
-    oferta: dict, ep_h: float, euros_por_punto: int, modelo: ModeloRivales, config: dict
+    oferta: dict,
+    ep_h: float,
+    euros_por_punto: int,
+    modelo: ModeloRivales,
+    config: dict,
+    preparada: PujasOferta | None = None,
 ) -> Defensa | None:
     """Lo que vale para mí quitarle el jugador a un rival directo.
 
@@ -450,7 +487,7 @@ def valor_defensivo(
     posicion = oferta.get("posicion")
     if ep_h <= 0:
         return None
-    qs = probabilidades_puja(oferta, modelo, config)
+    qs = (preparada or preparar(oferta, modelo, config)).probabilidades
     candidatos = [
         (qs[rid], rid, p.distancia_puntos)
         for rid, p in modelo.perfiles.items()

@@ -17,7 +17,6 @@ from datetime import timedelta
 from itertools import combinations
 
 from logic.features import Features, Situacion
-from logic.optimizer import mejores_onces
 from logic.rivals import ModeloRivales
 from logic.rules import (
     disponible_pujas,
@@ -30,7 +29,7 @@ from logic.tipos import Factor, Recomendacion
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
-    candidatos_jornada,
+    mejor_once,
     millones,
     valor_para_mi,
 )
@@ -87,8 +86,8 @@ def _jornadas_cesion(situacion: Situacion, dias: int, config: dict) -> list[int]
 
 
 def _mejor_ep(plantilla: list[PerfilJugador], k: int, config: dict) -> float:
-    onces = mejores_onces(candidatos_jornada(plantilla, k), config, n=1)
-    return onces[0].ep_total if onces else 0.0
+    once = mejor_once(plantilla, k, config)
+    return once.ep_total if once else 0.0
 
 
 def _perdida_ep(

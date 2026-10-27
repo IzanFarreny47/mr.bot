@@ -12,9 +12,9 @@ from datetime import datetime, timedelta
 
 from logic.availability import PrediccionDisponibilidad
 from logic.features import Situacion
-from logic.optimizer import Once, mejores_onces
+from logic.optimizer import Once
 from logic.tipos import Recomendacion
-from logic.valuation import PerfilJugador, candidatos_jornada
+from logic.valuation import PerfilJugador, mejor_once
 
 
 def validar_once(
@@ -144,10 +144,10 @@ def problemas_plantilla(
         )
         if hay < minimo and hay < habia:
             problemas.append(f"Quedarían {hay} {posicion} y el mínimo es {minimo}")
-    onces = mejores_onces(candidatos_jornada(plantilla, 0), config, n=1)
-    if not onces:
+    once = mejor_once(plantilla, 0, config)
+    if once is None:
         problemas.append("La plantilla se quedaría sin un once válido")
-    elif exigir_completo and not onces[0].completo:
+    elif exigir_completo and not once.completo:
         problemas.append("El once incluiría titulares con poca probabilidad de jugar")
     return problemas
 
@@ -159,8 +159,8 @@ def validar_ventas(
     válido o bajo los mínimos por posición. Si el once ya no era completo antes de
     vender (lesiones), no se exige que lo sea después."""
     fuera = set(vendidos)
-    antes = mejores_onces(candidatos_jornada(plantilla, 0), config, n=1)
+    antes = mejor_once(plantilla, 0, config)
     resto = [p for p in plantilla if p.jugador_id not in fuera]
     return problemas_plantilla(
-        resto, config, bool(antes) and antes[0].completo, antes=plantilla
+        resto, config, antes is not None and antes.completo, antes=plantilla
     )
