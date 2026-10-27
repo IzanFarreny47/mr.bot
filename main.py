@@ -89,6 +89,7 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
     lineas += _texto_mercado(resultado)
     lineas += _texto_ventas(resultado)
     lineas += _texto_ofertas(resultado)
+    lineas += _texto_clausulas(resultado)
     lineas += _texto_saldo(resultado)
     if resultado.alertas:
         lineas += ["", "Avisos:"] + [f"  ! {a}" for a in resultado.alertas]
@@ -123,7 +124,10 @@ def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
             f"beneficio esperado {_euros(round(r.score))} · {', '.join(d['tipos'])}"
             f"{rivales}"
         )
-        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+        mostrados = [f.descripcion for f in r.factores[:3]]
+        lineas += [f"      · {f}" for f in mostrados]
+        if d.get("texto_riesgo") and d["texto_riesgo"] not in mostrados:
+            lineas.append(f"      · {d['texto_riesgo']}")
     contexto = resultado.inputs.get("mercado", {}).get("contexto", [])
     if contexto:
         lineas.append("  Otras ofertas (no merecen la pena hoy):")
@@ -195,6 +199,49 @@ def _texto_ofertas(resultado: ResultadoMotor) -> list[str]:
     return lineas
 
 
+def _texto_clausulas(resultado: ResultadoMotor) -> list[str]:
+    """Sección de cláusulas: blindajes y clausulazos recomendados (o por qué no hay).
+    Solo recomienda: subir cláusulas y clausular lo hace el usuario."""
+    datos = resultado.inputs.get("clausulas")
+    if datos is None:
+        return []
+    recs = [r for r in resultado.recomendaciones if r.tipo == "clausula"]
+    blindar = [r for r in recs if r.accion == "blindar"]
+    clausular = [r for r in recs if r.accion == "clausular"]
+    lineas = ["", "Cláusulas:"]
+    for r in blindar:
+        d = r.detalle
+        lineas.append(
+            f"  Blindar: {d['nombre']} · sube {d['pasos']} "
+            f"{'paso' if d['pasos'] == 1 else 'pasos'} la cláusula "
+            f"({_euros(d['clausula_antes'])} → {_euros(d['clausula_despues'])}) · "
+            f"coste {_euros(r.importe)} · riesgo de robo "
+            f"{_coma(d['riesgo'] * 100)} % en los próximos días"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+    if not blindar:
+        motivo = datos["defensa"]["motivo"]
+        lineas.append("  Nada que blindar" + (f" ({motivo})" if motivo else ""))
+    for r in clausular:
+        d = r.detalle
+        lineas.append(
+            f"  Clausular: {d['nombre']} (de {d['rival']}) · cláusula "
+            f"{_euros(r.importe)} · beneficio esperado {_euros(round(r.score))}"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+    if not clausular:
+        lineas.append("  Ningún clausulazo que merezca la pena")
+    protegidos = datos["ataque"]["protegidos"]
+    if protegidos:
+        lineas.append("  Ahora protegidos, pero interesantes:")
+        for p in protegidos:
+            lineas.append(
+                f"      · {p['nombre']} · cláusula {_euros(p['clausula'])} · "
+                f"{p['disponible_texto']}"
+            )
+    return lineas
+
+
 def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
     """Sección de saldo: actual, pujas recomendadas, proyectado y alertas."""
     saldo = resultado.inputs.get("saldo")
@@ -212,6 +259,11 @@ def _texto_saldo(resultado: ResultadoMotor) -> list[str]:
     if saldo.get("ofertas_aceptadas"):
         lineas.append(
             f"  Ofertas recibidas que aceptarías: {_euros(saldo['ofertas_aceptadas'])}"
+        )
+    if saldo.get("clausulas"):
+        lineas.append(
+            f"  Cláusulas recomendadas (clausulazos y blindajes): "
+            f"{_euros(saldo['clausulas'])}"
         )
     lineas.append(
         f"  Saldo proyectado al empezar la jornada: {_euros(saldo['saldo_proyectado'])}"

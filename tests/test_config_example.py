@@ -103,6 +103,40 @@ def test_config_example_tiene_los_parametros_de_d5():
     }
 
 
+def test_config_example_tiene_los_parametros_de_m4_y_d4():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["riesgo"].keys() == {
+        "lambda",
+        "pesos",
+        "volatilidad_ref",
+        "extra_techo",
+    }
+    assert config["riesgo"]["pesos"].keys() == {
+        "lesion",
+        "rol",
+        "valor",
+        "clausula",
+        "salida",
+    }
+    assert config["clausulas"].keys() == {
+        "umbral_beneficio_ataque",
+        "bonus_rival_directo",
+        "dias_historial",
+        "factor_valor_rival",
+        "pendiente_atractivo",
+        "dias_horizonte",
+        "pasos_blindaje_tras_robo",
+    }
+    assert config["liga"].keys() >= {
+        "proteccion_clausula_dias",
+        "clausulazos_recibidos_max_dia",
+        "clausulazos_hechos_max_dia",
+        "clausula_multiplicadores",
+        "clausula_coste_paso",
+        "clausula_minima",
+    }
+
+
 def test_config_example_tiene_los_parametros_de_m5():
     config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
     assert config["rivales"].keys() == {

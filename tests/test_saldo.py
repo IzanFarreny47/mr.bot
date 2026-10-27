@@ -82,6 +82,32 @@ def test_saldo_proyectado_puede_ser_negativo():
     assert saldo_proyectado_jornada(sit, [puja(4_000_000)], CONFIG) == -3_000_000
 
 
+def test_los_gastos_de_clausulas_restan_del_saldo_proyectado():
+    sit = situacion(10_000_000)
+    assert saldo_proyectado_jornada(
+        sit, [puja(3_000_000)], CONFIG, 2_000_000, 4_000_000
+    ) == (5_000_000)
+    assert saldo_proyectado_jornada(sit, [], CONFIG, gastos=11_000_000) == -1_000_000
+
+
+def test_gestionar_saldo_cuenta_los_clausulazos_y_blindajes_como_gasto():
+    sit = situacion(10_000_000)
+    feats = contexto(
+        [
+            features_jugador(
+                jugador_id=p.jugador_id, nombre=f"J{p.jugador_id}", posicion=p.posicion
+            )
+            for p in MIS
+        ]
+    )
+    r = gestionar_saldo(
+        sit, [], {p.jugador_id: p for p in MIS}, feats, PRECIO, CONFIG, 0, 9_000_000
+    )
+    assert r.saldo_proyectado == 1_000_000
+    assert r.inputs["clausulas"] == 9_000_000
+    assert any("reserva mínima" in a for a in r.alertas)  # 1M < reserva de 2M
+
+
 # --- Mercados antes de la jornada ---
 
 

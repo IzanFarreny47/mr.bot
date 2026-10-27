@@ -61,6 +61,7 @@ def test_rol_y_minutos(a):
     assert a.pct_minutos_ult == pytest.approx(74 / 90)
     assert a.puntos_por_90 == pytest.approx(36 / 460 * 90)
     assert a.jornadas_desde_lesion == 5  # lesionado en la 2; terminadas 3 a 7
+    assert a.jornadas_lesionado == 1  # solo la jornada 2
 
 
 def test_nota_local_visitante_y_estadisticas_por_90(a):

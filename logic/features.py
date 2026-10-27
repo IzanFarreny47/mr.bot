@@ -103,6 +103,7 @@ class FeaturesJugador:
     media_visitante: float | None = None
     estadisticas_por_90: dict[str, float] = field(default_factory=dict)
     jornadas_desde_lesion: int | None = None  # jornadas terminadas; None si nunca
+    jornadas_lesionado: int = 0  # jornadas del equipo en que estuvo lesionado
 
     # Disponibilidad externa (futbolfantasy, etc.)
     estado_externo: str | None = None  # lesion | duda | disponible | sancion
@@ -182,7 +183,9 @@ class DatosLiga:
       plantilla leída (sin clave = plantilla desconocida)
     - puntos: manager_id → puntos totales en la última clasificación (activos)
     - jugadores_rivales: manager_id → jugadores de su última plantilla leída, cada uno
-      con jugador_id, posicion y protegido_hasta (datetime UTC)
+      con jugador_id, posicion, protegido_hasta (datetime UTC), valor, clausula,
+      clausula_floor, clausula_multiplicador, clausula_paso y escudo (None = lectura
+      anterior a la migración 6)
     """
 
     managers: tuple[dict, ...] = ()
@@ -214,6 +217,10 @@ class Situacion:
     # ofertante_id, importe, tipo, dias_cesion, trueque (ids), publica, caduca,
     # vista_en.
     ofertas_recibidas: tuple[dict, ...] = ()
+    # Mi plantilla con sus cláusulas: jugador_id, valor, clausula, clausula_floor,
+    # clausula_multiplicador, clausula_paso, escudo (None = lectura antigua) y
+    # protegido_hasta (datetime UTC).
+    mis_clausulas: tuple[dict, ...] = ()
 
 
 def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
@@ -265,6 +272,7 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
             },
         ),
         ofertas_recibidas=tuple(bd.ofertas_pendientes_hasta(fecha_corte)),
+        mis_clausulas=tuple(plantilla["detalle"]) if plantilla else (),
     )
 
 
@@ -624,6 +632,7 @@ def calcular_features(
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
         lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
         if lesiones:
+            variables["jornadas_lesionado"] = len(lesiones)
             variables["jornadas_desde_lesion"] = sum(
                 1 for i in ultima_terminada if i > lesiones[-1]
             )

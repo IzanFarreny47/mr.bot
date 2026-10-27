@@ -8,6 +8,7 @@ from logic.recommender import ejecutar_motor
 from tests.builders import CORTE
 from tests.test_recommender import (
     CONFIG_MOTOR,
+    con_clausulas,
     con_liga,
     con_mercado,
     liga_con_fichable,
@@ -275,3 +276,61 @@ def test_la_orden_recomendar_imprime_las_ofertas(monkeypatch, tmp_path, capsys):
     salida = capsys.readouterr().out
     assert "Ofertas recibidas:" in salida
     assert "Ofertas que podrías hacer:" in salida
+
+
+# --- Cláusulas y riesgo ---------------------------------------------------------------
+
+
+def motor_con_clausulas(**cambios):
+    return motor(liga_con_fichable(), con_clausulas(**cambios))
+
+
+def test_texto_sin_nada_que_hacer_con_las_clausulas_lo_dice():
+    texto = main.texto_resultado(motor())
+    assert "Cláusulas:" in texto
+    assert "Nada que blindar" in texto
+    assert "Ningún clausulazo que merezca la pena" in texto
+    assert "Cláusulas recomendadas" not in texto
+
+
+def test_texto_muestra_blindar_y_clausular_con_sus_factores():
+    texto = main.texto_resultado(motor_con_clausulas())
+    assert "Blindar: Jugador 14 · sube" in texto
+    assert "la cláusula (4.500.000 € → " in texto
+    assert "Subir " in texto and "Riesgo de clausulazo" in texto
+    assert "Clausular: Fichable (de Rival) · cláusula 4.500.000 € · beneficio" in texto
+    assert "Habría que blindarlo después (~0,9M)" in texto
+    assert "Cláusulas recomendadas (clausulazos y blindajes): " in texto
+    assert "Nada que blindar" not in texto
+
+
+def test_texto_si_hoy_te_han_clausulado_explica_por_que_no_blinda():
+    texto = main.texto_resultado(motor_con_clausulas(hoy_me_clausulan=True))
+    assert "Nada que blindar (Hoy ya te han clausulado: nadie más puede" in texto
+    assert "Clausular: Fichable" in texto
+
+
+def test_texto_lista_los_protegidos_que_serian_interesantes():
+    r = motor_con_clausulas()
+    r.inputs["clausulas"]["ataque"]["protegidos"].append(
+        {"nombre": "Otro", "clausula": 5_000_000, "disponible_texto": "con escudo"}
+    )
+    assert "Otro · cláusula 5.000.000 € · con escudo" in main.texto_resultado(r)
+
+
+def test_texto_de_la_puja_muestra_el_recorte_por_riesgo():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+    puja.detalle["texto_riesgo"] = "Riesgo alto (lesión, rol): puja máxima −15 %"
+    assert "· Riesgo alto (lesión, rol): puja máxima −15 %" in main.texto_resultado(r)
+
+
+def test_recomendar_guarda_las_recomendaciones_de_clausula(bd, monkeypatch):
+    previsto = motor_con_clausulas()
+    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    main.recomendar(CONFIG_MOTOR, bd, CORTE)
+    filas = bd._con.execute(
+        "SELECT accion, jugador_id FROM recomendaciones WHERE tipo = 'clausula' "
+        "ORDER BY accion"
+    ).fetchall()
+    assert [tuple(f) for f in filas] == [("blindar", 14), ("clausular", 16)]

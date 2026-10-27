@@ -104,6 +104,31 @@ def test_lee_las_ofertas_pendientes_y_los_jugadores_de_los_rivales(liga):
     assert protegido == primero.fecha_compra + timedelta(days=1)
 
 
+def test_lee_mis_clausulas_y_las_de_los_rivales(liga):
+    bd, plantilla = liga
+    bd.guardar_plantilla(
+        dataclasses.replace(plantilla, manager_id=900005, saldo=None),
+        T0,
+        proteccion_dias=1,
+    )
+    s = cargar_situacion(bd, T1)
+    por_id = {j.jugador_id: j for j in plantilla.jugadores}
+    assert {d["jugador_id"] for d in s.mis_clausulas} == set(por_id)
+    for d in s.mis_clausulas:
+        j = por_id[d["jugador_id"]]
+        assert (d["clausula"], d["clausula_floor"], d["clausula_paso"]) == (
+            j.clausula,
+            j.clausula_floor,
+            j.clausula_paso,
+        )
+        assert d["escudo"] is False
+        assert d["protegido_hasta"] == j.fecha_compra + timedelta(days=1)
+    for d in s.liga.jugadores_rivales[900005]:
+        assert d["clausula"] == por_id[d["jugador_id"]].clausula
+        assert d["clausula_floor"] == por_id[d["jugador_id"]].clausula_floor
+    assert cargar_situacion(bd, T0 - timedelta(hours=1)).mis_clausulas == ()
+
+
 def test_la_proxima_jornada_es_la_primera_que_no_ha_acabado(liga):
     bd, _ = liga
     # El 27-oct a las 08:10 UTC la jornada 9 (27-29 oct) es la primera sin acabar.
@@ -154,6 +179,7 @@ def test_sin_datos_todo_queda_vacio(bd):
     assert s.mis_jugadores == ()
     assert s.saldo is None
     assert s.mercado == ()
+    assert s.mis_clausulas == ()
     assert s.mis_puntos is None
     assert s.puntos_lider is None
     assert s.proxima_jornada is None

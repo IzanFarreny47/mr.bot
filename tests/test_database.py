@@ -186,7 +186,7 @@ def test_migracion_5_crea_ofertas_recibidas_y_conserva_los_datos(tmp_path, monke
     monkeypatch.undo()
 
     with BaseDatos(ruta) as bd:
-        assert bd.version == len(MIGRACIONES) == 5
+        assert bd.version == len(MIGRACIONES)
         assert contar(bd, "jugadores") == 1
         assert contar(bd, "ofertas_recibidas") == 0
         columnas = {
@@ -198,6 +198,32 @@ def test_migracion_5_crea_ofertas_recibidas_y_conserva_los_datos(tmp_path, monke
             "actualizada_en",
         }  # fmt: skip
     assert (tmp_path / "mister.db.v4.bak").is_file()
+
+
+def test_migracion_6_anade_los_datos_de_clausula_y_conserva_las_filas(
+    tmp_path, monkeypatch
+):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:5])
+    with BaseDatos(ruta) as bd, bd._con:  # una fila como la dejaba la versión 5
+        assert bd.version == 5
+        bd._con.execute(
+            "INSERT INTO plantillas_snapshot (fecha, manager_id, jugador_id, valor, "
+            "clausula, fecha_compra, protegido_hasta, origen, en_venta, leido_en) "
+            "VALUES ('2026-10-01', 1, 7, 5, 9, 'a', '2026-10-02T00:00:00+00:00', "
+            "NULL, 0, 'a')"
+        )
+    monkeypatch.undo()
+
+    with BaseDatos(ruta) as bd:
+        assert bd.version == len(MIGRACIONES) == 6
+        fila = bd._con.execute("SELECT * FROM plantillas_snapshot").fetchone()
+        assert (fila["jugador_id"], fila["clausula"]) == (7, 9)
+        assert fila["clausula_floor"] is None
+        assert fila["clausula_multiplicador"] is None
+        assert fila["clausula_paso"] is None
+        assert fila["escudo"] is None
+    assert (tmp_path / "mister.db.v5.bak").is_file()
 
 
 # --- Fechas -------------------------------------------------------------------
@@ -612,6 +638,31 @@ def test_plantillas_rivales_usa_la_ultima_leida_y_no_mira_al_futuro(bd):
     tarde = bd.plantillas_rivales_hasta(T1 + timedelta(days=2))
     assert [j["jugador_id"] for j in tarde[900005]] == [ids[0]]
     assert bd.plantillas_rivales_hasta(T0 - timedelta(days=1)) == {}
+
+
+def test_guarda_y_lee_los_datos_de_clausula_de_mi_plantilla_y_los_rivales(bd):
+    plantilla, ids = _liga_con_rivales(bd)
+    # Fixture: el primero está en el paso 0 (floor 9.540.000) y el segundo en el 3.
+    por_id = {j.jugador_id: j for j in plantilla.jugadores}
+    mia = bd.plantilla_hasta(900008, T1)
+    assert mia["jugadores"] == sorted(ids)
+    detalle = {d["jugador_id"]: d for d in mia["detalle"]}
+    for jid, d in detalle.items():
+        j = por_id[jid]
+        assert (d["valor"], d["clausula"]) == (j.valor, j.clausula)
+        assert (d["clausula_floor"], d["clausula_paso"]) == (
+            j.clausula_floor,
+            j.clausula_paso,
+        )
+        assert d["clausula_multiplicador"] == j.clausula_multiplicador
+        assert d["escudo"] is j.escudo
+        assert d["protegido_hasta"] == j.fecha_compra + timedelta(days=1)
+    assert {d["clausula_paso"] for d in detalle.values()} == {0, 3}
+    rivales = bd.plantillas_rivales_hasta(T1)[900005]
+    assert {j["jugador_id"]: j["clausula_paso"] for j in rivales} == {
+        jid: d["clausula_paso"] for jid, d in detalle.items()
+    }
+    assert all(j["clausula"] > 0 and j["escudo"] is False for j in rivales)
 
 
 # --- Ofertas recibidas --------------------------------------------------------

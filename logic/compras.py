@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
 from logic.optimizer import mejores_onces
+from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
 from logic.rules import (
     disponible_pujas,
@@ -63,6 +64,11 @@ class Compra:
     rival_probable: int | None = None
     rivales_esperados: float = 0.0
     valor_defensivo: int = 0
+    # M4: riesgo del jugador (0-1), fracción que recorta la puja máxima y su frase
+    # (None si el recorte no llega al 1 %).
+    riesgo: float = 0.0
+    recorte_riesgo: float = 0.0
+    texto_riesgo: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,11 +287,13 @@ def evaluar_oferta(
     limite: int,
     config: dict,
     modelo: ModeloRivales | None = None,
+    riesgo: PrediccionRiesgo | None = None,
 ) -> Compra | dict:
     """La compra evaluada o, si no hay puja posible, un dict con el porqué (para el
     contexto del informe). `limite` es el menor de saldo disponible y exposición.
     Con `modelo` (M5) la competencia sale de los datos de la liga y se suma el valor
-    defensivo al valor justo."""
+    defensivo al valor justo. Con `riesgo` (M4) la puja máxima se multiplica por
+    `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
     oferta = {**oferta, "posicion": j.posicion}
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
@@ -304,7 +312,17 @@ def evaluar_oferta(
         )
     sin_recorte = valoracion.valor_justo * (1 - cfg["margen_seguridad"])
     recortada = confianza < cfg["umbral_confianza"]
-    maxima = sin_recorte * (1 - cfg["recorte_confianza"]) if recortada else sin_recorte
+    maxima_confianza = (
+        sin_recorte * (1 - cfg["recorte_confianza"]) if recortada else sin_recorte
+    )
+    recorte_riesgo = config["riesgo"]["lambda"] * riesgo.total if riesgo else 0.0
+    maxima = maxima_confianza * (1 - recorte_riesgo)
+    texto_riesgo = None
+    if riesgo is not None and round(recorte_riesgo * 100) >= 1:
+        texto_riesgo = (
+            f"Riesgo alto ({', '.join(motivos(riesgo, config))}): "
+            f"puja máxima −{recorte_riesgo * 100:.0f} %"
+        )
     puja_maxima = int(min(maxima, limite))
     salida = oferta["precio_salida"]
     mejor = mejor_puja(oferta, valoracion.valor_justo, puja_maxima, config, modelo)
@@ -338,7 +356,12 @@ def evaluar_oferta(
         probable = masprobable[0] if masprobable else None
         esperados = rivals.rivales_esperados(oferta, modelo, config)
         extra = _factores_rivales(oferta, defensa, p50, modelo, config)
-    recorte = int(sin_recorte - maxima) if recortada else 0
+    recorte = int(sin_recorte - maxima_confianza) if recortada else 0
+    if texto_riesgo is not None:
+        extra = (
+            *extra,
+            Factor(texto_riesgo, -float(maxima_confianza - maxima)),
+        )
     return Compra(
         jugador_id=perfil.jugador_id,
         nombre=j.nombre,
@@ -368,6 +391,9 @@ def evaluar_oferta(
         rival_probable=probable,
         rivales_esperados=esperados,
         valor_defensivo=defensa.valor if defensa else 0,
+        riesgo=riesgo.total if riesgo else 0.0,
+        recorte_riesgo=recorte_riesgo,
+        texto_riesgo=texto_riesgo,
     )
 
 
@@ -431,6 +457,9 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "rival_probable": compra.rival_probable,
             "rivales_esperados": compra.rivales_esperados,
             "valor_defensivo": compra.valor_defensivo,
+            "riesgo": compra.riesgo,
+            "recorte_riesgo": compra.recorte_riesgo,
+            "texto_riesgo": compra.texto_riesgo,
         },
     )
 
@@ -512,12 +541,15 @@ def recomendar_compras(
     precio: PrecioPunto,
     config: dict,
     modelo: ModeloRivales | None = None,
+    riesgos: dict[int, PrediccionRiesgo] | None = None,
 ) -> ResultadoCompras:
     """Pujas recomendadas hoy, o una única recomendación "no_pujar" con el motivo.
     `perfiles_mercado` y `confianzas` (la menor de M1 y M2) cubren a los jugadores
     del mercado que están en las features. `modelo` es el de rivales (M5); sin él
-    se usa la competencia provisional."""
+    se usa la competencia provisional. `riesgos` (M4) recorta la puja máxima de los
+    jugadores arriesgados."""
     cfg = config["mercado"]
+    riesgos = riesgos or {}
     disponible = disponible_pujas(situacion, config)
     plazas = plazas_libres(situacion, config)
     saldo = situacion.saldo or 0
@@ -550,6 +582,7 @@ def recomendar_compras(
             limite,
             config,
             modelo,
+            riesgos.get(jid),
         )
         if isinstance(evaluada, Compra):
             compras.append(evaluada)
@@ -571,6 +604,7 @@ def recomendar_compras(
             limite,
             config,
             modelo,
+            riesgos.get(jid),
         )
 
     elegidas = _elegir_en_conjunto(

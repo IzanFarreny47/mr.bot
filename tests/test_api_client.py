@@ -117,6 +117,7 @@ def test_plantilla_se_parsea_con_jugadores_y_alineacion():
     assert jugador.clausula == 23829000
     assert jugador.clausula_floor == 7943000
     assert jugador.clausula_multiplicador == 3.0
+    assert jugador.clausula_paso == 3
     assert jugador.origen == "clause"
     assert jugador.en_venta is False
     # "2026-09-07 00:26:17" es hora de Madrid (CEST, +2).

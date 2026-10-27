@@ -77,6 +77,12 @@ CONFIG_MODELOS = {
     "descuento_jornadas": 0.85,
     "liga": {
         "dinero_por_punto": 100_000,
+        "proteccion_clausula_dias": 1,
+        "clausulazos_recibidos_max_dia": 1,
+        "clausulazos_hechos_max_dia": 3,
+        "clausula_multiplicadores": [1.5, 2.0, 2.5, 3.0, 3.5, 4.0],
+        "clausula_coste_paso": 0.2,
+        "clausula_minima": 1_000_000,
         "jornadas_temporada": 38,
         "reinicio_jornada": 16,
         "plantilla_max": 25,
@@ -109,6 +115,27 @@ CONFIG_MODELOS = {
         "max_sugerencias": 3,
     },
     "horarios": {"mercados": ["05:00", "17:00"]},
+    "riesgo": {
+        "lambda": 0.3,
+        "pesos": {
+            "lesion": 0.3,
+            "rol": 0.3,
+            "valor": 0.2,
+            "clausula": 0.1,
+            "salida": 0.1,
+        },
+        "volatilidad_ref": 0.03,
+        "extra_techo": 0.3,
+    },  # fmt: skip
+    "clausulas": {
+        "umbral_beneficio_ataque": 1_500_000,
+        "bonus_rival_directo": 500_000,
+        "dias_historial": 30,
+        "factor_valor_rival": 1.0,
+        "pendiente_atractivo": 4.0,
+        "dias_horizonte": 7,
+        "pasos_blindaje_tras_robo": 1,
+    },
     "precio_punto": {
         "valor_competitivo": 150_000,
         "rampa_jornadas": 3,

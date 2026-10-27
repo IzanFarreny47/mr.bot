@@ -17,6 +17,7 @@ from logic.compras import (
     rejilla_pujas,
 )
 from logic.features import PartidoFuturo, Situacion
+from logic.risk import PrediccionRiesgo
 from logic.valuation import PerfilJugador, precio_punto
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE, contexto, features_jugador
@@ -51,6 +52,7 @@ def correr(
     confianzas=None,
     config=CONFIG,
     modelo=None,
+    riesgos=None,
 ):
     sit = Situacion(
         CORTE,
@@ -68,7 +70,7 @@ def correr(
     )
     confianzas = confianzas or dict.fromkeys(perfiles, 1.0)
     return recomendar_compras(
-        sit, perfiles, list(mis), feats, confianzas, PRECIO, config, modelo
+        sit, perfiles, list(mis), feats, confianzas, PRECIO, config, modelo, riesgos
     )
 
 
@@ -466,3 +468,64 @@ def test_las_pujas_combinadas_se_valoran_en_conjunto():
     assert primera.score == pytest.approx(sola[0].score)
     assert segunda.score < primera.score
     assert sum(r.score for r in juntas) < 2 * sola[0].score
+
+
+# --- Riesgo (M4) -------------------------------------------------------------------
+
+
+def riesgo(jid, total, **componentes):
+    base = {"lesion": 0.0, "rol": 0.0, "valor": 0.0, "clausula": 0.0, "salida": 0.0}
+    return PrediccionRiesgo(jid, total, base | componentes, ())
+
+
+def test_el_riesgo_recorta_la_puja_maxima_con_lambda():
+    perfiles = {20: delantero(20, valor=3_000_000)}
+    (normal,) = pujas(correr([oferta(20)], perfiles))
+    r = correr(
+        [oferta(20)], perfiles, riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)}
+    )
+    (arriesgada,) = pujas(r)
+    # lambda 0,3 × riesgo 0,5 = 15 % menos
+    assert arriesgada.detalle["puja_maxima"] == int(
+        normal.detalle["puja_maxima"] * 0.85
+    )
+    assert arriesgada.detalle["riesgo"] == 0.5
+    assert arriesgada.detalle["recorte_riesgo"] == pytest.approx(0.15)
+    assert arriesgada.importe <= arriesgada.detalle["puja_maxima"]
+
+
+def test_explica_el_recorte_por_riesgo():
+    perfiles = {20: delantero(20, valor=3_000_000)}
+    r = correr(
+        [oferta(20)], perfiles, riesgos={20: riesgo(20, 0.5, lesion=1.0, rol=0.8)}
+    )
+    (p,) = pujas(r)
+    texto = "Riesgo alto (lesión, rol): puja máxima −15 %"
+    assert p.detalle["texto_riesgo"] == texto
+    assert texto in [f.descripcion for f in p.factores]
+    assert [f for f in p.factores if f.descripcion == texto][0].aporte < 0
+
+
+def test_un_riesgo_despreciable_no_recorta_nada_apreciable_ni_se_menciona():
+    perfiles = {20: delantero(20, valor=3_000_000)}
+    r = correr([oferta(20)], perfiles, riesgos={20: riesgo(20, 0.01, rol=0.1)})
+    (p,) = pujas(r)
+    assert p.detalle["texto_riesgo"] is None
+    assert not any("Riesgo" in f.descripcion for f in p.factores)
+
+
+def test_sin_riesgo_la_puja_no_cambia():
+    perfiles = {20: delantero(20, valor=3_000_000)}
+    (a,) = pujas(correr([oferta(20)], perfiles))
+    (b,) = pujas(correr([oferta(20)], perfiles, riesgos={}))
+    assert a.detalle == b.detalle
+    assert a.detalle["riesgo"] == 0.0
+
+
+def test_lambda_sale_de_config():
+    perfiles = {20: delantero(20, valor=3_000_000)}
+    otra = deepcopy(CONFIG)
+    otra["riesgo"]["lambda"] = 0.6
+    r = correr([oferta(20)], perfiles, config=otra, riesgos={20: riesgo(20, 0.5)})
+    (p,) = pujas(r)
+    assert p.detalle["recorte_riesgo"] == pytest.approx(0.3)

@@ -50,6 +50,7 @@ class JugadorPlantilla:
     escudo: bool
     origen: str | None  # cómo llegó: None (mercado), "clause" (clausulazo), ...
     en_venta: bool
+    clausula_paso: int = 0  # pasos subidos (`default`): cláusula = floor × mult[paso]
 
 
 @dataclass(frozen=True, slots=True)

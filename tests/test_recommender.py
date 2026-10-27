@@ -520,3 +520,122 @@ def test_los_parametros_de_ofertas_salen_de_config():
         if x.tipo == "oferta_recibida"
     )  # fmt: skip
     assert rec.accion == "rechazar"
+
+
+# --- Riesgo (M4) y cláusulas (D4) ----------------------------------------------------
+
+
+def clausula_de(jid, floor=6_000_000) -> dict:
+    return {
+        "jugador_id": jid,
+        "valor": floor,
+        "clausula": round(floor * 1.5),
+        "clausula_floor": floor,
+        "clausula_multiplicador": 1.5,
+        "clausula_paso": 0,
+        "escudo": False,
+        "protegido_hasta": CORTE - timedelta(days=1),
+    }
+
+
+def clausulazo(eid, antes, comprador=5, vendedor=6):
+    return {
+        "evento_id": eid,
+        "jugador_id": 500,
+        "fecha": CORTE - antes,
+        "tipo": "clausulazo",
+        "comprador_id": comprador,
+        "vendedor_id": vendedor,
+        "precio": 9_000_000,
+    }
+
+
+def con_clausulas(*, eventos=None, hoy_me_clausulan=False, **cambios):
+    """Rival 5 con el 16 (floor 3M: cláusula 4,5M, a precio de ganga). Mi 14 tiene
+    floor 3M (cláusula 4,5M) pero para mí vale 10M; el resto, floor 6M."""
+    eventos = [clausulazo(i, timedelta(days=2 + i)) for i in range(9)]
+    if hoy_me_clausulan:
+        eventos.append(clausulazo(99, timedelta(hours=2), vendedor=99))
+    else:
+        eventos.append(clausulazo(99, timedelta(hours=20), vendedor=99))  # ayer
+    liga = DatosLiga(
+        managers=(
+            {"id": 99, "nombre": "Yo", "es_yo": True},
+            {"id": 5, "nombre": "Rival", "es_yo": False},
+        ),
+        puntos={99: 100, 5: 300},
+        eventos=tuple(eventos),
+        jugadores_rivales={
+            5: (
+                {
+                    "jugador_id": 16,
+                    "posicion": "DEL",
+                    **clausula_de(16, 3_000_000),
+                },
+            )
+        },
+    )
+    mis = tuple(
+        clausula_de(j, 3_000_000 if j == 14 else 6_000_000) for j in range(1, 16)
+    )
+    return situacion(
+        liga=liga,
+        saldo=30_000_000,
+        saldo_futuro=30_000_000,
+        mis_clausulas=mis,
+        **cambios,
+    )
+
+
+def clausulas(r, accion):
+    return [x for x in r.recomendaciones if x.tipo == "clausula" and x.accion == accion]
+
+
+def test_recomienda_blindar_y_clausular_y_el_gasto_cuenta_en_el_saldo():
+    r = motor(liga_con_fichable(), con_clausulas())
+    (blindar,) = clausulas(r, "blindar")
+    (clausular,) = clausulas(r, "clausular")
+    assert blindar.jugador_id == 14
+    assert blindar.importe == blindar.detalle["coste"] > 0
+    assert blindar.detalle["clausula_antes"] == 4_500_000
+    assert (clausular.jugador_id, clausular.importe) == (16, 4_500_000)
+    assert clausular.detalle["dueno_id"] == 5
+    gasto = blindar.importe + 4_500_000
+    assert r.inputs["clausulas"]["gasto"] == gasto
+    assert r.inputs["saldo"]["clausulas"] == gasto
+    assert r.inputs["saldo"]["saldo_proyectado"] == 30_000_000 - gasto
+    json.dumps(r.inputs)
+
+
+def test_si_hoy_me_han_clausulado_no_se_blinda_a_nadie_pero_se_puede_atacar():
+    r = motor(liga_con_fichable(), con_clausulas(hoy_me_clausulan=True))
+    assert clausulas(r, "blindar") == []
+    assert r.inputs["clausulas"]["defensa"]["motivo"] == (
+        "Hoy ya te han clausulado: nadie más puede hasta mañana"
+    )
+    assert len(clausulas(r, "clausular")) == 1
+    assert r.inputs["saldo"]["clausulas"] == 4_500_000
+
+
+def test_sin_datos_de_clausulas_no_hay_recomendaciones_de_clausula():
+    r = motor()
+    assert not [x for x in r.recomendaciones if x.tipo == "clausula"]
+    assert r.inputs["clausulas"]["gasto"] == 0
+    assert r.inputs["saldo"]["clausulas"] == 0
+
+
+def test_el_riesgo_se_calcula_para_mis_jugadores_el_mercado_y_los_rivales():
+    sit = con_clausulas(mercado=(oferta_fichable(),))
+    r = motor(liga_con_fichable(), sit)
+    riesgo = json.loads(json.dumps(r.inputs["riesgo"]))
+    assert set(map(int, riesgo)) >= {1, 14, 16}  # míos, y el 16 es del mercado y rival
+    assert riesgo["14"]["componentes"]["clausula"] > 0  # el riesgo de robo entra en M4
+    assert riesgo["16"]["componentes"]["clausula"] == 0.0
+    assert 0 <= riesgo["14"]["total"] <= 1
+
+
+def test_el_riesgo_del_mercado_llega_a_la_puja():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+    assert 0 <= puja.detalle["riesgo"] <= 1
+    assert puja.detalle["recorte_riesgo"] == pytest.approx(0.3 * puja.detalle["riesgo"])

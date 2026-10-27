@@ -2,7 +2,8 @@
 
 Paso 4a: precio del punto y alineación (D3). Paso 4b: pujas en el mercado (D1).
 Paso 5: ventas (D2) y saldo (D6). Paso 6: rivales (M5) y competencia en las pujas.
-Paso 7: ofertas directas (D5), cuyas aceptaciones cuentan como ingreso en D6.
+Paso 7: ofertas directas (D5), cuyas aceptaciones cuentan como ingreso en D6, riesgo
+(M4) y cláusulas (D4), cuyo gasto cuenta en D6.
 Pura: la BD se lee antes (`cargar_datos`, `cargar_situacion`) y la fecha se pasa
 como argumento.
 """
@@ -13,7 +14,12 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from core.tiempo import dia_madrid
-from logic import availability, expected_points, market_trend
+from logic import availability, expected_points, market_trend, risk
+from logic.clausulas import (
+    preparar_defensa,
+    recomendar_clausulas,
+    riesgos_clausula,
+)
 from logic.compras import recomendar_compras
 from logic.features import DatosMotor, Features, Situacion, calcular_features
 from logic.ofertas import evaluar_ofertas
@@ -317,25 +323,6 @@ def ejecutar_motor(
             valor_inicio_estimado(valor.valor, valor, dias, config),
         )  # fmt: skip
         confianzas_mercado[jid] = min(disp[jid].confianza, puntos[jid].confianza)
-    rivales = construir_modelo(datos, situacion, config, fecha_corte)
-    inputs["rivales"] = resumen_modelo(rivales)
-    compras = recomendar_compras(
-        situacion,
-        perfiles_mercado,
-        list(perfiles.values()),
-        hoy,
-        confianzas_mercado,
-        precio,
-        config,
-        rivales,
-    )
-    alertas += compras.alertas
-    inputs["mercado"] = compras.inputs
-
-    ventas = evaluar_ventas(situacion, perfiles, senales, hoy, precio, config)
-    alertas += ventas.alertas
-    inputs["ventas"] = ventas.inputs
-
     perfiles_rivales: dict[int, PerfilJugador] = {}
     confianzas_rivales: dict[int, float] = {}
     for jugadores in situacion.liga.jugadores_rivales.values():
@@ -348,6 +335,42 @@ def ejecutar_motor(
                 valor_inicio_estimado(valores[jid].valor, valores[jid], dias, config),
             )  # fmt: skip
             confianzas_rivales[jid] = min(disp[jid].confianza, puntos[jid].confianza)
+
+    # M4: el riesgo de cláusula de mis jugadores sale de la parte de defensa de D4.
+    defensa = preparar_defensa(situacion, perfiles, hoy, precio, config)
+    robo = riesgos_clausula(defensa, config)
+    riesgos = risk.predecir_todos(
+        robo,
+        hoy.jugadores,
+        disp,
+        valores,
+        [*perfiles, *perfiles_mercado, *perfiles_rivales],
+        config,
+    )
+    inputs["riesgo"] = {
+        jid: {"total": r.total, "componentes": r.componentes}
+        for jid, r in riesgos.items()
+    }
+    rivales = construir_modelo(datos, situacion, config, fecha_corte)
+    inputs["rivales"] = resumen_modelo(rivales)
+    compras = recomendar_compras(
+        situacion,
+        perfiles_mercado,
+        list(perfiles.values()),
+        hoy,
+        confianzas_mercado,
+        precio,
+        config,
+        rivales,
+        riesgos,
+    )
+    alertas += compras.alertas
+    inputs["mercado"] = compras.inputs
+
+    ventas = evaluar_ventas(situacion, perfiles, senales, hoy, precio, config)
+    alertas += ventas.alertas
+    inputs["ventas"] = ventas.inputs
+
     ofertas = evaluar_ofertas(
         situacion,
         perfiles,
@@ -361,7 +384,23 @@ def ejecutar_motor(
         config,
     )
     inputs["ofertas"] = ofertas.inputs
-    # Las ofertas que se recomienda aceptar entran en el saldo como ingreso.
+    clausulas = recomendar_clausulas(
+        situacion,
+        defensa,
+        perfiles,
+        confianzas,
+        perfiles_rivales,
+        confianzas_rivales,
+        hoy,
+        precio,
+        rivales,
+        list(compras.recomendaciones),
+        ofertas.inputs["ingreso_aceptado"],
+        config,
+    )
+    inputs["clausulas"] = clausulas.inputs
+    # Las ofertas que se recomienda aceptar entran en el saldo como ingreso y los
+    # clausulazos y blindajes como gasto.
     saldo = gestionar_saldo(
         situacion,
         compras.recomendaciones,
@@ -370,6 +409,7 @@ def ejecutar_motor(
         precio,
         config,
         ofertas.inputs["ingreso_aceptado"],
+        clausulas.inputs["gasto"],
     )
     inputs["saldo"] = saldo.inputs
     planes: tuple[PlanVenta, ...] = ()
@@ -388,6 +428,7 @@ def ejecutar_motor(
             *saldo.recomendaciones,
             *ventas.recomendaciones,
             *ofertas.recomendaciones,
+            *clausulas.recomendaciones,
             *compras.recomendaciones,
         ),
         inputs=inputs,

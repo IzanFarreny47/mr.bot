@@ -99,9 +99,11 @@ alineacion:                    # D3 (logic/optimizer.py)
 reglas:                        # guardarraíles (logic/rules.py)
   horas_max_datos: 30          # si los datos de la liga son más viejos, no se recomienda
 
-riesgo:
-  lambda: 0.3
-  pesos: {lesion: 0.3, rol: 0.3, valor: 0.2, clausula: 0.1, salida: 0.1}
+riesgo:                        # M4 (logic/risk.py)
+  lambda: 0.3                  # D1: puja máxima × (1 − lambda × riesgo)
+  pesos: {lesion: 0.3, rol: 0.3, valor: 0.2, clausula: 0.1, salida: 0.1}  # se renormalizan sobre los componentes que aplican (sin datos de salida)
+  volatilidad_ref: 0.03        # volatilidad diaria que cuenta como riesgo de valor máximo
+  extra_techo: 0.3             # se suma al riesgo de valor si M3 marca techo probable
 
 mercado:
   margen_seguridad: 0.08
@@ -180,9 +182,14 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
   volatilidad_ref: 0.02        # volatilidad a la que la confianza baja a la mitad
   confianza_pocos_datos: 0.5   # multiplica la confianza sin variación de 7 días
 
-clausulas:
-  umbral_beneficio_ataque: 1500000
-  bonus_rival_directo: 500000
+clausulas:                     # D4 (logic/clausulas.py)
+  umbral_beneficio_ataque: 1500000  # beneficio (€) mínimo para recomendar clausular
+  bonus_rival_directo: 500000       # se suma al beneficio si el dueño es rival directo
+  dias_historial: 30           # días del feed con los que se mide la tasa de clausulazos
+  factor_valor_rival: 1.0      # cuánto vale para un rival cualquiera un punto esperado (× dinero_por_punto)
+  pendiente_atractivo: 4.0     # sigmoide del atractivo de una cláusula (valor para el rival frente a cláusula)
+  dias_horizonte: 7            # pérdida esperada de no blindar, en estos días
+  pasos_blindaje_tras_robo: 1  # blindaje previsto tras clausular, para no perderlo al día siguiente
 
 horarios:
   mercados: ["05:00", "17:00"]        # dos mercados al día

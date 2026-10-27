@@ -352,12 +352,22 @@ CREATE TABLE ofertas_recibidas (
 CREATE INDEX idx_ofertas_recibidas_jugador ON ofertas_recibidas (jugador_id)
 """
 
+# Datos de cláusula de cada jugador (Fase 4, D4): `floor`, multiplicador, paso actual
+# (`default` de la API) y escudo. Nulos en las filas leídas antes de esta migración.
+_MIGRACION_6 = """
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_floor INTEGER;
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_multiplicador REAL;
+ALTER TABLE plantillas_snapshot ADD COLUMN clausula_paso INTEGER;
+ALTER TABLE plantillas_snapshot ADD COLUMN escudo INTEGER
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
     _MIGRACION_3,
     _MIGRACION_4,
     _MIGRACION_5,
+    _MIGRACION_6,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -385,6 +395,20 @@ def tipo_traspaso(t: Traspaso) -> str:
             return "venta"
         return "traspaso"
     return _TIPOS.get(t.tipo, t.tipo)
+
+
+def _clausula_de(f: sqlite3.Row) -> dict:
+    """Valor, cláusula y protección de una fila de `plantillas_snapshot`. `escudo` es
+    None (y no False) si la fila es anterior a la migración 6."""
+    return {
+        "valor": f["valor"],
+        "clausula": f["clausula"],
+        "clausula_floor": f["clausula_floor"],
+        "clausula_multiplicador": f["clausula_multiplicador"],
+        "clausula_paso": f["clausula_paso"],
+        "escudo": None if f["escudo"] is None else bool(f["escudo"]),
+        "protegido_hasta": datetime.fromisoformat(f["protegido_hasta"]),
+    }
 
 
 class BaseDatos:
@@ -949,8 +973,9 @@ class BaseDatos:
                 """
                 INSERT INTO plantillas_snapshot
                     (fecha, manager_id, jugador_id, valor, clausula, fecha_compra,
-                     protegido_hasta, origen, en_venta, leido_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     protegido_hasta, origen, en_venta, leido_en, clausula_floor,
+                     clausula_multiplicador, clausula_paso, escudo)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -964,6 +989,10 @@ class BaseDatos:
                         j.origen,
                         int(j.en_venta),
                         ts,
+                        j.clausula_floor,
+                        j.clausula_multiplicador,
+                        j.clausula_paso,
+                        int(j.escudo),
                     )
                     for j in plantilla.jugadores
                 ],
@@ -1399,11 +1428,14 @@ class BaseDatos:
         return fila["id"] if fila else None
 
     def plantilla_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
-        """Última plantilla leída del manager hasta el corte: `jugadores` (IDs) y
+        """Última plantilla leída del manager hasta el corte: `jugadores` (IDs),
+        `detalle` (por jugador: valor, cláusula y sus datos, protegido_hasta) y
         `leido_en`. None si no hay ninguna."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
-            "SELECT jugador_id, leido_en FROM plantillas_snapshot "
+            "SELECT jugador_id, valor, clausula, clausula_floor, "
+            "clausula_multiplicador, clausula_paso, escudo, protegido_hasta, "
+            "leido_en FROM plantillas_snapshot "
             "WHERE manager_id = ? AND leido_en <= ? AND fecha = (SELECT MAX(fecha) "
             "FROM plantillas_snapshot WHERE manager_id = ? AND leido_en <= ?) "
             "ORDER BY jugador_id",
@@ -1413,6 +1445,9 @@ class BaseDatos:
             return None
         return {
             "jugadores": [f["jugador_id"] for f in filas],
+            "detalle": [
+                {"jugador_id": f["jugador_id"], **_clausula_de(f)} for f in filas
+            ],
             "leido_en": datetime.fromisoformat(filas[0]["leido_en"]),
         }
 
@@ -1558,11 +1593,15 @@ class BaseDatos:
 
     def plantillas_rivales_hasta(self, fecha_corte: datetime) -> dict[int, list[dict]]:
         """Última plantilla leída hasta el corte de cada manager activo que no soy yo:
-        `manager_id` → [{jugador_id, posicion, protegido_hasta}]. Sin plantilla
+        `manager_id` → [{jugador_id, posicion, protegido_hasta, valor, clausula,
+        clausula_floor, clausula_multiplicador, clausula_paso, escudo}] (los datos
+        de cláusula son None en lecturas anteriores a la migración 6). Sin plantilla
         leída, no hay clave."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
-            "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta "
+            "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta, "
+            "p.valor, p.clausula, p.clausula_floor, p.clausula_multiplicador, "
+            "p.clausula_paso, p.escudo "
             "FROM plantillas_snapshot p "
             "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
             "LEFT JOIN jugadores j ON j.id = p.jugador_id "
@@ -1577,7 +1616,7 @@ class BaseDatos:
                 {
                     "jugador_id": f["jugador_id"],
                     "posicion": f["posicion"],
-                    "protegido_hasta": datetime.fromisoformat(f["protegido_hasta"]),
+                    **_clausula_de(f),
                 }
             )
         return plantillas

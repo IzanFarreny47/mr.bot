@@ -513,6 +513,7 @@ def _parsear_jugador_plantilla(p: dict) -> JugadorPlantilla:
         escudo=bool(p["shield"]),
         origen=p["transfer_origin"],
         en_venta=p["id_market"] is not None,
+        clausula_paso=int(p.get("default") or 0),
     )
 
 

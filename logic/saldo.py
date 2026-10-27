@@ -37,12 +37,14 @@ def saldo_proyectado_jornada(
     pujas_recomendadas: Iterable[Recomendacion],
     config: dict,
     ingresos: int = 0,
+    gastos: int = 0,
 ) -> int:
     """Saldo al empezar la jornada: el saldo futuro (o el actual) menos TODAS las pujas
     recomendadas, como si se ganaran todas, más los `ingresos` (ofertas recibidas que
-    se recomienda aceptar, D5). Sin saldo conocido, parte de 0."""
+    se recomienda aceptar, D5) y menos los `gastos` (clausulazos y blindajes que se
+    recomiendan, D4). Sin saldo conocido, parte de 0."""
     pujas = sum(r.importe or 0 for r in pujas_recomendadas if r.tipo == "puja")
-    return (saldo_proyectado(situacion) or 0) - pujas + ingresos
+    return (saldo_proyectado(situacion) or 0) - pujas + ingresos - gastos
 
 
 def mercados_antes_de_jornada(
@@ -81,10 +83,13 @@ def gestionar_saldo(
     precio: PrecioPunto,
     config: dict,
     ingresos_ofertas: int = 0,
+    gastos_clausulas: int = 0,
 ) -> ResultadoSaldo:
     pujas = [r for r in pujas_recomendadas if r.tipo == "puja"]
     total_pujas = sum(r.importe or 0 for r in pujas)
-    proyectado = saldo_proyectado_jornada(situacion, pujas, config, ingresos_ofertas)
+    proyectado = saldo_proyectado_jornada(
+        situacion, pujas, config, ingresos_ofertas, gastos_clausulas
+    )
     reserva = config["mercado"]["reserva_minima"]
     inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
     mercados = (
@@ -97,6 +102,7 @@ def gestionar_saldo(
         "saldo_futuro": situacion.saldo_futuro,
         "pujas": total_pujas,
         "ofertas_aceptadas": ingresos_ofertas,
+        "clausulas": gastos_clausulas,
         "saldo_proyectado": proyectado,
         "reserva_minima": reserva,
         "mercados_antes_de_jornada": mercados,
