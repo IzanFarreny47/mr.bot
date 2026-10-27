@@ -90,7 +90,18 @@ mercado:
   reserva_minima: 2000000
   max_exposicion_jugador: 0.25
   sobrepago_rival_por_defecto: 0.08
-  top_n_informe: 8
+  top_n_informe: 8             # ofertas "no" que se muestran como contexto en el informe
+  dispersion_pujas_rivales: 0.10   # σ (log) de la mejor puja rival; provisional hasta M5
+  p_sin_pujas: 0.25                # prob. de que ningún rival puje; provisional hasta M5
+  paso_puja: 10000                 # pujas en múltiplos de 10.000 €
+  umbral_compra_clara: 300000      # beneficio esperado (€) para 🟢
+  umbral_interesante: 50000        # beneficio esperado (€) para 🟡
+  umbral_confianza: 0.5            # por debajo, se recorta la puja máxima
+  recorte_confianza: 0.2
+  umbral_ep_puntuar: 1.0           # pts esperados extra en mi once (horizonte) para "puntuar"
+  umbral_revalorizacion: 0.05      # subida esperada en 7 días para "especulativa" (y caída desde el máximo para "vuelta_lesion")
+  umbral_titular_vuelta: 0.6       # fracción de titularidades previas para "vuelta_lesion"
+  margen_calendario: 0.05          # rivales del horizonte con fuerza ≥ 1 + esto: "calendario"
 
 tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
   subida_fuerte: 3.0

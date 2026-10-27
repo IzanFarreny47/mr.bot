@@ -69,7 +69,7 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
             f"Total: {_coma(once.ep_total)} pts esperados "
             f"({_coma(once.ep_total - once.ep_sin_capitan)} por el capitán)"
         )
-        for r in resultado.recomendaciones:
+        for r in (r for r in resultado.recomendaciones if r.tipo == "alineacion"):
             lineas += [f"  · {f.descripcion}" for f in r.factores]
             banquillo = r.detalle["banquillo"]
             if banquillo:
@@ -83,9 +83,44 @@ def texto_resultado(resultado: ResultadoMotor) -> str:
                     f"  {alt.formacion}, capitán {capitan} ({_x(alt.multiplicador)}): "
                     f"{_coma(alt.ep_total)} pts"
                 )
+    lineas += _texto_mercado(resultado)
     if resultado.alertas:
         lineas += ["", "Avisos:"] + [f"  ! {a}" for a in resultado.alertas]
     return "\n".join(lineas)
+
+
+_MARCAS = {"clara": "🟢", "interesante": "🟡"}
+
+
+def _texto_mercado(resultado: ResultadoMotor) -> list[str]:
+    """Sección de pujas: las recomendadas (🟢/🟡) o "Hoy no pujes" con el motivo, y
+    algunas ofertas cercanas (⚪) para contexto."""
+    recs = [r for r in resultado.recomendaciones if r.tipo in ("puja", "mercado")]
+    if not recs:
+        return []
+    lineas = ["", "Mercado:"]
+    for r in recs:
+        d = r.detalle
+        if r.tipo == "mercado":
+            lineas.append(f"  Hoy no pujes: {d['motivo']}")
+            continue
+        lineas.append(
+            f"  {_MARCAS[d['clasificacion']]} {d['nombre']} ({d['posicion']}) · "
+            f"salida {_euros(d['precio_salida'])} · puja sugerida {_euros(r.importe)} "
+            f"(máx. {_euros(d['puja_maxima'])}) · gana al {d['p_ganar'] * 100:.0f} % · "
+            f"beneficio esperado {_euros(round(r.score))} · {', '.join(d['tipos'])}"
+        )
+        lineas += [f"      · {f.descripcion}" for f in r.factores[:3]]
+    contexto = resultado.inputs.get("mercado", {}).get("contexto", [])
+    if contexto:
+        lineas.append("  Otras ofertas (no merecen la pena hoy):")
+        for o in contexto:
+            lineas.append(
+                f"  ⚪ {o['nombre']} ({o['posicion']}) · salida "
+                f"{_euros(o['precio_salida'])} · vale {_euros(o['valor_justo'])} "
+                f"para ti · {o['motivo']}"
+            )
+    return lineas
 
 
 def _x(multiplicador: float) -> str:

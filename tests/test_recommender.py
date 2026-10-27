@@ -106,8 +106,7 @@ def test_de_punta_a_punta_el_barato_que_no_cruza_5m_es_el_capitan():
     assert r.once.multiplicador == 3.0
     assert len(r.alternativas) == 2
     assert r.precio.euros_por_punto == 375_000  # 250.000 × 1,5 (a 12 pts del líder)
-    (rec,) = r.recomendaciones
-    assert rec.tipo == "alineacion"
+    (rec,) = (x for x in r.recomendaciones if x.tipo == "alineacion")
     assert rec.jugador_id == 14
     assert rec.score == pytest.approx(r.once.ep_total)
     assert 0 < rec.confianza <= 1
@@ -246,3 +245,85 @@ def test_jugador_desconocido_se_avisa_y_se_ignora():
 
 def test_es_determinista():
     assert motor() == motor()
+
+
+# --- Mercado (D1) ---------------------------------------------------------------
+
+
+def liga_con_fichable() -> DatosMotor:
+    """La mini-liga más un delantero (id 16) mejor que los míos, que no es mío."""
+    datos = mini_liga()
+    datos.jugadores.append(
+        {"jugador_id": 16, "nombre": "Fichable", "posicion": "DEL", "equipo_id": 10}
+    )
+    datos.puntos += [
+        {
+            "jugador_id": 16,
+            "jornada_id": 100 + k,
+            "numero": k,
+            "puntos": 9,
+            "jugo": True,
+            "titular": True,
+            "lesionado": False,
+            "rival_id": 20 + k,
+        }
+        for k in range(1, 8)
+    ]
+    datos.valores += _valores(16, False)
+    return datos
+
+
+def oferta_fichable(vendedor=None):
+    return {
+        "jugador_id": 16,
+        "precio_salida": 5_000_000,
+        "valor": 6_000_000,
+        "vendedor_id": vendedor,
+        "fecha_cierre": CORTE + timedelta(hours=10),
+    }
+
+
+def con_mercado(*ofertas, saldo=30_000_000, **cambios):
+    return situacion(saldo=saldo, saldo_futuro=saldo, mercado=tuple(ofertas), **cambios)
+
+
+def test_sin_ofertas_dice_que_hoy_no_se_puja():
+    r = motor()
+    alineacion, mercado = r.recomendaciones
+    assert alineacion.tipo == "alineacion"
+    assert (mercado.tipo, mercado.accion) == ("mercado", "no_pujar")
+    assert "No hay jugadores" in mercado.detalle["motivo"]
+
+
+def test_recomienda_pujar_por_el_fichable_y_respeta_los_limites():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+    assert puja.jugador_id == 16
+    assert 5_000_000 <= puja.importe <= puja.detalle["puja_maxima"] <= 28_000_000
+    assert puja.detalle["clasificacion"] in ("clara", "interesante")
+    assert puja.detalle["nombre"] == "Fichable"
+    assert r.inputs["mercado"]["pujas"][0]["jugador_id"] == 16
+    json.dumps(r.inputs)
+
+
+def test_no_puja_por_un_jugador_que_vende_el_propio_manager():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable(vendedor=99)))
+    assert not [x for x in r.recomendaciones if x.tipo == "puja"]
+
+
+def test_sin_datos_externos_sigue_pujando_con_aviso():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    assert any("Sin datos de lesiones" in a for a in r.alertas)
+    assert [x for x in r.recomendaciones if x.tipo == "puja"]
+
+
+def test_sin_datos_frescos_no_hay_pujas():
+    sit = con_mercado(oferta_fichable(), datos_leidos_en=CORTE - timedelta(hours=40))
+    r = motor(liga_con_fichable(), sit)
+    assert r.recomendaciones == ()
+
+
+def test_con_saldo_negativo_no_puja():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable(), saldo=-1_000_000))
+    assert not [x for x in r.recomendaciones if x.tipo == "puja"]
+    assert r.recomendaciones[-1].accion == "no_pujar"

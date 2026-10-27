@@ -1,7 +1,8 @@
 """Guardarraíles (plan C.5): reglas duras que se aplican al final. Puras.
 
-Este archivo cubre los del once (3) y los datos desactualizados (5). Los de saldo,
-ventas y exposición (1, 2, 4, 6) se añaden con las decisiones D1 y D2.
+Este archivo cubre los del once (3), los datos desactualizados (5) y los de las pujas
+(1 saldo y 6 exposición, con D1). El 4 (recorte por confianza) lo aplica `compras.py`
+al calcular la puja máxima. El 2 (ventas) llegará con D2.
 """
 
 from __future__ import annotations
@@ -9,7 +10,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from logic.availability import PrediccionDisponibilidad
+from logic.features import Situacion
 from logic.optimizer import Once
+from logic.tipos import Recomendacion
 
 
 def validar_once(
@@ -56,3 +59,61 @@ def datos_frescos(
         return False
     maximo = timedelta(hours=config["reglas"]["horas_max_datos"])
     return fecha_corte - datos_leidos_en <= maximo
+
+
+def saldo_proyectado(situacion: Situacion) -> int | None:
+    """Saldo tras resolverse las pujas y ventas pendientes (o el actual si falta)."""
+    if situacion.saldo_futuro is not None:
+        return situacion.saldo_futuro
+    return situacion.saldo
+
+
+def disponible_pujas(situacion: Situacion, config: dict) -> int:
+    """Euros que se pueden comprometer en pujas nuevas: saldo proyectado menos la
+    reserva mínima. Sin saldo conocido, 0."""
+    saldo = saldo_proyectado(situacion)
+    if saldo is None:
+        return 0
+    return max(0, saldo - config["mercado"]["reserva_minima"])
+
+
+def tope_exposicion(patrimonio: int, config: dict) -> int:
+    """Máximo en un solo jugador: `max_exposicion_jugador` × patrimonio."""
+    return int(config["mercado"]["max_exposicion_jugador"] * max(0, patrimonio))
+
+
+def plazas_libres(situacion: Situacion, config: dict) -> int:
+    return max(0, config["liga"]["plantilla_max"] - len(situacion.mis_jugadores))
+
+
+def validar_pujas(
+    recomendaciones: list[Recomendacion], situacion: Situacion, config: dict
+) -> list[str]:
+    """Problemas de las pujas recomendadas (lista vacía = válidas). Cada una: entre el
+    precio de salida y su máxima (y bajo el tope de exposición). Todas juntas, contando
+    que se ganan todas: caben en el saldo disponible, sin dejar el saldo proyectado
+    negativo, y en las plazas libres."""
+    pujas = [r for r in recomendaciones if r.tipo == "puja"]
+    problemas: list[str] = []
+    for r in pujas:
+        d = r.detalle
+        nombre = d.get("nombre", r.jugador_id)
+        if r.importe is None or r.importe < d["precio_salida"]:
+            problemas.append(
+                f"La puja por {nombre} está por debajo del precio de salida"
+            )
+        elif r.importe > d["puja_maxima"]:
+            problemas.append(f"La puja por {nombre} supera su puja máxima")
+        if r.importe is not None and r.importe > d.get("tope_exposicion", r.importe):
+            problemas.append(f"La puja por {nombre} supera el límite de exposición")
+    total = sum(r.importe or 0 for r in pujas)
+    if total > disponible_pujas(situacion, config):
+        problemas.append(
+            "Las pujas juntas superan el saldo disponible sobre la reserva"
+        )
+    saldo = saldo_proyectado(situacion)
+    if pujas and (saldo is None or saldo - total < 0):
+        problemas.append("Las pujas dejarían el saldo proyectado en negativo")
+    if len(pujas) > plazas_libres(situacion, config):
+        problemas.append("Hay más pujas que plazas libres en la plantilla")
+    return problemas

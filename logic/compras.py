@@ -1,0 +1,461 @@
+"""D1: recomendaciones de puja en el mercado (plan C.4). Pura.
+
+Para cada oferta: valor justo para mí, puja máxima (con margen, recorte por poca
+confianza y los límites de saldo y exposición), puja sugerida que maximiza el beneficio
+esperado y clasificación. Después, entre las buenas, la combinación que cabe en el saldo
+y en las plazas libres (mochila exacta). La competencia sale de `competencia.p_ganar`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from logic import competencia
+from logic.features import Features, FeaturesJugador, Situacion
+from logic.optimizer import mejores_onces
+from logic.rules import (
+    disponible_pujas,
+    plazas_libres,
+    tope_exposicion,
+    validar_pujas,
+)
+from logic.tipos import Factor, Recomendacion, principales
+from logic.valuation import (
+    PerfilJugador,
+    PrecioPunto,
+    Valoracion,
+    candidatos_jornada,
+    valor_para_mi,
+)
+
+CLARA = "clara"
+INTERESANTE = "interesante"
+NO = "no"
+SIN_TIPO = (
+    "oportunidad"  # compra por debajo de su valor sin ser de ningún tipo concreto
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Compra:
+    """Una oferta del mercado evaluada, con una puja posible."""
+
+    jugador_id: int
+    nombre: str
+    posicion: str
+    vendedor_id: int | None
+    precio_salida: int
+    valor_justo: int
+    puja_maxima: int
+    puja_sugerida: int
+    p_ganar: float
+    beneficio: float  # esperado, en euros
+    clasificacion: str  # clara | interesante | no
+    tipos: tuple[str, ...]  # el primero es el principal
+    confianza: float
+    factores: tuple[Factor, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ResultadoCompras:
+    recomendaciones: tuple[Recomendacion, ...]
+    contexto: tuple[dict, ...]  # ofertas no recomendadas, las más cercanas primero
+    alertas: tuple[str, ...]
+    inputs: dict
+
+
+def _coma(x: float, decimales: int = 1) -> str:
+    return f"{x:.{decimales}f}".replace(".", ",")
+
+
+def _porcentaje(x: float) -> str:
+    return f"{x * 100:.0f} %"
+
+
+def rejilla_pujas(precio_salida: int, puja_maxima: int, paso: int) -> list[int]:
+    """Importes posibles: el precio de salida y los múltiplos del paso por encima,
+    hasta la puja máxima."""
+    if puja_maxima < precio_salida:
+        return []
+    primero = (precio_salida // paso + 1) * paso
+    return [precio_salida, *range(primero, puja_maxima + 1, paso)]
+
+
+def mejor_puja(
+    oferta: dict, valor_justo: int, puja_maxima: int, config: dict
+) -> tuple[int, float, float] | None:
+    """`(puja, p_ganar, beneficio)` de la `x` de la rejilla que maximiza
+    `p_ganar(x) × (valor_justo − x)`; a igualdad, la más barata."""
+    mejor: tuple[int, float, float] | None = None
+    paso = config["mercado"]["paso_puja"]
+    for x in rejilla_pujas(oferta["precio_salida"], puja_maxima, paso):
+        p = competencia.p_ganar(oferta, x, config)
+        beneficio = p * (valor_justo - x)
+        if mejor is None or beneficio > mejor[2]:
+            mejor = (x, p, beneficio)
+    return mejor
+
+
+def clasificar(beneficio: float, config: dict) -> str:
+    cfg = config["mercado"]
+    if beneficio >= cfg["umbral_compra_clara"]:
+        return CLARA
+    if beneficio >= cfg["umbral_interesante"]:
+        return INTERESANTE
+    return NO
+
+
+def _tipos(
+    perfil: PerfilJugador,
+    valoracion: Valoracion,
+    j: FeaturesJugador,
+    features: Features,
+    precio: PrecioPunto,
+    config: dict,
+) -> list[tuple[str, float]]:
+    """Tipos de compra con su aporte en euros, de mayor a menor aporte. A igualdad
+    manda el orden: puntuar, vuelta_lesion, calendario, especulativa."""
+    cfg = config["mercado"]
+    valor = perfil.valor
+    tipos: list[tuple[str, float]] = []
+    puntua = valoracion.ep_marginal_h >= cfg["umbral_ep_puntuar"]
+    if puntua:
+        tipos.append(("puntuar", float(valoracion.valor_puntos)))
+    revaloriza = valor > 0 and perfil.delta_7d / valor >= cfg["umbral_revalorizacion"]
+    if (
+        j.estado_externo in ("lesion", "duda")
+        and (j.pct_titular_ult or 0) >= cfg["umbral_titular_vuelta"]
+        and (j.dist_max or 0) > cfg["umbral_revalorizacion"]
+    ):
+        ganancia = valoracion.valor_puntos + max(0, perfil.delta_7d)
+        tipos.append(("vuelta_lesion", float(ganancia)))
+    rivales = [
+        features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
+        for p in j.proximos[: config["horizonte_jornadas"]]
+    ]
+    # Fuerza > 1: la posición puntúa más que su media contra ese rival (rival fácil).
+    if rivales and sum(rivales) / len(rivales) >= 1 + cfg["margen_calendario"]:
+        tipos.append(("calendario", float(valoracion.valor_puntos)))
+    if revaloriza and not puntua:
+        tipos.append(("especulativa", float(perfil.delta_7d * precio.valor_dinero)))
+    return sorted(tipos, key=lambda t: -t[1])
+
+
+def _es_capitan(
+    perfil: PerfilJugador, mi_plantilla: list[PerfilJugador], config: dict
+) -> float | None:
+    """Multiplicador si con él mi mejor once de la próxima jornada lo hace capitán."""
+    onces = mejores_onces(candidatos_jornada([*mi_plantilla, perfil], 0), config, n=1)
+    if onces and onces[0].capitan_id == perfil.jugador_id:
+        return onces[0].multiplicador
+    return None
+
+
+def _factores(
+    perfil: PerfilJugador,
+    valoracion: Valoracion,
+    precio: PrecioPunto,
+    oferta: dict,
+    multiplicador: float | None,
+    recorte: float,
+    config: dict,
+) -> tuple[Factor, ...]:
+    factores: list[Factor] = []
+    marginal = valoracion.ep_marginal_h
+    if round(marginal, 1) != 0:
+        factores.append(
+            Factor(
+                f"{marginal:+.1f} pts esperados en tu once en las próximas "
+                f"{config['horizonte_jornadas']} jornadas".replace(".", ","),
+                valoracion.valor_puntos,
+            )
+        )
+    if multiplicador is not None:
+        extra = (multiplicador - 1) * (perfil.eps[0] if perfil.eps else 0.0)
+        factores.append(
+            Factor(
+                f"Podría ser tu capitán x{multiplicador:g}".replace(".", ","),
+                extra * precio.euros_por_punto,
+            )
+        )
+    if (
+        perfil.valor > 0
+        and perfil.delta_7d / perfil.valor >= config["mercado"]["umbral_revalorizacion"]
+    ):
+        factores.append(
+            Factor(
+                f"Se espera que suba un {_porcentaje(perfil.delta_7d / perfil.valor)} "
+                "esta semana",
+                perfil.delta_7d * precio.valor_dinero,
+            )
+        )
+    salida = oferta["precio_salida"]
+    if 0 < salida < valoracion.valor_justo:
+        por_debajo = 1 - salida / valoracion.valor_justo
+        factores.append(
+            Factor(
+                f"Precio de salida un {_porcentaje(por_debajo)} por debajo de su valor "
+                "para ti",
+                valoracion.valor_justo - salida,
+            )
+        )
+    if recorte:
+        factores.append(
+            Factor(
+                "Pocos datos: puja máxima recortada un "
+                f"{_porcentaje(config['mercado']['recorte_confianza'])}",
+                -recorte,
+            )
+        )
+    return principales(factores)
+
+
+def evaluar_oferta(
+    oferta: dict,
+    perfil: PerfilJugador,
+    j: FeaturesJugador,
+    features: Features,
+    confianza: float,
+    mi_plantilla: list[PerfilJugador],
+    precio: PrecioPunto,
+    limite: int,
+    config: dict,
+) -> Compra | dict:
+    """La compra evaluada o, si no hay puja posible, un dict con el porqué (para el
+    contexto del informe). `limite` es el menor de saldo disponible y exposición."""
+    cfg = config["mercado"]
+    valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
+    sin_recorte = valoracion.valor_justo * (1 - cfg["margen_seguridad"])
+    recortada = confianza < cfg["umbral_confianza"]
+    maxima = sin_recorte * (1 - cfg["recorte_confianza"]) if recortada else sin_recorte
+    puja_maxima = int(min(maxima, limite))
+    salida = oferta["precio_salida"]
+    mejor = mejor_puja(oferta, valoracion.valor_justo, puja_maxima, config)
+    if mejor is None:
+        if maxima < salida:
+            motivo = "El precio de salida supera lo que vale para ti"
+        else:
+            motivo = "No te llega el saldo o el límite por jugador"
+        return {
+            "jugador_id": perfil.jugador_id,
+            "nombre": j.nombre,
+            "posicion": j.posicion,
+            "precio_salida": salida,
+            "valor_justo": valoracion.valor_justo,
+            "puja_maxima": puja_maxima,
+            "motivo": motivo,
+        }
+    puja, p, beneficio = mejor
+    tipos = _tipos(perfil, valoracion, j, features, precio, config)
+    recorte = int(sin_recorte - maxima) if recortada else 0
+    return Compra(
+        jugador_id=perfil.jugador_id,
+        nombre=j.nombre,
+        posicion=j.posicion,
+        vendedor_id=oferta.get("vendedor_id"),
+        precio_salida=salida,
+        valor_justo=valoracion.valor_justo,
+        puja_maxima=puja_maxima,
+        puja_sugerida=puja,
+        p_ganar=p,
+        beneficio=beneficio,
+        clasificacion=clasificar(beneficio, config),
+        tipos=tuple(t for t, _ in tipos) or (SIN_TIPO,),
+        confianza=confianza,
+        factores=_factores(
+            perfil,
+            valoracion,
+            precio,
+            oferta,
+            _es_capitan(perfil, mi_plantilla, config),
+            recorte,
+            config,
+        ),
+    )
+
+
+def elegir_combinacion(
+    compras: list[Compra], disponible: int, plazas: int, paso: int
+) -> list[Compra]:
+    """Subconjunto que maximiza Σ beneficio con Σ puja_sugerida ≤ `disponible` y a lo
+    sumo `plazas` pujas (contando que se ganan todas). Mochila exacta por programación
+    dinámica en unidades de `paso`; cada puja se redondea hacia arriba, así que lo que
+    cabe en unidades cabe en euros. "Ninguna" es una solución válida."""
+    if not compras or plazas <= 0 or disponible <= 0:
+        return []
+    pesos = [-(-c.puja_sugerida // paso) for c in compras]
+    capacidad = min(disponible // paso, sum(pesos))
+    maximo = min(plazas, len(compras))
+    ancho = capacidad + 1
+    # mejor[k][c]: mayor beneficio con a lo sumo k pujas y c unidades de coste.
+    mejor = [[0.0] * ancho for _ in range(maximo + 1)]
+    toma = [bytearray((maximo + 1) * ancho) for _ in compras]
+    for i, compra in enumerate(compras):
+        peso = pesos[i]
+        for k in range(maximo, 0, -1):
+            fila, anterior = mejor[k], mejor[k - 1]
+            for c in range(peso, ancho):
+                con = anterior[c - peso] + compra.beneficio
+                if con > fila[c]:
+                    fila[c] = con
+                    toma[i][k * ancho + c] = 1
+    elegidas: list[Compra] = []
+    k, c = maximo, capacidad
+    for i in range(len(compras) - 1, -1, -1):
+        if toma[i][k * ancho + c]:
+            elegidas.append(compras[i])
+            k -= 1
+            c -= pesos[i]
+    return sorted(elegidas, key=lambda x: -x.beneficio)
+
+
+def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
+    return Recomendacion(
+        tipo="puja",
+        accion="pujar",
+        jugador_id=compra.jugador_id,
+        importe=compra.puja_sugerida,
+        score=compra.beneficio,
+        confianza=compra.confianza,
+        factores=compra.factores,
+        detalle={
+            "nombre": compra.nombre,
+            "posicion": compra.posicion,
+            "puja_maxima": compra.puja_maxima,
+            "valor_justo": compra.valor_justo,
+            "p_ganar": compra.p_ganar,
+            "clasificacion": compra.clasificacion,
+            "tipos": list(compra.tipos),
+            "precio_salida": compra.precio_salida,
+            "vendedor": compra.vendedor_id,
+            "tope_exposicion": tope,
+        },
+    )
+
+
+def _no_pujar(motivo: str, confianza: float) -> Recomendacion:
+    return Recomendacion(
+        tipo="mercado",
+        accion="no_pujar",
+        jugador_id=None,
+        importe=None,
+        score=0.0,
+        confianza=confianza,
+        factores=(Factor(motivo, 0.0),),
+        detalle={"motivo": motivo},
+    )
+
+
+def _contexto(compra: Compra) -> dict:
+    return {
+        "jugador_id": compra.jugador_id,
+        "nombre": compra.nombre,
+        "posicion": compra.posicion,
+        "precio_salida": compra.precio_salida,
+        "valor_justo": compra.valor_justo,
+        "puja_maxima": compra.puja_maxima,
+        "beneficio": round(compra.beneficio),
+        "motivo": "Su beneficio esperado no llega al umbral de interés",
+    }
+
+
+def recomendar_compras(
+    situacion: Situacion,
+    perfiles_mercado: dict[int, PerfilJugador],
+    mi_plantilla: list[PerfilJugador],
+    features: Features,
+    confianzas: dict[int, float],
+    precio: PrecioPunto,
+    config: dict,
+) -> ResultadoCompras:
+    """Pujas recomendadas hoy, o una única recomendación "no_pujar" con el motivo.
+    `perfiles_mercado` y `confianzas` (la menor de M1 y M2) cubren a los jugadores
+    del mercado que están en las features."""
+    cfg = config["mercado"]
+    disponible = disponible_pujas(situacion, config)
+    plazas = plazas_libres(situacion, config)
+    saldo = situacion.saldo or 0
+    patrimonio = saldo + sum(p.valor for p in mi_plantilla)
+    limite = min(disponible, tope_exposicion(patrimonio, config))
+    mios = set(situacion.mis_jugadores)
+
+    ofertas = [
+        o
+        for o in situacion.mercado
+        if o["jugador_id"] in perfiles_mercado
+        and o["jugador_id"] in features.jugadores
+        and o["jugador_id"] not in mios
+        and not (
+            situacion.mi_id is not None and o.get("vendedor_id") == situacion.mi_id
+        )
+    ]
+    compras: list[Compra] = []
+    descartadas: list[dict] = []
+    for oferta in ofertas:
+        jid = oferta["jugador_id"]
+        evaluada = evaluar_oferta(
+            oferta,
+            perfiles_mercado[jid],
+            features.jugadores[jid],
+            features,
+            confianzas.get(jid, 0.0),
+            mi_plantilla,
+            precio,
+            limite,
+            config,
+        )
+        if isinstance(evaluada, Compra):
+            compras.append(evaluada)
+        else:
+            descartadas.append(evaluada)
+
+    buenas = [c for c in compras if c.clasificacion != NO]
+    elegidas = elegir_combinacion(buenas, disponible, plazas, cfg["paso_puja"])
+    recomendaciones = [
+        _recomendacion_puja(c, tope_exposicion(patrimonio, config)) for c in elegidas
+    ]
+    alertas: list[str] = []
+    problemas = validar_pujas(recomendaciones, situacion, config)
+    if problemas:
+        alertas += [f"Pujas descartadas por los guardarraíles: {p}" for p in problemas]
+        recomendaciones, elegidas = [], []
+
+    ids_elegidas = {c.jugador_id for c in elegidas}
+    contexto = [_contexto(c) for c in compras if c.jugador_id not in ids_elegidas]
+    contexto += descartadas
+    contexto.sort(key=lambda d: d["precio_salida"] - d["valor_justo"])
+    contexto = contexto[: cfg["top_n_informe"]]
+
+    if not recomendaciones:
+        if plazas <= 0:
+            motivo = "Sin plazas libres en la plantilla"
+        elif situacion.saldo is None and situacion.saldo_futuro is None:
+            motivo = "No se conoce tu saldo"
+        elif disponible <= 0:
+            motivo = "Sin saldo disponible por encima de la reserva"
+        elif not ofertas:
+            motivo = "No hay jugadores de otros managers en el mercado"
+        elif buenas:
+            motivo = "Las compras interesantes no caben en tu saldo o tus plazas"
+        else:
+            motivo = "Nada mejora tu once y no hay revalorizaciones claras"
+        confianza = sum(c.confianza for c in compras) / len(compras) if compras else 1.0
+        recomendaciones = [_no_pujar(motivo, confianza)]
+
+    inputs = {
+        "disponible": disponible,
+        "plazas_libres": plazas,
+        "ofertas": len(ofertas),
+        "pujas": [
+            r.detalle | {"jugador_id": r.jugador_id, "importe": r.importe}
+            for r in recomendaciones
+            if r.tipo == "puja"
+        ],
+        "contexto": contexto,
+    }
+    return ResultadoCompras(
+        tuple(sorted(recomendaciones, key=lambda r: -r.score)),
+        tuple(contexto),
+        tuple(alertas),
+        inputs,
+    )

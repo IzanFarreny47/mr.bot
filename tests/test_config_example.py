@@ -49,3 +49,25 @@ def test_config_example_es_yaml_valido_con_las_secciones_del_plan():
         config["precio_punto"]["valor_competitivo"] + config["liga"]["dinero_por_punto"]
         == 250_000
     )
+
+
+def test_config_example_tiene_los_parametros_de_mercado_de_d1():
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    assert config["mercado"].keys() >= {
+        "margen_seguridad",
+        "reserva_minima",
+        "max_exposicion_jugador",
+        "sobrepago_rival_por_defecto",
+        "top_n_informe",
+        "dispersion_pujas_rivales",
+        "p_sin_pujas",
+        "paso_puja",
+        "umbral_compra_clara",
+        "umbral_interesante",
+        "umbral_confianza",
+        "recorte_confianza",
+        "umbral_ep_puntuar",
+        "umbral_revalorizacion",
+        "umbral_titular_vuelta",
+        "margen_calendario",
+    }

@@ -2,8 +2,17 @@ from dataclasses import replace
 from datetime import timedelta
 
 from logic.availability import PrediccionDisponibilidad
+from logic.features import Situacion
 from logic.optimizer import CandidatoOnce, mejores_onces
-from logic.rules import datos_frescos, validar_once
+from logic.rules import (
+    datos_frescos,
+    disponible_pujas,
+    plazas_libres,
+    tope_exposicion,
+    validar_once,
+    validar_pujas,
+)
+from logic.tipos import Recomendacion
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE
 
@@ -82,3 +91,67 @@ def test_horas_maximas_salen_de_config():
     corto = {**CONFIG, "reglas": {"horas_max_datos": 5}}
     assert datos_frescos(leido, CORTE, CONFIG)
     assert not datos_frescos(leido, CORTE, corto)
+
+
+# --- Pujas ---------------------------------------------------------------------
+
+
+def _puja(importe, salida=3_000_000, maxima=5_000_000, jid=20, **detalle):
+    d = {"nombre": f"J{jid}", "precio_salida": salida, "puja_maxima": maxima, **detalle}
+    return Recomendacion("puja", "pujar", jid, importe, 1.0, 1.0, (), d)
+
+
+def _sit(saldo=10_000_000, saldo_futuro=None, jugadores=18):
+    return Situacion(
+        CORTE,
+        mis_jugadores=tuple(range(jugadores)),
+        saldo=saldo,
+        saldo_futuro=saldo_futuro,
+    )
+
+
+def test_pujas_validas_no_dan_problemas():
+    assert (
+        validar_pujas([_puja(3_500_000), _puja(4_000_000, jid=21)], _sit(), CONFIG)
+        == []
+    )
+
+
+def test_las_pujas_juntas_no_pueden_pasar_del_saldo_menos_la_reserva():
+    pujas = [_puja(4_000_000), _puja(4_100_000, jid=21)]  # 8,1M > 10M − 2M
+    problemas = validar_pujas(pujas, _sit(), CONFIG)
+    assert any("saldo disponible" in p for p in problemas)
+
+
+def test_el_saldo_futuro_manda_sobre_el_saldo():
+    pujas = [_puja(3_000_000)]
+    assert validar_pujas(pujas, _sit(10_000_000, 4_000_000), CONFIG)
+    assert disponible_pujas(_sit(10_000_000, 4_000_000), CONFIG) == 2_000_000
+
+
+def test_una_puja_con_saldo_negativo_se_rechaza():
+    problemas = validar_pujas([_puja(3_000_000)], _sit(-1_000_000), CONFIG)
+    assert any("negativo" in p for p in problemas)
+    assert disponible_pujas(_sit(-1_000_000), CONFIG) == 0
+    assert disponible_pujas(_sit(None), CONFIG) == 0
+
+
+def test_cada_puja_entre_su_salida_y_su_maxima_y_bajo_la_exposicion():
+    assert validar_pujas([_puja(2_900_000)], _sit(), CONFIG)
+    assert validar_pujas([_puja(5_100_000)], _sit(30_000_000), CONFIG)
+    assert validar_pujas([_puja(4_000_000, tope_exposicion=3_500_000)], _sit(), CONFIG)
+    assert not validar_pujas(
+        [_puja(3_000_000), _puja(5_000_000, jid=21)], _sit(30_000_000), CONFIG
+    )
+
+
+def test_no_mas_pujas_que_plazas_libres():
+    sit = _sit(50_000_000, jugadores=24)  # 1 plaza
+    assert plazas_libres(sit, CONFIG) == 1
+    problemas = validar_pujas([_puja(3_000_000), _puja(3_000_000, jid=21)], sit, CONFIG)
+    assert any("plazas" in p for p in problemas)
+
+
+def test_el_tope_de_exposicion_es_un_porcentaje_del_patrimonio():
+    assert tope_exposicion(100_000_000, CONFIG) == 25_000_000
+    assert tope_exposicion(-5, CONFIG) == 0

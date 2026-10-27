@@ -1,7 +1,8 @@
 """Recomendador: encadena variables, modelos, valoración, decisiones y guardarraíles.
 
-Paso 4a: precio del punto y alineación (D3). Pura: la BD se lee antes
-(`cargar_datos`, `cargar_situacion`) y la fecha se pasa como argumento.
+Paso 4a: precio del punto y alineación (D3). Paso 4b: pujas en el mercado (D1).
+Pura: la BD se lee antes (`cargar_datos`, `cargar_situacion`) y la fecha se pasa
+como argumento.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from datetime import datetime, timedelta
 
 from core.tiempo import dia_madrid
 from logic import availability, expected_points, market_trend
+from logic.compras import recomendar_compras
 from logic.features import DatosMotor, Features, Situacion, calcular_features
 from logic.optimizer import (
     Once,
@@ -284,12 +286,36 @@ def ejecutar_motor(
     recomendacion = _recomendacion_once(
         mejor, alternativas, perfiles, nombres, confianzas, situacion.mis_jugadores
     )
+
+    perfiles_mercado: dict[int, PerfilJugador] = {}
+    confianzas_mercado: dict[int, float] = {}
+    for oferta in situacion.mercado:
+        jid = oferta["jugador_id"]
+        if jid not in hoy.jugadores or jid in perfiles_mercado:
+            continue
+        valor = valores[jid]
+        perfiles_mercado[jid] = perfil_jugador(
+            hoy.jugadores[jid], disp[jid], puntos[jid], valor,
+            valor_inicio_estimado(valor.valor, valor, dias, config),
+        )  # fmt: skip
+        confianzas_mercado[jid] = min(disp[jid].confianza, puntos[jid].confianza)
+    compras = recomendar_compras(
+        situacion,
+        perfiles_mercado,
+        list(perfiles.values()),
+        hoy,
+        confianzas_mercado,
+        precio,
+        config,
+    )
+    alertas += compras.alertas
+    inputs["mercado"] = compras.inputs
     return ResultadoMotor(
         fecha_corte=fecha_corte,
         precio=precio,
         once=mejor,
         alternativas=alternativas,
         alertas=tuple(alertas),
-        recomendaciones=(recomendacion,),
+        recomendaciones=(recomendacion, *compras.recomendaciones),
         inputs=inputs,
     )
