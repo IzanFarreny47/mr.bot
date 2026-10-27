@@ -85,7 +85,17 @@ class Manager:
 class PuntosJornada:
     jornada_id: int
     numero: int
-    puntos: int | None  # None si aún no se ha jugado
+    puntos: int | None  # None si no jugó o la jornada no se ha jugado
+    equipo_jugo: bool = False  # su equipo ya jugó esa jornada
+    titular: bool = False
+    sustituido: bool = False  # salió del campo antes del final
+    eventos: tuple[str, ...] = ()  # tal cual Mister: "goal", "sub_in", "yellow"...
+    rival_id: int | None = None
+    lesionado: bool = False
+
+    @property
+    def jugo(self) -> bool:
+        return self.puntos is not None
 
 
 @dataclass(frozen=True, slots=True)

@@ -497,16 +497,24 @@ def _parsear_jugador(datos: dict) -> JugadorDetalle:
             (_fecha_es(v["date"]), _euros(v["value"]))
             for v in datos["values_chart"]["points"]
         ),
-        puntos_jornadas=tuple(
-            PuntosJornada(
-                jornada_id=int(j["id"]),
-                numero=int(j["number"]),
-                puntos=None
-                if j["points"]["points"] is None
-                else int(j["points"]["points"]),
-            )
-            for j in datos["points"]
-        ),
+        puntos_jornadas=tuple(_parsear_puntos_jornada(j) for j in datos["points"]),
+    )
+
+
+def _parsear_puntos_jornada(j: dict) -> PuntosJornada:
+    # Sin minutos: titular = jugó sin entrar desde el banquillo ("sub_in").
+    puntos = j["points"]["points"]
+    eventos = tuple(j["events"] or ())
+    return PuntosJornada(
+        jornada_id=int(j["id"]),
+        numero=int(j["number"]),
+        puntos=None if puntos is None else int(puntos),
+        equipo_jugo=bool(j["teamPlayed"]),
+        titular=puntos is not None and "sub_in" not in eventos,
+        sustituido="sub_out" in eventos,
+        eventos=eventos,
+        rival_id=_id_o_none(j["rivalId"]),
+        lesionado=bool(j["injury"]),
     )
 
 

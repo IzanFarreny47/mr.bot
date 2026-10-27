@@ -51,7 +51,7 @@ def test_reabrir_no_cambia_nada_ni_crea_copia(tmp_path):
     ruta = tmp_path / "mister.db"
     BaseDatos(ruta).cerrar()
     with BaseDatos(ruta) as bd:
-        assert bd.version == 1
+        assert bd.version == len(MIGRACIONES)
     assert list(tmp_path.glob("*.bak")) == []
 
 
@@ -62,9 +62,9 @@ def test_migracion_pendiente_hace_copia_y_sube_version(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "MIGRACIONES", [*MIGRACIONES, extra])
 
     with BaseDatos(ruta) as bd:
-        assert bd.version == 2
+        assert bd.version == len(MIGRACIONES) + 1
         assert contar(bd, "nueva") == 0
-    assert (tmp_path / "mister.db.v1.bak").is_file()
+    assert (tmp_path / f"mister.db.v{len(MIGRACIONES)}.bak").is_file()
 
 
 def test_migracion_con_error_deja_la_version_como_estaba(tmp_path, monkeypatch):
@@ -78,11 +78,35 @@ def test_migracion_con_error_deja_la_version_como_estaba(tmp_path, monkeypatch):
 
     monkeypatch.undo()
     with BaseDatos(ruta) as bd:
-        assert bd.version == 1
+        assert bd.version == len(MIGRACIONES)
         existe = bd._con.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'a'"
         ).fetchone()
         assert existe is None
+
+
+def test_migracion_2_conserva_los_datos_y_pide_otra_vez_las_fichas(
+    tmp_path, monkeypatch
+):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:1])
+    with BaseDatos(ruta) as bd, bd._con:  # filas como las dejaba la versión 1
+        bd._con.execute(
+            "INSERT INTO jugadores (id, nombre, posicion, puntos_ficha, "
+            "ficha_leida_en, actualizado_en) VALUES (59415, 'X', 'MED', 59, 'a', 'a')"
+        )
+        bd._con.execute(
+            "INSERT INTO puntos_jornada (jugador_id, jornada_id, jornada, puntos, "
+            "leido_en) VALUES (59415, 4050, 9, 14, 'a')"
+        )
+    monkeypatch.undo()
+
+    with BaseDatos(ruta) as bd:
+        assert bd.version == 2
+        assert bd.puntos_ultimas(59415, 5) == [(9, 14)]
+        leida = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()[0]
+        assert leida is None  # el próximo backfill la vuelve a bajar
+    assert (tmp_path / "mister.db.v1.bak").is_file()
 
 
 # --- Fechas -------------------------------------------------------------------
@@ -175,7 +199,14 @@ def test_guardar_ficha_guarda_valores_puntos_y_marca_la_lectura(bd):
     bd.guardar_ficha(ficha, T1)
 
     assert contar(bd, "valores_historicos") == 5
-    assert contar(bd, "puntos_jornada") == 1  # solo la jornada con puntos
+    # J9 (jugó) y J10 (su equipo jugó y él no); J11 aún no se ha jugado.
+    assert contar(bd, "puntos_jornada") == 2
+    j9, j10 = bd._con.execute(
+        "SELECT puntos, jugo, titular, goles, eventos, rival_id, lesionado "
+        "FROM puntos_jornada ORDER BY jornada_id"
+    ).fetchall()
+    assert tuple(j9) == (14, 1, 0, 1, "sub_in,goal", 4, 0)
+    assert (j10["puntos"], j10["jugo"], j10["lesionado"]) == (None, 0, 1)
     fila = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()
     assert fila[0] == "2026-10-27T17:10:00+00:00"
     assert bd.historico_valor(ficha.jugador_id)[-1] == (date(2026, 10, 26), 14661000)

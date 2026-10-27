@@ -215,7 +215,21 @@ CREATE TABLE ejecuciones (
 )
 """
 
-MIGRACIONES: list[str] = [_MIGRACION_1]
+# Detalle por jornada de la ficha (Fase 4, paso 0a). Las fichas se marcan como
+# no leídas para que el siguiente backfill las baje otra vez y rellene el detalle.
+_MIGRACION_2 = """
+ALTER TABLE puntos_jornada ADD COLUMN jugo INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN sustituido INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN eventos TEXT;
+ALTER TABLE puntos_jornada ADD COLUMN rival_id INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN lesionado INTEGER;
+UPDATE jugadores SET ficha_leida_en = NULL
+"""
+
+MIGRACIONES: list[str] = [_MIGRACION_1, _MIGRACION_2]
+
+# "penalty" es un gol de penalti ("missed_penalty" es el fallado).
+_GOLES = {"goal", "penalty"}
 
 # `leido_en` conserva la PRIMERA lectura de cada valor: sirve para detectar a qué
 # hora actualiza Mister los valores.
@@ -382,16 +396,38 @@ class BaseDatos:
             self._con.executemany(
                 """
                 INSERT INTO puntos_jornada
-                    (jugador_id, jornada_id, jornada, puntos, leido_en)
-                VALUES (?, ?, ?, ?, ?)
+                    (jugador_id, jornada_id, jornada, puntos, jugo, titular,
+                     sustituido, goles, asistencias, tarjetas, eventos, rival_id,
+                     lesionado, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
                     jornada = excluded.jornada, puntos = excluded.puntos,
-                    leido_en = excluded.leido_en
+                    jugo = excluded.jugo, titular = excluded.titular,
+                    sustituido = excluded.sustituido, goles = excluded.goles,
+                    asistencias = excluded.asistencias, tarjetas = excluded.tarjetas,
+                    eventos = excluded.eventos, rival_id = excluded.rival_id,
+                    lesionado = excluded.lesionado, leido_en = excluded.leido_en
                 """,
+                # Las jornadas en que su equipo jugó y él no también cuentan (rol).
                 [
-                    (detalle.jugador_id, p.jornada_id, p.numero, p.puntos, ts)
+                    (
+                        detalle.jugador_id,
+                        p.jornada_id,
+                        p.numero,
+                        p.puntos,
+                        int(p.jugo),
+                        int(p.titular),
+                        int(p.sustituido),
+                        sum(e in _GOLES for e in p.eventos),
+                        p.eventos.count("assist"),
+                        sum(e.startswith(("yellow", "red")) for e in p.eventos),
+                        ",".join(p.eventos),
+                        p.rival_id,
+                        int(p.lesionado),
+                        ts,
+                    )
                     for p in detalle.puntos_jornadas
-                    if p.puntos is not None
+                    if p.equipo_jugo or p.jugo
                 ],
             )
 

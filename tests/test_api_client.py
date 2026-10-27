@@ -147,8 +147,18 @@ def test_ficha_de_jugador_se_parsea():
     assert jugador.clausula == 21991500
     assert len(jugador.historico_valor) == 5
     assert jugador.historico_valor[0] == (date(2026, 10, 22), 15107000)
-    assert jugador.puntos_jornadas[0] == PuntosJornada(4050, 9, 14)
-    assert jugador.puntos_jornadas[1].puntos is None
+    # J9: entró desde el banquillo y marcó.
+    assert jugador.puntos_jornadas[0] == PuntosJornada(
+        4050, 9, 14, equipo_jugo=True, titular=False, eventos=("sub_in", "goal"),
+        rival_id=4,
+    )  # fmt: skip
+    # J10: su equipo jugó y él no (lesionado).
+    j10 = jugador.puntos_jornadas[1]
+    assert (j10.puntos, j10.jugo, j10.equipo_jugo, j10.lesionado) == (
+        None, False, True, True,
+    )  # fmt: skip
+    # J11: aún no se ha jugado.
+    assert not jugador.puntos_jornadas[2].equipo_jugo
 
 
 def _ficha_propia() -> dict:
