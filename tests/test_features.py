@@ -20,7 +20,7 @@ from logic.features import (
     fuerza_rivales,
     medias_por_posicion,
 )
-from tests.builders import CONFIG, CORTE, inicio, poblar
+from tests.builders import CONFIG, CORTE, fin, inicio, poblar
 
 
 def _calcular(bd: BaseDatos, corte: datetime = CORTE) -> Features:
@@ -156,6 +156,12 @@ def test_sin_datos_externos_la_fecha_es_none(bd):
         resultado = _calcular(vacio)
     assert resultado.jugadores == {}
     assert resultado.fecha_datos_externos is None
+
+
+def test_ultima_jornada_fin(bd):
+    poblar(bd)
+    assert _calcular(bd).ultima_jornada_fin == fin(7)
+    assert _calcular(bd, datetime(2026, 9, 1, tzinfo=UTC)).ultima_jornada_fin is None
 
 
 # --- No mirar al futuro ----------------------------------------------------------

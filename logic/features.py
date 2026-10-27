@@ -142,6 +142,8 @@ class Features:
     factor_local: dict[str, float]  # por posición; 1 = igual en casa que fuera
     # Día de los datos externos más recientes; None = no hay ninguno (fuente caída).
     fecha_datos_externos: date | None
+    # Fin de la última jornada terminada a `fecha_corte`; None si no hay ninguna.
+    ultima_jornada_fin: datetime | None = None
 
 
 # --- Carga ---------------------------------------------------------------------
@@ -543,4 +545,12 @@ def calcular_features(
         ),
         factor_local=factor_local(estadisticas, datos.jugadores),
         fecha_datos_externos=max(fechas_externas, default=None),
+        ultima_jornada_fin=max(
+            (
+                j["fin"]
+                for j in datos.jornadas
+                if j["fin"] is not None and j["fin"] <= fecha_corte
+            ),
+            default=None,
+        ),
     )

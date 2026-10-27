@@ -113,6 +113,24 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   puntos_minimos: -3           # suelo de la distribución de puntos de una jornada
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
+tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
+  # a, b, c y el efecto de la jornada: calibrados el 2026-10-27 con el histórico de valores
+  # (oct 2025 – oct 2026, 138k días-jugador) por mínimos cuadrados. R² = 0,05: el valor diario
+  # es muy ruidoso; M3 sirve para tendencias y señales, no para el céntimo de mañana.
+  peso_ayer: -0.26             # a: el salto de ayer se corrige en parte (calibrado)
+  peso_media_3d: 0.46          # b: la tendencia de 3 días sí continúa (calibrado)
+  peso_sorpresa: 0.0022        # c: +0,22 % por punto sobre lo esperado (calibrado)
+  peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
+  peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
+  dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)
+  decae_efecto_jornada: 0.9    # el efecto de la sorpresa se multiplica por esto cada día (calibrado)
+  amortiguacion: 0.85          # las rachas se frenan: cada día vale esto × el anterior
+  max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
+  techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo
+  suelo_dist_min: 0.05         # "suelo probable": a menos de esta fracción del mínimo
+  volatilidad_ref: 0.02        # volatilidad a la que la confianza baja a la mitad
+  confianza_pocos_datos: 0.5   # multiplica la confianza sin variación de 7 días
+
 clausulas:
   umbral_beneficio_ataque: 1500000
   bonus_rival_directo: 500000

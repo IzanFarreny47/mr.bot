@@ -97,6 +97,27 @@ CONFIG_MODELOS = {
         "puntos_minimos": -3,
         "partidos_confianza_plena": 8,
     },
+    "tendencia_umbrales_pct_dia": {
+        "subida_fuerte": 3.0,
+        "sube": 0.8,
+        "baja": -0.8,
+        "bajada_picado": -3.0,
+    },
+    "tendencia_valor": {
+        "peso_ayer": 0.5,
+        "peso_media_3d": 0.3,
+        "peso_sorpresa": 0.002,
+        "peso_titularidad": 0.02,
+        "peso_lesion": 0.03,
+        "dias_efecto_jornada": 3,
+        "decae_efecto_jornada": 0.6,
+        "amortiguacion": 0.85,
+        "max_pct_dia": 0.15,
+        "techo_dist_max": 0.03,
+        "suelo_dist_min": 0.05,
+        "volatilidad_ref": 0.02,
+        "confianza_pocos_datos": 0.5,
+    },
 }
 
 
