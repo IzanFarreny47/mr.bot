@@ -120,22 +120,34 @@ def test_fecha_sin_zona_se_rechaza(bd):
 # --- Jugadores y valores ------------------------------------------------------
 
 
-def test_guardar_jugadores_es_idempotente_y_desactiva_los_que_faltan(bd):
-    catalogo = _parsear_catalogo(_datos("lista_jugadores.json"))
-    bd.guardar_jugadores(catalogo, T0)
-    bd.guardar_jugadores(catalogo, T0)
-    assert _contar(bd, "jugadores") == 3
+def _catalogo_de(n: int):
+    base = _parsear_catalogo(_datos("lista_jugadores.json"))[0]
+    return [dataclasses.replace(base, jugador_id=1000 + i) for i in range(n)]
 
-    bd.guardar_jugadores(catalogo[:2], T1)
+
+def test_guardar_jugadores_es_idempotente_y_desactiva_los_que_faltan(bd):
+    catalogo = _catalogo_de(10)
+    bd.guardar_jugadores(catalogo, T0)
+    bd.guardar_jugadores(catalogo, T0)
+    assert _contar(bd, "jugadores") == 10
+
+    bd.guardar_jugadores(catalogo[:9], T1)  # uno deja LaLiga
     activos = {
         f["id"]: f["activo"]
         for f in bd._con.execute("SELECT id, activo FROM jugadores")
     }
-    assert activos[catalogo[0].jugador_id] == 1
-    assert activos[catalogo[2].jugador_id] == 0
+    assert activos[1000] == 1
+    assert activos[1009] == 0
 
     bd.guardar_jugadores(catalogo, T1)
-    assert bd._con.execute("SELECT SUM(activo) FROM jugadores").fetchone()[0] == 3
+    assert bd._con.execute("SELECT SUM(activo) FROM jugadores").fetchone()[0] == 10
+
+
+def test_un_catalogo_recortado_no_desactiva_a_nadie(bd):
+    catalogo = _catalogo_de(10)
+    bd.guardar_jugadores(catalogo, T0)
+    bd.guardar_jugadores(catalogo[:3], T1)  # respuesta sospechosa de Mister
+    assert bd._con.execute("SELECT SUM(activo) FROM jugadores").fetchone()[0] == 10
 
 
 def test_guardar_jugadores_no_toca_puntos_ficha(bd):
@@ -238,9 +250,10 @@ def test_jugadores_con_puntos_nuevos(bd):
         dataclasses.replace(catalogo[0], puntos=catalogo[0].puntos + 3),
         *catalogo[1:],
     ]
+    # Primero el que nunca tuvo ficha; después, por antigüedad de la ficha.
     assert bd.jugadores_con_puntos_nuevos(subido) == [
-        catalogo[0].jugador_id,
         catalogo[2].jugador_id,
+        catalogo[0].jugador_id,
     ]
 
 

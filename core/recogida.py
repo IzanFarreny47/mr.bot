@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from core.api_client import LimitePeticiones
+from core.api_client import ContratoRoto, LimitePeticiones, MisterNoDisponible
 from core.database import BaseDatos
 
 log = logging.getLogger(__name__)
@@ -48,19 +48,33 @@ def backfill(
     bd.guardar_valores_catalogo(catalogo, momento)
 
     pendientes = bd.jugadores_sin_backfill(j.jugador_id for j in catalogo)
-    descargados = 0
-    for jugador_id in pendientes:
-        try:
-            ficha = cliente.get_jugador(jugador_id)
-        except LimitePeticiones:
-            log.warning(
-                "tope de peticiones alcanzado: se reanudará en la siguiente ejecución"
-            )
-            break
-        bd.guardar_ficha(ficha, ahora())
-        descargados += 1
+    descargados, _ = _descargar_fichas(cliente, bd, pendientes, ahora)
     quedan = len(pendientes) - descargados
     return ResumenBackfill(descargados, quedan, completo=quedan == 0)
+
+
+def _descargar_fichas(
+    cliente, bd: BaseDatos, ids: list[int], ahora: Callable[[], datetime]
+) -> tuple[int, bool]:
+    """Baja y guarda fichas. Devuelve (descargadas, sin incidencias).
+
+    Una ficha ilegible se salta (no bloquea a las demás) y se reintenta en la
+    siguiente ejecución; sin peticiones o sin Mister, se para y se reanuda luego.
+    """
+    descargadas, sin_incidencias = 0, True
+    for jugador_id in ids:
+        try:
+            ficha = cliente.get_jugador(jugador_id)
+        except ContratoRoto as e:
+            log.warning("ficha de %d ilegible, se salta: %s", jugador_id, e)
+            sin_incidencias = False
+            continue
+        except (LimitePeticiones, MisterNoDisponible) as e:
+            log.warning("fichas interrumpidas (%s): se reanudará", type(e).__name__)
+            return descargadas, False
+        bd.guardar_ficha(ficha, ahora())
+        descargadas += 1
+    return descargadas, sin_incidencias
 
 
 def recoger(
@@ -101,17 +115,7 @@ def recoger(
 
     por_actualizar = bd.jugadores_con_puntos_nuevos(catalogo)
     lote = por_actualizar[: config["recogida"]["max_fichas"]]
-    fichas = 0
-    completo = True
-    for jugador_id in lote:
-        try:
-            ficha = cliente.get_jugador(jugador_id)
-        except LimitePeticiones:
-            log.warning("tope de peticiones alcanzado al actualizar fichas")
-            completo = False
-            break
-        bd.guardar_ficha(ficha, ahora())
-        fichas += 1
+    fichas, completo = _descargar_fichas(cliente, bd, lote, ahora)
     return ResumenRecogida(
         jugadores=len(catalogo),
         mercado=len(ofertas),

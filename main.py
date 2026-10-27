@@ -26,11 +26,26 @@ MENSAJE_TOKEN_CADUCADO = (
 )
 
 
+def combinar_config(base: dict, propia: dict) -> dict:
+    """`config.yaml` sobre `config.example.yaml`: las secciones que falten en un
+    config.yaml antiguo toman los valores por defecto."""
+    resultado = dict(base)
+    for clave, valor in propia.items():
+        if isinstance(valor, dict) and isinstance(base.get(clave), dict):
+            resultado[clave] = combinar_config(base[clave], valor)
+        else:
+            resultado[clave] = valor
+    return resultado
+
+
 def cargar_config() -> dict:
-    ruta = RAIZ / "config.yaml"
-    if not ruta.exists():
-        ruta = RAIZ / "config.example.yaml"
-    return yaml.safe_load(ruta.read_text(encoding="utf-8"))
+    def leer(nombre: str) -> dict:
+        return yaml.safe_load((RAIZ / nombre).read_text(encoding="utf-8")) or {}
+
+    config = leer("config.example.yaml")
+    if (RAIZ / "config.yaml").exists():
+        config = combinar_config(config, leer("config.yaml"))
+    return config
 
 
 def _crear_cliente(config: dict, token: str, comando: str) -> MisterClient:
@@ -71,8 +86,8 @@ def main(argv: list[str] | None = None) -> int:
             error, codigo = MENSAJE_TOKEN_CADUCADO, 2
         except MisterError as e:
             error, codigo = f"{type(e).__name__}: {e}", 1
-        except Exception as e:
-            # Fallo propio (BD, código...): se deja constancia y se propaga.
+        except BaseException as e:
+            # Fallo propio (BD, código...) o Ctrl+C: se deja constancia y se propaga.
             bd.terminar_ejecucion(
                 ejecucion,
                 datetime.now(UTC),

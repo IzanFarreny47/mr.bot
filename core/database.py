@@ -12,7 +12,6 @@ import sqlite3
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from core.models import (
     EventoLiga,
@@ -23,15 +22,13 @@ from core.models import (
     Plantilla,
     Traspaso,
 )
+from core.tiempo import dia_madrid
 
 log = logging.getLogger(__name__)
 
-MADRID = ZoneInfo("Europe/Madrid")
-
-
-def dia_madrid(momento: datetime) -> date:
-    """Día natural (hora de Madrid) al que pertenece una lectura."""
-    return momento.astimezone(MADRID).date()
+# Si el catálogo trae menos de esta fracción de los activos, se sospecha de una
+# respuesta recortada y no se desactiva a nadie.
+_MINIMO_CATALOGO = 0.9
 
 
 def _iso(dt: datetime) -> str:
@@ -320,6 +317,9 @@ class BaseDatos:
         catalogo = list(catalogo)
         ts = _iso(leido_en)
         with self._con:
+            activos = self._con.execute(
+                "SELECT COUNT(*) FROM jugadores WHERE activo = 1"
+            ).fetchone()[0]
             self._con.executemany(
                 """
                 INSERT INTO jugadores
@@ -337,6 +337,13 @@ class BaseDatos:
             )
             # La lista es el catálogo completo: los que faltan ya no existen en Mister.
             vigentes = {j.jugador_id for j in catalogo}
+            if len(vigentes) < _MINIMO_CATALOGO * activos:
+                log.warning(
+                    "catálogo con %d jugadores (había %d activos): no se desactiva",
+                    len(vigentes),
+                    activos,
+                )
+                return
             todos = {f[0] for f in self._con.execute("SELECT id FROM jugadores")}
             self._con.executemany(
                 "UPDATE jugadores SET activo = 0 WHERE id = ?",
@@ -656,10 +663,18 @@ class BaseDatos:
     def jugadores_con_puntos_nuevos(
         self, catalogo: Iterable[JugadorCatalogo]
     ) -> list[int]:
+        """Ids cuyo total de puntos ha cambiado desde su ficha, primero los de ficha
+        más antigua: así el tope por ejecución no deja siempre fuera a los mismos."""
         guardados = {
-            f["id"]: f["puntos_ficha"]
-            for f in self._con.execute("SELECT id, puntos_ficha FROM jugadores")
+            f["id"]: (f["puntos_ficha"], f["leido_en"] or "")
+            for f in self._con.execute(
+                "SELECT j.id, j.puntos_ficha, b.leido_en FROM jugadores j "
+                "LEFT JOIN backfill_hecho b ON b.jugador_id = j.id"
+            )
         }
-        return [
-            j.jugador_id for j in catalogo if guardados.get(j.jugador_id) != j.puntos
+        nuevos = [
+            j.jugador_id
+            for j in catalogo
+            if guardados.get(j.jugador_id, (None, ""))[0] != j.puntos
         ]
+        return sorted(nuevos, key=lambda i: guardados.get(i, (None, ""))[1])

@@ -14,7 +14,6 @@ import time
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
 
 import requests
 from bs4 import BeautifulSoup
@@ -34,12 +33,11 @@ from core.models import (
     Saldo,
     Traspaso,
 )
+from core.tiempo import MADRID
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://mister.mundodeportivo.com"
-# Las fechas "AAAA-MM-DD HH:MM:SS" de Mister van en hora de Madrid.
-ZONA_MISTER = ZoneInfo("Europe/Madrid")
 
 # Cabeceras de un navegador normal, las mismas en cada ejecución.
 CABECERAS = {
@@ -187,14 +185,20 @@ class MisterClient:
                 time.sleep(espera)
         raise MisterNoDisponible(f"{ruta}: {fallo} tras {self._reintentos} reintentos")
 
-    def _pedir_json(self, ruta: str, datos: dict[str, Any] | None = None) -> Any:
+    def _pedir_json(
+        self,
+        ruta: str,
+        datos: dict[str, Any] | None = None,
+        *,
+        admite_fin: bool = False,
+    ) -> Any:
         self._sesion()
         r = self._request("POST", ruta, datos or {})
         try:
             cuerpo = r.json()
         except ValueError as e:
             raise ContratoRoto(ruta, "la respuesta no es JSON") from e
-        if isinstance(cuerpo, dict) and cuerpo.get("status") == "end":
+        if admite_fin and isinstance(cuerpo, dict) and cuerpo.get("status") == "end":
             return []  # el feed responde {"status": "end"} pasada la última página
         if not isinstance(cuerpo, dict) or cuerpo.get("status") != "ok":
             estado = cuerpo.get("status") if isinstance(cuerpo, dict) else None
@@ -270,6 +274,7 @@ class MisterClient:
                     "offset": pagina * TARJETAS_POR_PAGINA,
                     "cardsPerPage": TARJETAS_POR_PAGINA,
                 },
+                admite_fin=True,
             )
             nuevos = _con_contrato("feed", _parsear_feed, datos)
             if desde is None:
@@ -328,8 +333,8 @@ def _id_o_none(valor: Any) -> int | None:
 
 
 def _fecha_mister(texto: str) -> datetime:
-    """'AAAA-MM-DD HH:MM:SS' en hora de Madrid → UTC."""
-    local = datetime.strptime(texto, "%Y-%m-%d %H:%M:%S").replace(tzinfo=ZONA_MISTER)
+    """'AAAA-MM-DD HH:MM:SS' (Mister las da en hora de Madrid) → UTC."""
+    local = datetime.strptime(texto, "%Y-%m-%d %H:%M:%S").replace(tzinfo=MADRID)
     return local.astimezone(UTC)
 
 

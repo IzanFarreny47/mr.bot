@@ -7,6 +7,7 @@ import pytest
 
 import main
 from core.api_client import (
+    ContratoRoto,
     LimitePeticiones,
     _parsear_catalogo,
     _parsear_clasificacion,
@@ -43,6 +44,7 @@ class ClienteFalso:
         self.desde_feed: list[datetime | None] = []
         self.equipos_pedidos: list[int] = []
         self.pidio_mi_equipo = 0
+        self.fichas_rotas: set[int] = set()
         self._ficha = _parsear_jugador(_datos("ficha_jugador.json"))
 
     def get_todos_los_jugadores(self):
@@ -55,6 +57,8 @@ class ClienteFalso:
         ):
             raise LimitePeticiones("tope")
         self.fichas_pedidas.append(jugador_id)
+        if jugador_id in self.fichas_rotas:
+            raise ContratoRoto("ficha de jugador", "KeyError: 'value'")
         catalogo = {j.jugador_id: j for j in self.get_todos_los_jugadores()}
         return dataclasses.replace(
             self._ficha, jugador_id=jugador_id, puntos=catalogo[jugador_id].puntos
@@ -110,6 +114,15 @@ def test_backfill_se_corta_y_se_reanuda_sin_repetir_fichas(bd):
     tercero = ClienteFalso()
     assert backfill(tercero, bd, ahora=lambda: AHORA).descargados == 0
     assert tercero.fichas_pedidas == []
+
+
+def test_una_ficha_ilegible_no_para_el_backfill(bd):
+    cliente = ClienteFalso()
+    rota = cliente.get_todos_los_jugadores()[0].jugador_id
+    cliente.fichas_rotas = {rota}
+    resumen = backfill(cliente, bd, ahora=lambda: AHORA)
+    assert (resumen.descargados, resumen.pendientes, resumen.completo) == (2, 1, False)
+    assert bd.jugadores_sin_backfill([rota]) == [rota]  # se reintentará
 
 
 def test_recoger_llena_todas_las_tablas_con_tope_de_fichas(bd):
@@ -180,3 +193,17 @@ def test_main_sin_token_devuelve_1(monkeypatch, capsys):
     monkeypatch.delenv("MISTER_REFRESH_TOKEN", raising=False)
     assert main.main(["recoger"]) == 1
     assert "MISTER_REFRESH_TOKEN" in capsys.readouterr().err
+
+
+def test_combinar_config_rellena_las_secciones_que_faltan():
+    from main import combinar_config
+
+    base = {
+        "api": {"pausa_min_s": 1.0, "timeout_s": 20},
+        "recogida": {"max_fichas": 40},
+    }
+    propia = {"api": {"pausa_min_s": 5.0}}
+    assert combinar_config(base, propia) == {
+        "api": {"pausa_min_s": 5.0, "timeout_s": 20},
+        "recogida": {"max_fichas": 40},
+    }

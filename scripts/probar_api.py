@@ -7,7 +7,6 @@ Solo lee. Hace 4 peticiones a Mister, con las pausas de config.yaml.
 import os
 import sys
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import yaml
 from dotenv import load_dotenv
@@ -16,8 +15,7 @@ RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
 
 from core.api_client import MisterClient, MisterError  # noqa: E402
-
-MADRID = ZoneInfo("Europe/Madrid")
+from core.tiempo import MADRID  # noqa: E402
 
 
 def _config_api() -> dict:
