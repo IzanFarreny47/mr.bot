@@ -18,6 +18,7 @@ from core.api_client import (
     _parsear_catalogo,
     _parsear_clasificacion,
     _parsear_equipos,
+    _parsear_estadisticas_jornada,
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
@@ -152,6 +153,7 @@ def test_ficha_de_jugador_se_parsea():
     assert jugador.puntos_jornadas[0] == PuntosJornada(
         4050, 9, 14, equipo_jugo=True, titular=False, eventos=("sub_in", "goal"),
         rival_id=4, inicio=datetime(2026, 10, 16, 19, 0, tzinfo=UTC),
+        fin=datetime(2026, 10, 19, 19, 0, tzinfo=UTC),
     )  # fmt: skip
     # J10: su equipo jugó y él no (lesionado).
     j10 = jugador.puntos_jornadas[1]
@@ -166,6 +168,56 @@ def test_ficha_de_jugador_se_parsea():
     assert jugador.proximo_partido == PartidoProximo(
         4052, 3, 48, datetime.fromtimestamp(1793476800, UTC)
     )
+
+
+def test_estadisticas_de_un_titular_se_parsean():
+    est = _parsear_estadisticas_jornada(datos("jornada_titular.json"))
+    assert (est.jugador_id, est.jornada_id, est.partido_id) == (58954, 4051, 38021)
+    assert (est.equipo_id, est.rival_id, est.local) == (15, 3, False)
+    assert (est.goles_favor, est.goles_contra) == (2, 1)
+    assert (est.puntos, est.valor_inicio) == (16, 24657000)
+    assert (est.minutos, est.nota) == (90, 8.2)
+    assert est.estadisticas["goals"] == 2
+    assert est.estadisticas["keyPass"] == 2
+    assert est.estadisticas["expectedGoals"] == 1.5968
+
+
+def test_estadisticas_de_un_suplente_se_parsean():
+    est = _parsear_estadisticas_jornada(datos("jornada_suplente.json"))
+    assert (est.jugador_id, est.equipo_id, est.rival_id) == (53098, 20, 19)
+    assert est.minutos == 25
+    assert est.puntos == 5
+
+
+def test_estadisticas_de_un_equipo_local_miran_los_goles_al_reves():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["match_team_id"] = 3
+    est = _parsear_estadisticas_jornada(contenido)
+    assert (est.local, est.rival_id) == (True, 15)
+    assert (est.goles_favor, est.goles_contra) == (1, 2)
+
+
+@pytest.mark.parametrize("vacio", ["", None])
+def test_estadisticas_sin_stats_quedan_vacias_y_la_nota_sale_del_proveedor(vacio):
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["stats"] = vacio
+    est = _parsear_estadisticas_jornada(contenido)
+    assert est.estadisticas == {}
+    assert (est.minutos, est.nota) == (0, 8.2)  # `mainProvider.rating`
+
+
+def test_estadisticas_con_clave_obligatoria_ausente_es_contrato_roto():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    del contenido["id_match"]
+    with pytest.raises(ContratoRoto):
+        _con_contrato("x", _parsear_estadisticas_jornada, contenido)
+
+
+def test_estadisticas_con_stats_ilegible_es_contrato_roto():
+    contenido = copy.deepcopy(datos("jornada_titular.json"))
+    contenido["stats"] = "{no es json"
+    with pytest.raises(ContratoRoto):
+        _con_contrato("x", _parsear_estadisticas_jornada, contenido)
 
 
 def test_ficha_sin_proximo_partido_lo_deja_en_none():
@@ -499,6 +551,35 @@ def test_el_tope_de_peticiones_se_respeta(red):
     with pytest.raises(LimitePeticiones):
         cliente.get_saldo()
     assert len(red.llamadas) == 2
+
+
+def test_get_estadisticas_jornada_pide_jugador_y_jornada(red):
+    cliente = red.cliente(
+        _servidor({"/ajax/player-gameweek": _ok(datos("jornada_titular.json"))})
+    )
+    est = cliente.get_estadisticas_jornada(58954, 4051)
+
+    assert est.minutos == 90
+    assert red.llamadas[-1][2] == {"id_gameweek": 4051, "id_player": 58954}
+
+
+def test_estadisticas_con_400_es_none_y_no_se_reintenta(red):
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": RespuestaFalsa(400)}))
+    assert cliente.get_estadisticas_jornada(1, 4051) is None
+    assert len(red.llamadas) == 2  # la página de inicio y una sola petición
+    assert red.esperas == [2.0]  # solo la pausa entre peticiones, sin reintento
+
+
+def test_estadisticas_con_404_es_contrato_roto(red):
+    cliente = red.cliente(_servidor({"/ajax/player-gameweek": RespuestaFalsa(404)}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_estadisticas_jornada(1, 4051)
+
+
+def test_un_400_en_otro_endpoint_sigue_siendo_contrato_roto(red):
+    cliente = red.cliente(_servidor({"/ajax/balance": RespuestaFalsa(400)}))
+    with pytest.raises(ContratoRoto):
+        cliente.get_saldo()
 
 
 def test_catalogo_pagina_hasta_recibir_una_pagina_vacia(red):

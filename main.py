@@ -1,4 +1,5 @@
-"""Línea de órdenes del bot: `python main.py backfill` y `python main.py recoger`."""
+"""Línea de órdenes del bot: `python main.py backfill` (fichas y estadísticas por
+jornada; se reanuda si se corta) y `python main.py recoger`."""
 
 from __future__ import annotations
 

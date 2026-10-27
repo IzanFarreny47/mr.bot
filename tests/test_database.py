@@ -8,6 +8,7 @@ import core.database as database
 from core.api_client import (
     _parsear_catalogo,
     _parsear_clasificacion,
+    _parsear_estadisticas_jornada,
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
@@ -49,7 +50,7 @@ def test_bd_nueva_tiene_todas_las_tablas(bd):
         "clasificacion_snapshot", "plantillas_snapshot", "saldo_snapshot",
         "eventos_liga", "resultados_jornada", "mis_pujas", "recomendaciones",
         "resultado_recomendaciones", "ejecuciones", "mapeo_equipos",
-        "mapeo_jugadores", "calendario",
+        "mapeo_jugadores", "calendario", "jornadas", "estadisticas_jornada",
     }  # fmt: skip
     assert esperadas <= tablas
     assert not {"version_esquema", "backfill_hecho"} & tablas
@@ -133,7 +134,7 @@ def test_migracion_3_recrea_las_tablas_externas_y_conserva_los_datos(
     monkeypatch.undo()
 
     with BaseDatos(ruta) as bd:
-        assert bd.version == 3
+        assert bd.version == len(MIGRACIONES)
         assert contar(bd, "jugadores") == 1
         assert bd.equipos() == [EquipoLaLiga(3, "Barcelona", False)]  # activo nulo
         columnas = {
@@ -143,6 +144,28 @@ def test_migracion_3_recrea_las_tablas_externas_y_conserva_los_datos(
         assert "jugador_id" not in columnas
         assert contar(bd, "calendario") == 0
     assert (tmp_path / "mister.db.v2.bak").is_file()
+
+
+def test_migracion_4_crea_las_tablas_de_estadisticas_y_conserva_los_datos(
+    tmp_path, monkeypatch
+):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:3])
+    with BaseDatos(ruta) as bd, bd._con:  # filas como las dejaba la versión 3
+        assert bd.version == 3
+        bd._con.execute(
+            "INSERT INTO jugadores (id, nombre, posicion, puntos_ficha, "
+            "ficha_leida_en, actualizado_en) VALUES (59415, 'X', 'MED', 59, 'a', 'a')"
+        )
+    monkeypatch.undo()
+
+    with BaseDatos(ruta) as bd:
+        assert bd.version == len(MIGRACIONES)
+        assert contar(bd, "jugadores") == 1
+        assert contar(bd, "jornadas") == 0
+        assert contar(bd, "estadisticas_jornada") == 0
+        assert bd.faltan_jornadas()
+    assert (tmp_path / "mister.db.v3.bak").is_file()
 
 
 # --- Fechas -------------------------------------------------------------------
@@ -512,6 +535,88 @@ def test_la_ficha_de_otro_jugador_no_borra_el_local_del_calendario(bd):
     sin_proximo = dataclasses.replace(ficha, jugador_id=1, proximo_partido=None)
     bd.guardar_ficha(sin_proximo, T1)
     assert _calendario(bd)[(4052, 3)][-1] == 1
+
+
+# --- Jornadas y estadísticas por jornada ----------------------------------------
+
+
+def test_guardar_ficha_rellena_las_jornadas(bd):
+    assert bd.faltan_jornadas()
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_ficha(ficha, T0)
+    bd.guardar_ficha(ficha, T1)
+
+    assert not bd.faltan_jornadas()
+    filas = bd._con.execute(
+        "SELECT jornada_id, numero, inicio, fin FROM jornadas ORDER BY jornada_id"
+    ).fetchall()
+    assert [tuple(f) for f in filas] == [
+        (4050, 9, "2026-10-16T19:00:00+00:00", "2026-10-19T19:00:00+00:00"),
+        (4051, 10, "2026-10-23T19:00:00+00:00", "2026-10-26T20:00:00+00:00"),
+        (4052, 11, "2026-10-30T20:00:00+00:00", "2026-11-02T20:00:00+00:00"),
+    ]
+
+
+def _estadisticas(nombre: str = "jornada_titular.json"):
+    return _parsear_estadisticas_jornada(datos(nombre))
+
+
+def test_guardar_estadisticas_es_idempotente_y_se_lee(bd):
+    est = _estadisticas()
+    bd.guardar_estadisticas(est, T0)
+    bd.guardar_estadisticas(est, T1)
+
+    assert contar(bd, "estadisticas_jornada") == 1
+    assert bd.estadisticas_de(58954) == [est]
+    assert bd.estadisticas_de(1) == []
+
+
+def test_estadisticas_de_viene_ordenado_y_sin_las_marcadas(bd):
+    anterior = dataclasses.replace(_estadisticas(), jornada_id=4050)
+    bd.guardar_estadisticas(_estadisticas(), T0)
+    bd.guardar_estadisticas(anterior, T0)
+    bd.marcar_sin_estadisticas(58954, 4049, T0)
+    assert [e.jornada_id for e in bd.estadisticas_de(58954)] == [4050, 4051]
+
+
+def _puntos(bd, jugador_id: int, *jornadas: int, jugo: int = 1) -> None:
+    with bd._con:
+        bd._con.executemany(
+            "INSERT INTO puntos_jornada (jugador_id, jornada_id, jornada, jugo, "
+            "leido_en) VALUES (?, ?, ?, ?, 'a')",
+            [(jugador_id, j, j - 4040, jugo) for j in jornadas],
+        )
+
+
+def test_estadisticas_pendientes_orden_exclusiones_y_limite(bd):
+    _puntos(bd, 2, 4049, 4050, 4051)
+    _puntos(bd, 1, 4050, 4051)
+    _puntos(bd, 3, 4051, jugo=0)  # no jugó: no se pide
+    assert bd.estadisticas_pendientes() == [
+        (1, 4051), (2, 4051), (1, 4050), (2, 4050), (2, 4049),
+    ]  # fmt: skip
+
+    bd.guardar_estadisticas(
+        dataclasses.replace(_estadisticas(), jugador_id=1, jornada_id=4051), T0
+    )
+    bd.marcar_sin_estadisticas(2, 4051, T0)
+    assert bd.estadisticas_pendientes() == [(1, 4050), (2, 4050), (2, 4049)]
+    assert bd.estadisticas_pendientes(limite=2) == [(1, 4050), (2, 4050)]
+
+
+def test_marcar_sin_estadisticas_es_idempotente(bd):
+    bd.marcar_sin_estadisticas(5, 4051, T0)
+    bd.marcar_sin_estadisticas(5, 4051, T1)
+    fila = bd._con.execute("SELECT * FROM estadisticas_jornada").fetchone()
+    assert contar(bd, "estadisticas_jornada") == 1
+    assert (fila["sin_datos"], fila["minutos"], fila["puntos"]) == (1, 0, None)
+
+
+def test_guardar_estadisticas_borra_la_marca_de_sin_datos(bd):
+    bd.marcar_sin_estadisticas(58954, 4051, T0)
+    bd.guardar_estadisticas(_estadisticas(), T1)
+    fila = bd._con.execute("SELECT sin_datos FROM estadisticas_jornada").fetchone()
+    assert fila[0] == 0
 
 
 def test_guardar_equipos_es_idempotente_y_se_lee(bd):

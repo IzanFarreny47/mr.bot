@@ -93,10 +93,30 @@ class PuntosJornada:
     rival_id: int | None = None
     lesionado: bool = False
     inicio: datetime | None = None  # `startDate` de la jornada (UTC)
+    fin: datetime | None = None  # `endDate` de la jornada (UTC)
 
     @property
     def jugo(self) -> bool:
         return self.puntos is not None
+
+
+@dataclass(frozen=True, slots=True)
+class EstadisticasJornada:
+    """Lo que Mister da de un jugador en una jornada en que jugó (SofaScore)."""
+
+    jugador_id: int
+    jornada_id: int
+    partido_id: int
+    equipo_id: int
+    rival_id: int
+    local: bool
+    goles_favor: int
+    goles_contra: int
+    puntos: int | None
+    valor_inicio: int | None  # valor al empezar la jornada (fija el multiplicador)
+    minutos: int
+    nota: float | None
+    estadisticas: dict[str, float]  # `stats` tal cual: totalPass, keyPass, ...
 
 
 @dataclass(frozen=True, slots=True)

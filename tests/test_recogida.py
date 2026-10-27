@@ -10,6 +10,7 @@ from core.api_client import (
     LimitePeticiones,
     _parsear_catalogo,
     _parsear_clasificacion,
+    _parsear_estadisticas_jornada,
     _parsear_feed,
     _parsear_jugador,
     _parsear_mercado,
@@ -23,7 +24,10 @@ from core.sources.base import FuenteNoDisponible
 from tests.util import contar, datos, texto
 
 AHORA = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
-CONFIG = {"liga": {"proteccion_clausula_dias": 1}, "recogida": {"max_fichas": 2}}
+CONFIG = {
+    "liga": {"proteccion_clausula_dias": 1},
+    "recogida": {"max_fichas": 2, "max_estadisticas": 60},
+}
 
 
 class ClienteFalso:
@@ -40,6 +44,28 @@ class ClienteFalso:
         self.fichas_rotas: set[int] = set()
         self.equipos: list[EquipoLaLiga] = []
         self._ficha = _parsear_jugador(datos("ficha_jugador.json"))
+        self.estadisticas_maximas: int | None = None
+        self.estadisticas_pedidas: list[tuple[int, int]] = []
+        self.sin_estadisticas: set[tuple[int, int]] = set()  # Mister dice 400
+        self.estadisticas_rotas: set[tuple[int, int]] = set()
+
+    def get_estadisticas_jornada(self, jugador_id, jornada_id):
+        if (
+            self.estadisticas_maximas is not None
+            and len(self.estadisticas_pedidas) >= self.estadisticas_maximas
+        ):
+            raise LimitePeticiones("tope")
+        par = (jugador_id, jornada_id)
+        self.estadisticas_pedidas.append(par)
+        if par in self.estadisticas_rotas:
+            raise ContratoRoto("estadísticas de jornada", "KeyError: 'id_match'")
+        if par in self.sin_estadisticas:
+            return None
+        return dataclasses.replace(
+            _parsear_estadisticas_jornada(datos("jornada_titular.json")),
+            jugador_id=jugador_id,
+            jornada_id=jornada_id,
+        )
 
     def get_todos_los_jugadores(self):
         return _parsear_catalogo(datos("lista_jugadores.json"))
@@ -158,7 +184,7 @@ def test_recoger_pide_el_feed_desde_la_ultima_fecha_guardada(bd):
 
 
 def test_recoger_sin_cambios_de_puntos_no_pide_fichas(bd):
-    config = {**CONFIG, "recogida": {"max_fichas": 10}}
+    config = {**CONFIG, "recogida": {"max_fichas": 10, "max_estadisticas": 60}}
     recoger(ClienteFalso(), bd, config, ahora=lambda: AHORA)
     segundo = ClienteFalso()
     resumen = recoger(segundo, bd, config, ahora=lambda: AHORA)
@@ -183,6 +209,100 @@ def test_recoger_propaga_el_limite_en_pasos_previos(bd):
     with pytest.raises(LimitePeticiones):
         recoger(SinMercado(), bd, CONFIG, ahora=lambda: AHORA)
     assert contar(bd, "jugadores") == 3  # el catálogo ya estaba guardado
+
+
+def test_backfill_baja_las_estadisticas_pendientes(bd):
+    cliente = ClienteFalso()
+    resumen = backfill(cliente, bd, ahora=lambda: AHORA)
+
+    # Cada ficha del fixture trae una jornada jugada (J9, id 4050).
+    assert len(cliente.estadisticas_pedidas) == 3
+    assert {j for _, j in cliente.estadisticas_pedidas} == {4050}
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (3, 0)
+    assert resumen.completo is True
+    assert contar(bd, "estadisticas_jornada") == 3
+    assert not bd.faltan_jornadas()
+
+
+def test_backfill_de_estadisticas_se_corta_y_se_reanuda_sin_repetir(bd):
+    primero = ClienteFalso()
+    primero.estadisticas_maximas = 2
+    resumen = backfill(primero, bd, ahora=lambda: AHORA)
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (2, 1)
+    assert resumen.completo is False
+
+    segundo = ClienteFalso()
+    resumen = backfill(segundo, bd, ahora=lambda: AHORA)
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (1, 0)
+    assert resumen.completo is True
+    assert not set(segundo.estadisticas_pedidas) & set(primero.estadisticas_pedidas)
+    assert segundo.fichas_pedidas == []
+
+    tercero = ClienteFalso()
+    backfill(tercero, bd, ahora=lambda: AHORA)
+    assert tercero.estadisticas_pedidas == []
+
+
+def test_un_400_marca_sin_datos_y_no_se_vuelve_a_pedir(bd):
+    cliente = ClienteFalso()
+    rota = cliente.get_todos_los_jugadores()[0].jugador_id
+    cliente.sin_estadisticas = {(rota, 4050)}
+    resumen = backfill(cliente, bd, ahora=lambda: AHORA)
+
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (3, 0)
+    fila = bd._con.execute(
+        "SELECT sin_datos, minutos FROM estadisticas_jornada WHERE jugador_id = ?",
+        (rota,),
+    ).fetchone()
+    assert tuple(fila) == (1, 0)
+
+    otro = ClienteFalso()
+    backfill(otro, bd, ahora=lambda: AHORA)
+    assert otro.estadisticas_pedidas == []
+
+
+def test_estadisticas_ilegibles_se_saltan_y_se_reintentan(bd):
+    cliente = ClienteFalso()
+    rota = cliente.get_todos_los_jugadores()[0].jugador_id
+    cliente.estadisticas_rotas = {(rota, 4050)}
+    resumen = backfill(cliente, bd, ahora=lambda: AHORA)
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (2, 1)
+    assert resumen.completo is False
+    assert bd.estadisticas_pendientes() == [(rota, 4050)]
+
+
+def test_recoger_respeta_max_estadisticas(bd):
+    cliente = ClienteFalso()
+    recogida = {"max_fichas": 10, "max_estadisticas": 2}
+    config = {**CONFIG, "recogida": recogida}
+    resumen = recoger(cliente, bd, config, ahora=lambda: AHORA)
+
+    assert len(cliente.estadisticas_pedidas) == 2
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (2, 1)
+
+    resumen = recoger(cliente, bd, config, ahora=lambda: AHORA)
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (1, 0)
+    assert len(set(cliente.estadisticas_pedidas)) == 3  # sin repetir
+
+
+def test_recoger_con_limite_en_estadisticas_no_falla(bd):
+    cliente = ClienteFalso()
+    cliente.estadisticas_maximas = 1
+    resumen = recoger(cliente, bd, CONFIG, ahora=lambda: AHORA)
+    # CONFIG solo baja 2 fichas, así que solo hay 2 jornadas jugadas guardadas.
+    assert (resumen.estadisticas, resumen.estadisticas_pendientes) == (1, 1)
+    assert contar(bd, "plantillas_snapshot") == 4
+
+
+def test_si_faltan_jornadas_se_baja_una_ficha(bd):
+    cliente = ClienteFalso()
+    sin_fichas = {"max_fichas": 0, "max_estadisticas": 0}
+    recoger(cliente, bd, {**CONFIG, "recogida": sin_fichas}, ahora=lambda: AHORA)
+    assert len(cliente.fichas_pedidas) == 1  # solo la de `jornadas`
+    assert not bd.faltan_jornadas()
+
+    recoger(cliente, bd, {**CONFIG, "recogida": sin_fichas}, ahora=lambda: AHORA)
+    assert len(cliente.fichas_pedidas) == 1  # ya no hace falta
 
 
 def test_main_sin_token_devuelve_1(monkeypatch, capsys):
@@ -219,7 +339,7 @@ EQUIPOS = [
 def test_recoger_guarda_los_equipos_y_completa_el_calendario_con_fichas(bd):
     cliente = ClienteFalso()
     cliente.equipos = EQUIPOS
-    config = {**CONFIG, "recogida": {"max_fichas": 10}}
+    config = {**CONFIG, "recogida": {"max_fichas": 10, "max_estadisticas": 60}}
     resumen = recoger(cliente, bd, config, ahora=lambda: AHORA)
 
     assert bd.equipos() == EQUIPOS
@@ -252,9 +372,8 @@ def test_el_calendario_prueba_otro_jugador_si_la_ficha_esta_rota(bd):
     cliente.equipos = EQUIPOS[:1]
     cliente.fichas_rotas = {48203}
     cliente.get_todos_los_jugadores = lambda: _con_dos_del_atletico()
-    recoger(
-        cliente, bd, {**CONFIG, "recogida": {"max_fichas": 10}}, ahora=lambda: AHORA
-    )
+    recogida = {"max_fichas": 10, "max_estadisticas": 60}
+    recoger(cliente, bd, {**CONFIG, "recogida": recogida}, ahora=lambda: AHORA)
     assert cliente.fichas_pedidas[:2] == [48203, 1385821]
     assert bd.equipos_sin_calendario(4052) == []
 

@@ -13,10 +13,11 @@ api:                           # ritmo con Mister (B, Fase 2)
 backfill:                      # descarga inicial del histórico (python main.py backfill)
   pausa_min_s: 2.0
   pausa_max_s: 4.0
-  max_peticiones: 700          # ~535 fichas + catálogo; se reanuda si se corta
+  max_peticiones: 4000         # ~535 fichas + ~3.100 estadísticas de la temporada; se reanuda si se corta
 
 recogida:                      # pasada diaria (python main.py recoger)
   max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
+  max_estadisticas: 60         # estadísticas por jornada por ejecución (~300 por jornada de LaLiga)
 
 fuentes:                       # fuentes externas opcionales (el bot funciona sin ellas)
   futbolfantasy:

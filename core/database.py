@@ -6,6 +6,7 @@ Dinero en euros enteros. Solo la librería estándar (sqlite3).
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import sqlite3
@@ -16,6 +17,7 @@ from pathlib import Path
 from core.models import (
     AlineacionExterna,
     EquipoLaLiga,
+    EstadisticasJornada,
     EstadoExterno,
     EventoLiga,
     JugadorCatalogo,
@@ -290,7 +292,38 @@ CREATE TABLE calendario (
 ALTER TABLE equipos_laliga ADD COLUMN activo INTEGER
 """
 
-MIGRACIONES: list[str] = [_MIGRACION_1, _MIGRACION_2, _MIGRACION_3]
+# Estadísticas por jornada (Fase 4, paso 0c). `jornadas` son globales de la
+# competición. `sin_datos = 1`: Mister dijo (HTTP 400) que no jugó esa jornada,
+# aunque `puntos_jornada` diga lo contrario; así no se vuelve a pedir.
+_MIGRACION_4 = """
+CREATE TABLE jornadas (
+    jornada_id INTEGER PRIMARY KEY,
+    numero INTEGER NOT NULL,
+    inicio TEXT,
+    fin TEXT
+);
+CREATE TABLE estadisticas_jornada (
+    jugador_id INTEGER NOT NULL,
+    jornada_id INTEGER NOT NULL,
+    partido_id INTEGER,
+    equipo_id INTEGER,
+    rival_id INTEGER,
+    local INTEGER,
+    goles_favor INTEGER,
+    goles_contra INTEGER,
+    puntos INTEGER,
+    valor_inicio INTEGER,
+    minutos INTEGER,
+    nota REAL,
+    estadisticas TEXT,
+    sin_datos INTEGER NOT NULL DEFAULT 0,
+    leido_en TEXT NOT NULL,
+    PRIMARY KEY (jugador_id, jornada_id)
+);
+CREATE INDEX idx_estadisticas_jornada_jornada ON estadisticas_jornada (jornada_id)
+"""
+
+MIGRACIONES: list[str] = [_MIGRACION_1, _MIGRACION_2, _MIGRACION_3, _MIGRACION_4]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
 _GOLES = {"goal", "penalty"}
@@ -494,7 +527,68 @@ class BaseDatos:
                     if p.equipo_jugo or p.jugo
                 ],
             )
+            self._con.executemany(
+                """
+                INSERT INTO jornadas (jornada_id, numero, inicio, fin)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(jornada_id) DO UPDATE SET
+                    numero = excluded.numero, inicio = excluded.inicio,
+                    fin = excluded.fin
+                """,
+                [
+                    (
+                        p.jornada_id,
+                        p.numero,
+                        _iso(p.inicio) if p.inicio else None,
+                        _iso(p.fin) if p.fin else None,
+                    )
+                    for p in detalle.puntos_jornadas
+                ],
+            )
             self._guardar_calendario(detalle)
+
+    def guardar_estadisticas(
+        self, est: EstadisticasJornada, leido_en: datetime
+    ) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO estadisticas_jornada
+                    (jugador_id, jornada_id, partido_id, equipo_id, rival_id, local,
+                     goles_favor, goles_contra, puntos, valor_inicio, minutos, nota,
+                     estadisticas, sin_datos, leido_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    partido_id = excluded.partido_id, equipo_id = excluded.equipo_id,
+                    rival_id = excluded.rival_id, local = excluded.local,
+                    goles_favor = excluded.goles_favor,
+                    goles_contra = excluded.goles_contra, puntos = excluded.puntos,
+                    valor_inicio = excluded.valor_inicio, minutos = excluded.minutos,
+                    nota = excluded.nota, estadisticas = excluded.estadisticas,
+                    sin_datos = 0, leido_en = excluded.leido_en
+                """,
+                (
+                    est.jugador_id, est.jornada_id, est.partido_id, est.equipo_id,
+                    est.rival_id, int(est.local), est.goles_favor, est.goles_contra,
+                    est.puntos, est.valor_inicio, est.minutos, est.nota,
+                    json.dumps(est.estadisticas, sort_keys=True), _iso(leido_en),
+                ),
+            )  # fmt: skip
+
+    def marcar_sin_estadisticas(
+        self, jugador_id: int, jornada_id: int, leido_en: datetime
+    ) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO estadisticas_jornada
+                    (jugador_id, jornada_id, minutos, sin_datos, leido_en)
+                VALUES (?, ?, 0, 1, ?)
+                ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    minutos = 0, sin_datos = 1, leido_en = excluded.leido_en
+                """,
+                (jugador_id, jornada_id, _iso(leido_en)),
+            )
 
     def _guardar_calendario(self, detalle: JugadorDetalle) -> None:
         """Partidos del equipo del jugador (también los futuros) y, si la ficha
@@ -942,6 +1036,62 @@ class BaseDatos:
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
         return nunca + [i for _, i in sorted(desfasadas, key=lambda d: d[0])]
+
+    def estadisticas_pendientes(
+        self, limite: int | None = None
+    ) -> list[tuple[int, int]]:
+        """Pares (jugador_id, jornada_id) en que jugó según `puntos_jornada` y de los
+        que aún no hay estadísticas (ni marca de "sin datos"). Primero los más
+        recientes: son los que más pesan en el motor."""
+        sql = (
+            "SELECT p.jugador_id, p.jornada_id FROM puntos_jornada p "
+            "LEFT JOIN estadisticas_jornada e "
+            "ON e.jugador_id = p.jugador_id AND e.jornada_id = p.jornada_id "
+            "WHERE p.jugo = 1 AND e.jugador_id IS NULL "
+            "ORDER BY p.jornada_id DESC, p.jugador_id"
+        )
+        params: tuple = ()
+        if limite is not None:
+            sql += " LIMIT ?"
+            params = (limite,)
+        return [
+            (f["jugador_id"], f["jornada_id"]) for f in self._con.execute(sql, params)
+        ]
+
+    def faltan_jornadas(self) -> bool:
+        return self._con.execute("SELECT 1 FROM jornadas LIMIT 1").fetchone() is None
+
+    def jugador_activo(self) -> int | None:
+        """Un jugador activo cualquiera (el de menor id), para bajar su ficha."""
+        fila = self._con.execute(
+            "SELECT MIN(id) FROM jugadores WHERE activo = 1"
+        ).fetchone()
+        return fila[0]
+
+    def estadisticas_de(self, jugador_id: int) -> list[EstadisticasJornada]:
+        filas = self._con.execute(
+            "SELECT * FROM estadisticas_jornada "
+            "WHERE jugador_id = ? AND sin_datos = 0 ORDER BY jornada_id",
+            (jugador_id,),
+        )
+        return [
+            EstadisticasJornada(
+                jugador_id=f["jugador_id"],
+                jornada_id=f["jornada_id"],
+                partido_id=f["partido_id"],
+                equipo_id=f["equipo_id"],
+                rival_id=f["rival_id"],
+                local=bool(f["local"]),
+                goles_favor=f["goles_favor"],
+                goles_contra=f["goles_contra"],
+                puntos=f["puntos"],
+                valor_inicio=f["valor_inicio"],
+                minutos=f["minutos"],
+                nota=f["nota"],
+                estadisticas=json.loads(f["estadisticas"]),
+            )
+            for f in filas
+        ]
 
     def equipos(self) -> list[EquipoLaLiga]:
         filas = self._con.execute(

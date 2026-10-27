@@ -22,6 +22,7 @@ from core.models import (
     POSICIONES,
     Alineacion,
     EquipoLaLiga,
+    EstadisticasJornada,
     EventoLiga,
     JugadorCatalogo,
     JugadorDetalle,
@@ -148,9 +149,18 @@ class MisterClient:
     # --- Peticiones -----------------------------------------------------------
 
     def _request(
-        self, metodo: str, ruta: str, datos: dict[str, Any] | None = None
-    ) -> requests.Response:
-        """Única salida a la red: pausa, tope, reintentos y errores."""
+        self,
+        metodo: str,
+        ruta: str,
+        datos: dict[str, Any] | None = None,
+        *,
+        sin_datos: tuple[int, ...] = (),
+    ) -> requests.Response | None:
+        """Única salida a la red: pausa, tope, reintentos y errores.
+
+        Los códigos de `sin_datos` son respuestas normales de "no hay nada que
+        dar" (sin reintentos): devuelven None en vez de ContratoRoto.
+        """
         fallo = ""
         for intento in range(self._reintentos + 1):
             if self._peticiones >= self._max_peticiones:
@@ -171,6 +181,8 @@ class MisterClient:
                 fallo = type(e).__name__
             else:
                 codigo = r.status_code
+                if codigo in sin_datos:
+                    return None
                 if codigo in (401, 403):
                     raise TokenCaducado(f"{ruta}: HTTP {codigo}")
                 if 300 <= codigo < 400:  # Mister manda al login
@@ -193,9 +205,12 @@ class MisterClient:
         datos: dict[str, Any] | None = None,
         *,
         admite_fin: bool = False,
+        sin_datos: tuple[int, ...] = (),
     ) -> Any:
         self._sesion()
-        r = self._request("POST", ruta, datos or {})
+        r = self._request("POST", ruta, datos or {}, sin_datos=sin_datos)
+        if r is None:
+            return None
         try:
             cuerpo = r.json()
         except ValueError as e:
@@ -248,6 +263,21 @@ class MisterClient:
             "/ajax/sw/players", {"post": "players", "id": jugador_id, "comments": 0}
         )
         return _con_contrato("ficha de jugador", _parsear_jugador, datos)
+
+    def get_estadisticas_jornada(
+        self, jugador_id: int, jornada_id: int
+    ) -> EstadisticasJornada | None:
+        """None si el jugador no jugó esa jornada (Mister responde HTTP 400)."""
+        datos = self._pedir_json(
+            "/ajax/player-gameweek",
+            {"id_gameweek": jornada_id, "id_player": jugador_id},
+            sin_datos=(400,),
+        )
+        if datos is None:
+            return None
+        return _con_contrato(
+            "estadísticas de jornada", _parsear_estadisticas_jornada, datos
+        )
 
     def get_todos_los_jugadores(self) -> list[JugadorCatalogo]:
         """Catálogo completo de LaLiga en Mister, paginando de 50 en 50."""
@@ -543,6 +573,37 @@ def _parsear_puntos_jornada(j: dict) -> PuntosJornada:
         rival_id=_id_o_none(j["rivalId"]),
         lesionado=bool(j["injury"]),
         inicio=_fecha_mister(j["startDate"]) if j.get("startDate") else None,
+        fin=_fecha_mister(j["endDate"]) if j.get("endDate") else None,
+    )
+
+
+def _parsear_estadisticas_jornada(datos: dict) -> EstadisticasJornada:
+    # `stats` llega como texto JSON; vacío o nulo si no hay detalle.
+    stats = json.loads(datos["stats"]) if datos["stats"] else {}
+    if not isinstance(stats, dict):
+        raise ValueError("`stats` no es un objeto")
+    nota = stats.get("rating")
+    if nota is None:
+        nota = datos["mainProvider"]["rating"]
+    local_id, visitante_id = int(datos["id_home"]), int(datos["id_away"])
+    equipo_id = int(datos["match_team_id"])
+    puntos, valor = datos["points"], datos["value"]
+    return EstadisticasJornada(
+        jugador_id=int(datos["id_player"]),
+        jornada_id=int(datos["id_gameweek"]),
+        partido_id=int(datos["id_match"]),
+        equipo_id=equipo_id,
+        rival_id=visitante_id if equipo_id == local_id else local_id,
+        local=equipo_id == local_id,
+        goles_favor=int(datos["goals_home" if equipo_id == local_id else "goals_away"]),
+        goles_contra=int(
+            datos["goals_away" if equipo_id == local_id else "goals_home"]
+        ),
+        puntos=None if puntos is None else int(puntos),
+        valor_inicio=None if valor is None else _euros(valor),
+        minutos=int(stats.get("minutesPlayed") or 0),
+        nota=None if nota is None else float(nota),
+        estadisticas=stats,
     )
 
 

@@ -40,10 +40,12 @@ def _ahora() -> datetime:
 class ResumenBackfill:
     descargados: int
     pendientes: int
+    estadisticas: int = 0
+    estadisticas_pendientes: int = 0
 
     @property
     def completo(self) -> bool:
-        return self.pendientes == 0
+        return self.pendientes == 0 and self.estadisticas_pendientes == 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +60,8 @@ class ResumenRecogida:
     completo: bool
     estados_externos: int = 0
     alineaciones_externas: int = 0
+    estadisticas: int = 0
+    estadisticas_pendientes: int = 0
     sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
     fuentes_caidas: tuple[str, ...] = ()
 
@@ -78,7 +82,57 @@ def backfill(
     catalogo = _guardar_catalogo(cliente, bd, ahora)
     pendientes = bd.fichas_pendientes(catalogo)
     descargados, _ = _descargar_fichas(cliente, bd, pendientes, ahora)
-    return ResumenBackfill(descargados, len(pendientes) - descargados)
+    _asegurar_jornadas(cliente, bd, ahora)
+    pares = bd.estadisticas_pendientes()
+    estadisticas, _ = _descargar_estadisticas(cliente, bd, pares, ahora)
+    return ResumenBackfill(
+        descargados,
+        len(pendientes) - descargados,
+        estadisticas,
+        len(pares) - estadisticas,
+    )
+
+
+def _asegurar_jornadas(cliente, bd: BaseDatos, ahora: Callable[[], datetime]) -> None:
+    """Si falta la tabla `jornadas`, una ficha cualquiera la rellena."""
+    if not bd.faltan_jornadas():
+        return
+    jugador_id = bd.jugador_activo()
+    if jugador_id is not None:
+        _descargar_fichas(cliente, bd, [jugador_id], ahora)
+
+
+def _descargar_estadisticas(
+    cliente, bd: BaseDatos, pares: list[tuple[int, int]], ahora: Callable[[], datetime]
+) -> tuple[int, bool]:
+    """Baja y guarda estadísticas por jornada. Devuelve (descargadas, sin incidencias).
+
+    Mister responde 400 si no jugó: se anota para no volver a pedirlo.
+    """
+    descargadas, sin_incidencias = 0, True
+    for jugador_id, jornada_id in pares:
+        try:
+            est = cliente.get_estadisticas_jornada(jugador_id, jornada_id)
+        except ContratoRoto as e:
+            log.warning(
+                "estadísticas de %d en %d ilegibles, se saltan: %s",
+                jugador_id,
+                jornada_id,
+                e,
+            )
+            sin_incidencias = False
+            continue
+        except (LimitePeticiones, MisterNoDisponible) as e:
+            log.warning(
+                "estadísticas interrumpidas (%s): se reanudarán", type(e).__name__
+            )
+            return descargadas, False
+        if est is None:
+            bd.marcar_sin_estadisticas(jugador_id, jornada_id, ahora())
+        else:
+            bd.guardar_estadisticas(est, ahora())
+        descargadas += 1
+    return descargadas, sin_incidencias
 
 
 def _descargar_fichas(
@@ -173,6 +227,11 @@ def recoger(
     lote = por_actualizar[: max(0, max_fichas - de_calendario)]
     fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)
 
+    _asegurar_jornadas(cliente, bd, ahora)
+    pares = bd.estadisticas_pendientes()
+    lote_estadisticas = pares[: config["recogida"]["max_estadisticas"]]
+    estadisticas, _ = _descargar_estadisticas(cliente, bd, lote_estadisticas, ahora)
+
     externo = _recoger_fuentes_externas(bd, config, ahora, ruta_mapeo_manual)
     return ResumenRecogida(
         jugadores=len(catalogo),
@@ -183,6 +242,8 @@ def recoger(
         fichas=de_calendario + fichas,
         fichas_pendientes=len(por_actualizar) - fichas,
         completo=completo and limpio,
+        estadisticas=estadisticas,
+        estadisticas_pendientes=len(pares) - estadisticas,
         **externo,
     )
 
