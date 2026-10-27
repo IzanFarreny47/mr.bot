@@ -160,14 +160,17 @@ def _descargar_fichas(
 
 
 def _descargar_calendario(
-    cliente, bd: BaseDatos, ahora: Callable[[], datetime]
+    cliente, bd: BaseDatos, ahora: Callable[[], datetime], limite: int
 ) -> tuple[int, bool]:
-    """Un equipo sin partidos futuros en el calendario se completa con la ficha de
-    uno de sus jugadores (la ficha trae todas las jornadas de su equipo)."""
+    """Un equipo con el calendario incompleto se completa con la ficha de uno de
+    sus jugadores (la ficha trae todas las jornadas de su equipo). Como mucho
+    `limite` fichas; el resto, en la siguiente ejecución."""
     desde = (bd.ultima_jornada_jugada() or 0) + 1
     por_equipo = bd.jugadores_por_equipo()
     descargadas, sin_incidencias = 0, True
     for equipo_id in bd.equipos_sin_calendario(desde):
+        if descargadas >= limite:
+            return descargadas, False
         if equipo_id not in bd.equipos_sin_calendario(desde):
             continue  # la ficha de otro equipo ya trajo su partido (el rival)
         for jugador_id, _ in por_equipo.get(equipo_id, [])[:FICHAS_POR_EQUIPO]:
@@ -222,7 +225,7 @@ def recoger(
 
     # El calendario y las fichas comparten el tope de fichas por ejecución.
     max_fichas = config["recogida"]["max_fichas"]
-    de_calendario, completo = _descargar_calendario(cliente, bd, ahora)
+    de_calendario, completo = _descargar_calendario(cliente, bd, ahora, max_fichas)
     por_actualizar = bd.fichas_pendientes(catalogo)
     lote = por_actualizar[: max(0, max_fichas - de_calendario)]
     fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)

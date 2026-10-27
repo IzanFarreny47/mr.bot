@@ -643,6 +643,9 @@ def test_equipos_sin_calendario_solo_activos_y_desde_la_jornada(bd):
     assert bd.equipos_sin_calendario(0) == [3, 7, 48]
     bd.guardar_ficha(ficha, T0)
     assert bd.equipos_sin_calendario(4052) == [7]
+    # Desde J10 hay dos jornadas: el Alavés (48) solo tiene la que aportó la ficha
+    # de su rival (el próximo partido), así que sigue incompleto.
+    assert bd.equipos_sin_calendario(4051) == [7, 48]
     assert bd.equipos_sin_calendario(4053) == [3, 7, 48]
     assert bd.ultima_jornada_jugada() == 4051
 

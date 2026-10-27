@@ -1129,11 +1129,19 @@ class BaseDatos:
         return por_equipo
 
     def equipos_sin_calendario(self, desde_jornada_id: int) -> list[int]:
-        """Equipos activos sin ningún partido en la jornada dada o posteriores."""
+        """Equipos activos a los que les falta alguna jornada desde la dada.
+
+        No basta con una fila: la ficha del rival solo aporta el próximo partido.
+        Sin la tabla `jornadas` rellena, basta con que tenga alguna.
+        """
+        total = self._con.execute(
+            "SELECT COUNT(*) FROM jornadas WHERE jornada_id >= ?", (desde_jornada_id,)
+        ).fetchone()[0]
         filas = self._con.execute(
-            "SELECT id FROM equipos_laliga WHERE activo = 1 AND id NOT IN "
-            "(SELECT equipo_id FROM calendario WHERE jornada_id >= ?) ORDER BY id",
-            (desde_jornada_id,),
+            "SELECT e.id FROM equipos_laliga e LEFT JOIN calendario c "
+            "ON c.equipo_id = e.id AND c.jornada_id >= ? WHERE e.activo = 1 "
+            "GROUP BY e.id HAVING COUNT(c.jornada_id) < ? ORDER BY e.id",
+            (desde_jornada_id, max(total, 1)),
         )
         return [f["id"] for f in filas]
 
