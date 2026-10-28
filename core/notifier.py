@@ -43,23 +43,44 @@ class Aviso:
     urgente: bool = True
 
 
+def _bloques(texto: str) -> list[str]:
+    """Las líneas de `texto`, con cada <blockquote>...</blockquote> de varias líneas
+    unido en un solo bloque."""
+    bloques: list[str] = []
+    abierto: list[str] | None = None
+    for linea in texto.split("\n"):
+        if abierto is not None:
+            abierto.append(linea)
+            if "</blockquote>" in linea:
+                bloques.append("\n".join(abierto))
+                abierto = None
+        elif "<blockquote" in linea and "</blockquote>" not in linea:
+            abierto = [linea]
+        else:
+            bloques.append(linea)
+    if abierto is not None:
+        bloques += abierto
+    return bloques
+
+
 def trocear(texto: str, limite: int = LIMITE) -> list[str]:
     """Parte `texto` en trozos de `limite` caracteres como mucho, por líneas, para no
-    cortar una etiqueta HTML (las plantillas no las abren en una línea y las cierran
-    en otra). Solo una línea más larga que el límite se corta por la mitad."""
+    cortar una etiqueta HTML: las plantillas cierran cada etiqueta en la línea en que
+    la abren, salvo los <blockquote>, que van enteros en un trozo. Solo lo que no cabe
+    en un trozo (una línea o un bloque enorme) se corta por la mitad."""
     trozos: list[str] = []
     actual = ""
-    for linea in texto.split("\n"):
-        while len(linea) > limite:
+    for bloque in _bloques(texto):
+        while len(bloque) > limite:
             if actual:
                 trozos.append(actual)
                 actual = ""
-            trozos.append(linea[:limite])
-            linea = linea[limite:]
-        candidato = f"{actual}\n{linea}" if actual else linea
+            trozos.append(bloque[:limite])
+            bloque = bloque[limite:]
+        candidato = f"{actual}\n{bloque}" if actual else bloque
         if len(candidato) > limite:
             trozos.append(actual)
-            candidato = linea
+            candidato = bloque
         actual = candidato
     if actual.strip():
         trozos.append(actual)

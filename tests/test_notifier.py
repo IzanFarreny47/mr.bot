@@ -159,3 +159,10 @@ def test_un_aviso_que_falla_al_enviarse_se_intenta_otra_vez(bd):
     with pytest.raises(ErrorTelegram):
         notifier(_Sesion(respuesta)).avisar(bd, Aviso("bajas", "x", [1]))
     assert bd.firma_aviso("bajas") is None
+
+
+def test_trocear_no_parte_un_bloque_plegable():
+    plegable = "<blockquote expandable><b>Por qué</b>\n" + "\n".join(["p" * 9] * 3)
+    plegable += "</blockquote>"
+    trozos = trocear("a" * 20 + "\n" + plegable, limite=100)  # el bloque mide 80
+    assert trozos == ["a" * 20, plegable]

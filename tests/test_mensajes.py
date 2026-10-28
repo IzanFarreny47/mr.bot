@@ -15,6 +15,7 @@ from tests.builders import (
 )
 
 CONFIG = {**CONFIG_MOTOR, "notificaciones": {"max_pujas": 5}}
+TITULO = "━━━━━━ {} <b>{}</b> ━━━━━━"
 
 
 def _claves(avisos):
@@ -32,61 +33,68 @@ def _lesion(jid, vuelta=None):
     }
 
 
-def test_informe_empieza_por_lo_que_hay_que_hacer():
+def test_informe_con_secciones_y_la_cifra_delante():
     r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
     texto = mensajes.informe(r, CONFIG)
-    assert texto.startswith("📊 <b>Mister · dom 18/10</b> · jornada 8")
-    assert "💶 Saldo 30M → " in texto
-    assert texto.index("✅ <b>Qué hacer hoy</b>") < texto.index("🧩 <b>Once")
-    assert "1. 🛒 Puja <b>" in texto and "</b> por <b>Fichable</b> (DEL)" in texto
-    assert "    <i>Sale por " in texto
+    assert texto.startswith("⚽ <b>MISTER · DOM 18/10 · JORNADA 8</b>\n💶 30M ➜ ")
+    assert TITULO.format("🛒", "FICHAJES") in texto
+    assert "</b> ➜ Fichable <i>DEL</i>" in texto
+    assert texto.index("FICHAJES") < texto.index("🧩 <b>ONCE ")
+    assert "<blockquote expandable><b>🔎 Por qué</b>\n<b>Fichable</b>: sale por " in (
+        texto
+    )
     assert all(len(t) <= 4096 for t in trocear(texto))
 
 
 def test_informe_limita_las_pujas():
     r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
     texto = mensajes.informe(r, {**CONFIG, "notificaciones": {"max_pujas": 0}})
-    assert "<b>Fichable</b>" not in texto
-    assert "… y 1 pujas más" in texto
+    assert "➜ Fichable" not in texto
+    assert "… y 1 más, menos claras" in texto
 
 
 def test_informe_sin_pujas_dice_hoy_no_pujes_con_el_motivo():
     texto = mensajes.informe(motor(), CONFIG)
-    assert "🛒 Hoy no pujes" in texto
+    assert "Hoy no pujes: <i>" in texto
 
 
 def test_informe_sin_datos_solo_da_el_motivo():
     r = motor(sit=situacion_motor(datos_leidos_en=None))
     texto = mensajes.informe(r, CONFIG)
-    assert "Qué hacer hoy" not in texto
+    assert "━━" not in texto
     assert "• " in texto
     assert mensajes.avisos(r) == []
 
 
-def test_once_por_lineas_con_el_capitan():
+def test_once_con_capitan_a_la_vista_y_completo_plegado():
     texto = mensajes.informe(motor(), CONFIG)
-    assert "🧩 <b>Once " in texto and " pts esperados" in texto
-    assert "<code>POR</code> " in texto
-    assert "(C x3)</b>" in texto
+    assert "Capitán <b>" in texto and "(x3) · " in texto and " pts esperados" in texto
+    assert "<blockquote expandable><b>🧩 Once completo</b>\n<code>POR</code> " in texto
+    assert " (C)" in texto
 
 
-def test_saldo_negativo_es_la_primera_accion():
+def test_saldo_negativo_va_en_urgente():
     sit = situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000)
     r = motor(sit=sit)
     texto = mensajes.informe(r, CONFIG)
-    assert "1. 🚨 Vende " in texto and "para no empezar la jornada en negativo" in texto
-    assert "URGENTE" not in texto  # no se repite en los avisos
+    assert TITULO.format("🚨", "URGENTE") in texto
+    assert "➜ no empieces en negativo" in texto
+    assert "<b>Saldo</b>: empezarías con -1M" in texto
+    assert "URGENTE:" not in texto  # el aviso del motor no se repite
     aviso = _claves(mensajes.avisos(r))["saldo"]
     assert aviso.urgente and aviso.texto.startswith("🚨 <b>Saldo negativo</b>")
-    assert "-1M" in aviso.texto
     assert aviso.firma[0] == 8
 
 
-def test_blindar_y_clausular_en_acciones_y_avisos():
+def test_blindar_y_clausular():
     r = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
-    texto = mensajes.informe(r, CONFIG)
-    assert "🚨 Sube la cláusula de <b>Jugador 14</b> a " in texto
-    assert "💰 Clausula a <b>Fichable</b> (Rival) por 4,5M" in texto
+    texto = mensajes.informe(
+        r, {**CONFIG_CLAUSULAS, "notificaciones": {"max_pujas": 5}}
+    )
+    assert "Blinda a <b>14</b> ➜ " in texto
+    assert "de que te lo roben en 7 días; subiéndola, " in texto
+    assert TITULO.format("💰", "CLAUSULAZOS") in texto
+    assert "<b>4,5M</b> ➜ Fichable <i>(de Rival)</i>" in texto
     avisos = _claves(mensajes.avisos(r))
     assert avisos["blindar"].urgente and avisos["blindar"].firma == [14]
     assert not avisos["clausulazos"].urgente
@@ -99,20 +107,20 @@ def test_sin_problemas_los_avisos_se_dan_por_resueltos():
     assert all(a.firma is None for a in avisos.values())
 
 
-def test_bajas_de_mi_plantilla_en_avisos():
+def test_bajas_de_mi_plantilla_plegadas_en_avisos():
     r = motor(mini_liga(estados=[_lesion(1, "2 semanas"), _lesion(13)]))
     texto = mensajes.informe(r, CONFIG)
-    assert "⚠️ <b>Avisos</b>" in texto
+    assert "<blockquote expandable><b>⚠️ Avisos (" in texto
     assert "lesionado · 2 semanas" in texto
     aviso = _claves(mensajes.avisos(r))["bajas"]
     assert aviso.texto.startswith("🚨 <b>Bajas en tu plantilla</b>")
     assert aviso.firma == [[1, "lesion"], [13, "lesion"]]
 
 
-def test_los_nombres_se_escapan():
+def test_los_nombres_van_por_el_apellido_y_escapados():
     r = motor()
-    r.inputs["jugadores"][r.once.capitan_id]["nombre"] = "A<b>&"
-    assert "A&lt;b&gt;&amp;" in mensajes.informe(r, CONFIG)
+    r.inputs["jugadores"][r.once.capitan_id]["nombre"] = "Nombre A<b>&"
+    assert "Capitán <b>A&lt;b&gt;&amp;</b>" in mensajes.informe(r, CONFIG)
 
 
 def test_acortar_los_importes_de_un_texto():

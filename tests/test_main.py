@@ -390,7 +390,7 @@ def test_recomendar_por_telegram_manda_un_solo_informe_y_anota_los_avisos(
     _orden_telegram(monkeypatch, tmp_path, previsto, notifier)
     assert main.main(["recomendar", "--telegram"]) == 0
     ((texto, urgente),) = notifier.enviados
-    assert texto.startswith("📊") and "🚨 Sube la cláusula" in texto
+    assert texto.startswith("⚽") and "Blinda a <b>14</b>" in texto
     assert urgente  # trae un aviso urgente nuevo
     assert "Informe enviado por Telegram" in capsys.readouterr().out
 
