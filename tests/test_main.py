@@ -337,3 +337,85 @@ def test_recomendar_guarda_las_recomendaciones_de_clausula(bd, monkeypatch):
         "ORDER BY accion"
     ).fetchall()
     assert [tuple(f) for f in filas] == [("blindar", 14), ("clausular", 16)]
+
+
+# --- Telegram -------------------------------------------------------------------------
+
+
+class NotifierFalso:
+    def __init__(self, falla=False):
+        self.enviados: list[tuple[str, bool]] = []
+        self.falla = falla
+
+    def enviar(self, texto, *, urgente=False):
+        if self.falla:
+            raise main.ErrorTelegram("Telegram rechaza el mensaje: chat not found")
+        self.enviados.append((texto, urgente))
+        return 1
+
+    def avisar(self, bd, aviso):
+        if aviso.firma is None:
+            return False
+        self.enviar(aviso.texto, urgente=aviso.urgente)
+        return True
+
+
+CONFIG_TELEGRAM = {
+    **CONFIG_MOTOR,
+    "notificaciones": {"silencio_nocturno": ["00:00", "08:00"], "max_pujas": 5},
+}
+
+
+def _orden_telegram(monkeypatch, tmp_path, previsto, notifier):
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_TELEGRAM)
+    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(main.Notifier, "desde_entorno", lambda config: notifier)
+
+
+def test_recomendar_por_telegram_manda_informe_alineacion_y_avisos(
+    monkeypatch, tmp_path, capsys
+):
+    previsto = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
+    notifier = NotifierFalso()
+    _orden_telegram(monkeypatch, tmp_path, previsto, notifier)
+    assert main.main(["recomendar", "--telegram"]) == 0
+    textos = [t for t, _ in notifier.enviados]
+    assert textos[0].startswith("📊")
+    assert textos[1].startswith("🧩")
+    assert any(t.startswith("🚨 <b>Cláusulas en riesgo") for t in textos)
+    assert any(t.startswith("💰") for t in textos)
+    assert "Informe enviado por Telegram" in capsys.readouterr().out
+
+
+def test_recomendar_por_telegram_sin_configurar_avisa(monkeypatch, tmp_path, capsys):
+    _orden_telegram(monkeypatch, tmp_path, motor(), None)
+    assert main.main(["recomendar", "--telegram"]) == 1
+    assert "TELEGRAM_BOT_TOKEN" in capsys.readouterr().err
+
+
+def test_recomendar_por_telegram_si_falla_lo_dice(monkeypatch, tmp_path, capsys):
+    _orden_telegram(monkeypatch, tmp_path, motor(), NotifierFalso(falla=True))
+    assert main.main(["recomendar", "--telegram"]) == 1
+    assert "chat not found" in capsys.readouterr().err
+
+
+def test_telegram_solo_con_recomendar(capsys):
+    with pytest.raises(SystemExit):
+        main.main(["rivales", "--telegram"])
+    assert "--telegram solo sirve con recomendar" in capsys.readouterr().err
+
+
+def test_un_error_de_la_orden_se_avisa_y_al_arreglarse_se_olvida(bd):
+    notifier = NotifierFalso()
+    main._avisar_error(notifier, bd, "recoger", "TokenCaducado: caducado")
+    assert notifier.enviados[0][0].startswith("⚠️ <b>Error del bot</b>")
+    assert notifier.enviados[0][1] is True
+    main._avisar_error(notifier, bd, "recoger", None)
+    assert len(notifier.enviados) == 1
+    main._avisar_error(None, bd, "recoger", "otro")  # sin Telegram no pasa nada
+
+
+def test_si_telegram_falla_al_avisar_del_error_no_tapa_la_orden(bd):
+    main._avisar_error(NotifierFalso(falla=True), bd, "recoger", "error")

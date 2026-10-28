@@ -7,3 +7,10 @@ from core.database import BaseDatos
 def bd():
     with BaseDatos(":memory:") as base:
         yield base
+
+
+@pytest.fixture(autouse=True)
+def _sin_telegram(monkeypatch):
+    """Ningún test manda mensajes de verdad aunque el .env tenga Telegram."""
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)

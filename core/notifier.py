@@ -1,0 +1,167 @@
+"""Envío de mensajes por Telegram (Bot API con `requests`): troceado, silencio nocturno
+y avisos sin repetir. No sabe nada del motor: recibe textos ya hechos, en el HTML de
+Telegram (`logic/mensajes.py`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import requests
+
+from core.tiempo import MADRID
+
+if TYPE_CHECKING:
+    from core.database import BaseDatos
+
+log = logging.getLogger(__name__)
+
+LIMITE = 4096  # caracteres por mensaje que admite Telegram
+_URL = "https://api.telegram.org/bot{token}/sendMessage"
+
+
+class ErrorTelegram(Exception):
+    """Telegram no ha aceptado el mensaje. Nunca lleva el token en el texto."""
+
+
+@dataclass(frozen=True, slots=True)
+class Aviso:
+    """Un aviso que no se repite: se manda solo si su `firma` (lo que lo motiva)
+    cambia desde el último envío de su `clave`. Sin firma, la situación ya no se da
+    y se olvida el envío anterior: si vuelve, se avisa otra vez."""
+
+    clave: str
+    texto: str = ""
+    firma: Any = None
+    urgente: bool = True
+
+
+def trocear(texto: str, limite: int = LIMITE) -> list[str]:
+    """Parte `texto` en trozos de `limite` caracteres como mucho, por líneas, para no
+    cortar una etiqueta HTML (las plantillas no las abren en una línea y las cierran
+    en otra). Solo una línea más larga que el límite se corta por la mitad."""
+    trozos: list[str] = []
+    actual = ""
+    for linea in texto.split("\n"):
+        while len(linea) > limite:
+            if actual:
+                trozos.append(actual)
+                actual = ""
+            trozos.append(linea[:limite])
+            linea = linea[limite:]
+        candidato = f"{actual}\n{linea}" if actual else linea
+        if len(candidato) > limite:
+            trozos.append(actual)
+            candidato = linea
+        actual = candidato
+    if actual.strip():
+        trozos.append(actual)
+    return trozos
+
+
+def en_silencio(momento: datetime, ventana: list[str] | tuple[str, str]) -> bool:
+    """Si `momento` (con zona) cae en la ventana ["HH:MM", "HH:MM"] de Madrid. La
+    ventana puede cruzar la medianoche (["23:00", "08:00"])."""
+    hora = momento.astimezone(MADRID).strftime("%H:%M")
+    inicio, fin = ventana
+    if inicio <= fin:
+        return inicio <= hora < fin
+    return hora >= inicio or hora < fin
+
+
+def _hash(firma: Any) -> str:
+    texto = json.dumps(firma, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+class Notifier:
+    """Manda mensajes al chat de `TELEGRAM_CHAT_ID`. Los urgentes suenan siempre; los
+    informes, en la ventana de silencio nocturno, llegan sin sonido."""
+
+    def __init__(
+        self,
+        token: str,
+        chat_id: str,
+        silencio: list[str] | tuple[str, str] = ("00:00", "08:00"),
+        *,
+        pausa_s: float = 1.0,
+        sesion: requests.Session | None = None,
+        dormir: Callable[[float], None] = time.sleep,
+        ahora: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._token = token
+        self._chat_id = chat_id
+        self._silencio = silencio
+        self._pausa_s = pausa_s  # Telegram admite ~1 mensaje por segundo en un chat
+        self._sesion = sesion or requests.Session()
+        self._dormir = dormir
+        self._ahora = ahora
+        self._enviados = 0
+
+    @classmethod
+    def desde_entorno(cls, config: dict, **kwargs: Any) -> Notifier | None:
+        """Con TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el entorno (.env); si falta
+        alguno, None: el bot funciona igual, sin mandar nada."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat_id:
+            return None
+        silencio = config["notificaciones"]["silencio_nocturno"]
+        return cls(token, chat_id, silencio, **kwargs)
+
+    def enviar(self, texto: str, *, urgente: bool = False) -> int:
+        """Manda `texto` (HTML de Telegram) troceado si hace falta. Devuelve cuántos
+        mensajes ha mandado."""
+        sin_sonido = not urgente and en_silencio(self._ahora(), self._silencio)
+        trozos = trocear(texto)
+        for trozo in trozos:
+            if self._enviados:
+                self._dormir(self._pausa_s)
+            self._post(trozo, sin_sonido)
+            self._enviados += 1
+        return len(trozos)
+
+    def avisar(self, bd: BaseDatos, aviso: Aviso) -> bool:
+        """Manda `aviso` si ha cambiado desde la última vez; devuelve si lo ha hecho."""
+        if aviso.firma is None:
+            bd.borrar_aviso(aviso.clave)
+            return False
+        firma = _hash(aviso.firma)
+        if bd.firma_aviso(aviso.clave) == firma:
+            log.info("Aviso %s sin cambios: no se repite", aviso.clave)
+            return False
+        self.enviar(aviso.texto, urgente=aviso.urgente)
+        bd.guardar_aviso(aviso.clave, firma, self._ahora())
+        return True
+
+    def _post(self, texto: str, sin_sonido: bool) -> None:
+        datos = {
+            "chat_id": self._chat_id,
+            "text": texto,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "disable_notification": sin_sonido,
+        }
+        try:
+            r = self._sesion.post(
+                _URL.format(token=self._token), data=datos, timeout=20
+            )
+        except requests.RequestException as e:
+            # El texto de la excepción lleva la URL, y la URL el token: no se copia.
+            raise ErrorTelegram(
+                f"Sin conexión con Telegram ({type(e).__name__})"
+            ) from None
+        try:
+            respuesta = r.json()
+        except ValueError:
+            respuesta = {}
+        if r.status_code != 200 or not respuesta.get("ok"):
+            descripcion = respuesta.get("description", f"HTTP {r.status_code}")
+            raise ErrorTelegram(f"Telegram rechaza el mensaje: {descripcion}")

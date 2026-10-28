@@ -1,6 +1,7 @@
 """Línea de órdenes del bot: `python main.py backfill` (fichas y estadísticas por
 jornada; se reanuda si se corta), `python main.py recoger` y `python main.py recomendar`
-(motor de recomendaciones sobre lo ya guardado; no usa la red) y
+(motor de recomendaciones sobre lo ya guardado; no usa la red; con --telegram manda
+el informe, la alineación y los avisos por Telegram) y
 `python main.py vender <importe>` (plan de venta para llegar a un saldo) y
 `python main.py rivales` (ficha de cada rival: sobreprecio, actividad y necesidades)."""
 
@@ -19,8 +20,10 @@ from dotenv import load_dotenv
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
+from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.paths import RAIZ, ruta_bd
 from core.recogida import backfill, recoger
+from logic import mensajes
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
 from logic.recommender import ResultadoMotor, ejecutar_motor
@@ -29,6 +32,10 @@ from logic.tipos import Recomendacion
 
 MENSAJE_SIN_TOKEN = (
     "Falta MISTER_REFRESH_TOKEN: copia la cookie refresh-token de Mister en .env"
+)
+MENSAJE_SIN_TELEGRAM = (
+    "Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID en .env "
+    "(python scripts/configurar_telegram.py)"
 )
 MENSAJE_TOKEN_CADUCADO = (
     "La sesión de Mister ha caducado: copia otra vez la cookie refresh-token "
@@ -406,6 +413,45 @@ def _informe_sin_red(
     return 0
 
 
+def enviar_telegram(
+    resultado: ResultadoMotor, config: dict, bd: BaseDatos, notifier: Notifier
+) -> None:
+    """Informe de mercado y alineación siempre; los avisos, solo si han cambiado."""
+    notifier.enviar(mensajes.informe_mercado(resultado, config))
+    texto = mensajes.alineacion(resultado)
+    if texto is not None:
+        notifier.enviar(texto)
+    for aviso in mensajes.avisos(resultado):
+        notifier.avisar(bd, aviso)
+
+
+def _recomendar_telegram(notifier: Notifier) -> int:
+    config = cargar_config()
+    with BaseDatos(ruta_bd()) as bd:
+        resultado = recomendar(config, bd, datetime.now(UTC))
+        try:
+            enviar_telegram(resultado, config, bd, notifier)
+        except ErrorTelegram as e:
+            print(e, file=sys.stderr)
+            return 1
+    print("Informe enviado por Telegram")
+    return 0
+
+
+def _avisar_error(
+    notifier: Notifier | None, bd: BaseDatos, orden: str, error: str | None
+) -> None:
+    """Avisa por Telegram si la orden ha fallado y olvida el aviso si ha ido bien.
+    Un fallo de Telegram no tapa el de la orden: solo se anota."""
+    if notifier is None:
+        return
+    aviso = mensajes.error_bot(orden, error) if error else Aviso(f"error:{orden}")
+    try:
+        notifier.avisar(bd, aviso)
+    except ErrorTelegram as e:
+        logging.getLogger(__name__).warning("No se pudo avisar del error: %s", e)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="main.py", description=__doc__)
     parser.add_argument(
@@ -413,6 +459,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "importe", nargs="?", type=int, help="saldo a conseguir (€), solo para vender"
+    )
+    parser.add_argument(
+        "--telegram",
+        action="store_true",
+        help="recomendar: manda el informe por Telegram en vez de mostrarlo",
     )
     args = parser.parse_args(argv)
     if args.comando == "vender" and (args.importe is None or args.importe <= 0):
@@ -422,6 +473,14 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     load_dotenv(RAIZ / ".env")  # DATA_DIR y, para las demás órdenes, el token
+    notifier = Notifier.desde_entorno(cargar_config())
+    if args.telegram:
+        if args.comando != "recomendar":
+            parser.error("--telegram solo sirve con recomendar")
+        if notifier is None:
+            print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
+            return 1
+        return _recomendar_telegram(notifier)
     if args.comando == "recomendar":
         return _informe_sin_red(recomendar, texto_resultado)
     if args.comando == "rivales":
@@ -463,6 +522,7 @@ def main(argv: list[str] | None = None) -> int:
             bd.terminar_ejecucion(
                 ejecucion, datetime.now(UTC), estado, cliente.peticiones, error
             )
+            _avisar_error(notifier, bd, args.comando, error)
         if codigo == 0:
             print(resumen)
         else:
