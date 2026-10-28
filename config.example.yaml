@@ -200,4 +200,5 @@ horarios:
   prejornada_horas_antes: [24, 2]
 
 notificaciones:
-  silencio_nocturno: ["00:00", "08:00"]
+  silencio_nocturno: ["00:00", "08:00"]   # los informes llegan sin sonido; los urgentes, siempre con sonido
+  max_pujas: 5                           # pujas que salen en el informe de Telegram

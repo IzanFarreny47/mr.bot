@@ -159,6 +159,7 @@ def _inputs(
     distancia: int | None,
     perfiles: dict[int, PerfilJugador],
     nombres: dict[int, str],
+    features: Features,
 ) -> dict:
     return {
         "fecha_corte": fecha_corte.isoformat(timespec="seconds"),
@@ -184,6 +185,8 @@ def _inputs(
                 "valor": p.valor,
                 "valor_inicio": p.valor_inicio,
                 "confianza": p.confianza,
+                "estado": features.jugadores[jid].estado_externo,
+                "vuelta": features.jugadores[jid].vuelta_externa,
             }
             for jid, p in perfiles.items()
         },
@@ -456,7 +459,7 @@ def _ejecutar_motor(
     perfil = _constructor_perfiles(modelos, dias, config)
     perfiles, nombres, senales, alertas = _perfiles(situacion, modelos, perfil)
 
-    inputs = _inputs(fecha_corte, situacion, precio, distancia, perfiles, nombres)
+    inputs = _inputs(fecha_corte, situacion, precio, distancia, perfiles, nombres, hoy)
     validos, descartes = _elegir_once(perfiles, modelos.disp, config)
     alertas += descartes
     if not validos:

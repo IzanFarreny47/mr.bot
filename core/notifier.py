@@ -1,0 +1,232 @@
+"""Envío de mensajes por Telegram (Bot API con `requests`): troceado, silencio nocturno
+y avisos sin repetir. No sabe nada del motor: recibe textos ya hechos, en el HTML de
+Telegram (`logic/mensajes.py`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import requests
+
+from core.tiempo import MADRID
+
+if TYPE_CHECKING:
+    from core.database import BaseDatos
+
+log = logging.getLogger(__name__)
+
+LIMITE = 4096  # caracteres por mensaje que admite Telegram
+_URL = "https://api.telegram.org/bot{token}/sendMessage"
+
+
+class ErrorTelegram(Exception):
+    """Telegram no ha aceptado el mensaje. Nunca lleva el token en el texto.
+    `enviados`: trozos del mismo texto que sí llegaron antes del fallo."""
+
+    enviados: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Aviso:
+    """Un aviso que no se repite: se manda solo si su `firma` (lo que lo motiva)
+    cambia desde el último envío de su `clave`. Sin firma, la situación ya no se da
+    y se olvida el envío anterior: si vuelve, se avisa otra vez."""
+
+    clave: str
+    texto: str = ""
+    firma: Any = None
+    urgente: bool = True
+
+
+def _bloques(texto: str) -> list[str]:
+    """Las líneas de `texto`, con cada <blockquote>...</blockquote> de varias líneas
+    unido en un solo bloque."""
+    bloques: list[str] = []
+    abierto: list[str] | None = None
+    for linea in texto.split("\n"):
+        if abierto is not None:
+            abierto.append(linea)
+            if "</blockquote>" in linea:
+                bloques.append("\n".join(abierto))
+                abierto = None
+        elif "<blockquote" in linea and "</blockquote>" not in linea:
+            abierto = [linea]
+        else:
+            bloques.append(linea)
+    if abierto is not None:
+        bloques += abierto
+    return bloques
+
+
+def _partir_plegable(bloque: str, limite: int) -> list[str]:
+    """Un <blockquote> más largo que `limite`, en varios que caben, por líneas y
+    cerrado cada uno."""
+    apertura = bloque[: bloque.index(">") + 1]
+    cierre = "</blockquote>"
+    interior = bloque[len(apertura) : -len(cierre)].split("\n")
+    sitio = limite - len(apertura) - len(cierre)
+    partes: list[list[str]] = [[]]
+    for linea in interior:
+        if partes[-1] and len("\n".join([*partes[-1], linea])) > sitio:
+            partes.append([])
+        partes[-1].append(linea)
+    return [apertura + "\n".join(p) + cierre for p in partes]
+
+
+def trocear(texto: str, limite: int = LIMITE) -> list[str]:
+    """Parte `texto` en trozos de `limite` caracteres como mucho, por líneas, para no
+    cortar una etiqueta HTML: las plantillas cierran cada etiqueta en la línea en que
+    la abren, salvo los <blockquote>, que van enteros en un trozo (y si no caben, en
+    varios bloques cerrados). Solo una línea que no cabe sola se corta por la mitad."""
+    trozos: list[str] = []
+    actual = ""
+    bloques = [
+        parte
+        for bloque in _bloques(texto)
+        for parte in (
+            _partir_plegable(bloque, limite)
+            if len(bloque) > limite and bloque.startswith("<blockquote")
+            else [bloque]
+        )
+    ]
+    for bloque in bloques:
+        while len(bloque) > limite:
+            if actual:
+                trozos.append(actual)
+                actual = ""
+            trozos.append(bloque[:limite])
+            bloque = bloque[limite:]
+        candidato = f"{actual}\n{bloque}" if actual else bloque
+        if len(candidato) > limite:
+            trozos.append(actual)
+            candidato = bloque
+        actual = candidato
+    if actual.strip():
+        trozos.append(actual)
+    return trozos
+
+
+def en_silencio(momento: datetime, ventana: list[str] | tuple[str, str]) -> bool:
+    """Si `momento` (con zona) cae en la ventana ["HH:MM", "HH:MM"] de Madrid. La
+    ventana puede cruzar la medianoche (["23:00", "08:00"])."""
+    hora = momento.astimezone(MADRID).strftime("%H:%M")
+    inicio, fin = ventana
+    if inicio <= fin:
+        return inicio <= hora < fin
+    return hora >= inicio or hora < fin
+
+
+def _hash(firma: Any) -> str:
+    texto = json.dumps(firma, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+class Notifier:
+    """Manda mensajes al chat de `TELEGRAM_CHAT_ID`. Los urgentes suenan siempre; los
+    informes, en la ventana de silencio nocturno, llegan sin sonido."""
+
+    def __init__(
+        self,
+        token: str,
+        chat_id: str,
+        silencio: list[str] | tuple[str, str] = ("00:00", "08:00"),
+        *,
+        pausa_s: float = 1.0,
+        sesion: requests.Session | None = None,
+        dormir: Callable[[float], None] = time.sleep,
+        ahora: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._token = token
+        self._chat_id = chat_id
+        self._silencio = silencio
+        self._pausa_s = pausa_s  # Telegram admite ~1 mensaje por segundo en un chat
+        self._sesion = sesion or requests.Session()
+        self._dormir = dormir
+        self._ahora = ahora
+        self._enviados = 0
+
+    @classmethod
+    def desde_entorno(cls, config: dict, **kwargs: Any) -> Notifier | None:
+        """Con TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en el entorno (.env); si falta
+        alguno, None: el bot funciona igual, sin mandar nada."""
+        token = os.environ.get("TELEGRAM_BOT_TOKEN")
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+        if not token or not chat_id:
+            return None
+        silencio = config["notificaciones"]["silencio_nocturno"]
+        return cls(token, chat_id, silencio, **kwargs)
+
+    def enviar(self, texto: str, *, urgente: bool = False) -> int:
+        """Manda `texto` (HTML de Telegram) troceado si hace falta. Devuelve cuántos
+        mensajes ha mandado."""
+        sin_sonido = not urgente and en_silencio(self._ahora(), self._silencio)
+        trozos = trocear(texto)
+        for i, trozo in enumerate(trozos):
+            if self._enviados:
+                self._dormir(self._pausa_s)
+            try:
+                self._post(trozo, sin_sonido)
+            except ErrorTelegram as e:
+                e.enviados = i
+                raise
+            self._enviados += 1
+        return len(trozos)
+
+    def avisar(self, bd: BaseDatos, aviso: Aviso) -> bool:
+        """Manda `aviso` si ha cambiado desde la última vez; devuelve si lo ha hecho."""
+        if aviso.firma is None:
+            self.anotar(bd, aviso)  # ya no se da: se olvida
+            return False
+        if not self.es_nuevo(bd, aviso):
+            log.info("Aviso %s sin cambios: no se repite", aviso.clave)
+            return False
+        self.enviar(aviso.texto, urgente=aviso.urgente)
+        self.anotar(bd, aviso)
+        return True
+
+    @staticmethod
+    def es_nuevo(bd: BaseDatos, aviso: Aviso) -> bool:
+        """Si la situación del aviso se da y no se ha avisado ya de ella."""
+        return aviso.firma is not None and bd.firma_aviso(aviso.clave) != _hash(
+            aviso.firma
+        )
+
+    def anotar(self, bd: BaseDatos, aviso: Aviso) -> None:
+        """Da `aviso` por enviado (p. ej. en un informe); sin firma, lo olvida."""
+        if aviso.firma is None:
+            bd.borrar_aviso(aviso.clave)
+        else:
+            bd.guardar_aviso(aviso.clave, _hash(aviso.firma), self._ahora())
+
+    def _post(self, texto: str, sin_sonido: bool) -> None:
+        datos = {
+            "chat_id": self._chat_id,
+            "text": texto,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "disable_notification": sin_sonido,
+        }
+        try:
+            r = self._sesion.post(
+                _URL.format(token=self._token), data=datos, timeout=20
+            )
+        except requests.RequestException as e:
+            # El texto de la excepción lleva la URL, y la URL el token: no se copia.
+            raise ErrorTelegram(
+                f"Sin conexión con Telegram ({type(e).__name__})"
+            ) from None
+        try:
+            respuesta = r.json()
+        except ValueError:
+            respuesta = {}
+        if r.status_code != 200 or not respuesta.get("ok"):
+            descripcion = respuesta.get("description", f"HTTP {r.status_code}")
+            raise ErrorTelegram(f"Telegram rechaza el mensaje: {descripcion}")

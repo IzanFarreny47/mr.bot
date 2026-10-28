@@ -361,6 +361,16 @@ ALTER TABLE plantillas_snapshot ADD COLUMN clausula_paso INTEGER;
 ALTER TABLE plantillas_snapshot ADD COLUMN escudo INTEGER
 """
 
+# Último aviso de Telegram enviado de cada clase (Fase 5): `firma` es un hash de lo que
+# lo motivó, para no repetir el aviso mientras no cambie.
+_MIGRACION_7 = """
+CREATE TABLE avisos_enviados (
+    clave TEXT PRIMARY KEY,
+    firma TEXT NOT NULL,
+    enviado_en TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -368,6 +378,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_4,
     _MIGRACION_5,
     _MIGRACION_6,
+    _MIGRACION_7,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1620,6 +1631,28 @@ class BaseDatos:
                 }
             )
         return plantillas
+
+    # --- Avisos de Telegram -----------------------------------------------------
+
+    def firma_aviso(self, clave: str) -> str | None:
+        fila = self._con.execute(
+            "SELECT firma FROM avisos_enviados WHERE clave = ?", (clave,)
+        ).fetchone()
+        return fila["firma"] if fila else None
+
+    def guardar_aviso(self, clave: str, firma: str, enviado_en: datetime) -> None:
+        with self._con:
+            self._con.execute(
+                "INSERT INTO avisos_enviados (clave, firma, enviado_en) "
+                "VALUES (?, ?, ?) ON CONFLICT (clave) DO UPDATE SET "
+                "firma = excluded.firma, enviado_en = excluded.enviado_en",
+                (clave, firma, _iso(enviado_en)),
+            )
+
+    def borrar_aviso(self, clave: str) -> None:
+        """Ya no se da lo que motivó el aviso: si vuelve, se avisa otra vez."""
+        with self._con:
+            self._con.execute("DELETE FROM avisos_enviados WHERE clave = ?", (clave,))
 
     # --- Recomendaciones --------------------------------------------------------
 

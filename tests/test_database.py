@@ -216,7 +216,7 @@ def test_migracion_6_anade_los_datos_de_clausula_y_conserva_las_filas(
     monkeypatch.undo()
 
     with BaseDatos(ruta) as bd:
-        assert bd.version == len(MIGRACIONES) == 6
+        assert bd.version == len(MIGRACIONES)
         fila = bd._con.execute("SELECT * FROM plantillas_snapshot").fetchone()
         assert (fila["jugador_id"], fila["clausula"]) == (7, 9)
         assert fila["clausula_floor"] is None
