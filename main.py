@@ -420,20 +420,37 @@ def enviar_telegram(
     noche) si trae alguno urgente nuevo, y los deja anotados para no repetirlos."""
     avisos = mensajes.avisos(resultado)
     urgente = any(a.urgente and notifier.es_nuevo(bd, a) for a in avisos)
-    notifier.enviar(mensajes.informe(resultado, config), urgente=urgente)
+    try:
+        notifier.enviar(mensajes.informe(resultado, config), urgente=urgente)
+    except ErrorTelegram as e:
+        if not e.enviados:
+            raise
+        # El principio del informe (lo urgente va arriba) ya ha llegado.
+        _anotar(notifier, bd, avisos)
+        raise
+    _anotar(notifier, bd, avisos)
+
+
+def _anotar(notifier: Notifier, bd: BaseDatos, avisos: list[Aviso]) -> None:
     for aviso in avisos:
         notifier.anotar(bd, aviso)
 
 
-def _recomendar_telegram(notifier: Notifier) -> int:
-    config = cargar_config()
+def _recomendar_telegram(config: dict, notifier: Notifier) -> int:
     with BaseDatos(ruta_bd()) as bd:
-        resultado = recomendar(config, bd, datetime.now(UTC))
+        error = None
         try:
+            resultado = recomendar(config, bd, datetime.now(UTC))
             enviar_telegram(resultado, config, bd, notifier)
         except ErrorTelegram as e:
             print(e, file=sys.stderr)
             return 1
+        except Exception as e:
+            # Sin informe ni aviso, el usuario no se enteraría de que algo falla.
+            error = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            _avisar_error(notifier, bd, "recomendar", error)
     print("Informe enviado por Telegram")
     return 0
 
@@ -442,13 +459,13 @@ def _avisar_error(
     notifier: Notifier | None, bd: BaseDatos, orden: str, error: str | None
 ) -> None:
     """Avisa por Telegram si la orden ha fallado y olvida el aviso si ha ido bien.
-    Un fallo de Telegram no tapa el de la orden: solo se anota."""
+    Un fallo al avisar (Telegram, la BD) no tapa el de la orden: solo se anota."""
     if notifier is None:
         return
     aviso = mensajes.error_bot(orden, error) if error else Aviso(f"error:{orden}")
     try:
         notifier.avisar(bd, aviso)
-    except ErrorTelegram as e:
+    except Exception as e:
         logging.getLogger(__name__).warning("No se pudo avisar del error: %s", e)
 
 
@@ -473,14 +490,15 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     load_dotenv(RAIZ / ".env")  # DATA_DIR y, para las demás órdenes, el token
-    notifier = Notifier.desde_entorno(cargar_config())
     if args.telegram:
         if args.comando != "recomendar":
             parser.error("--telegram solo sirve con recomendar")
+        config = cargar_config()
+        notifier = Notifier.desde_entorno(config)
         if notifier is None:
             print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
             return 1
-        return _recomendar_telegram(notifier)
+        return _recomendar_telegram(config, notifier)
     if args.comando == "recomendar":
         return _informe_sin_red(recomendar, texto_resultado)
     if args.comando == "rivales":
@@ -498,6 +516,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     config = cargar_config()
+    notifier = Notifier.desde_entorno(config)
     cliente = _crear_cliente(config, token, args.comando)
     with BaseDatos(ruta_bd()) as bd:
         ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))
@@ -517,6 +536,8 @@ def main(argv: list[str] | None = None) -> int:
         except BaseException as e:
             # Fallo propio (BD, código...) o Ctrl+C: se deja constancia y se propaga.
             error = f"{type(e).__name__}: {e}"
+            if not isinstance(e, Exception):
+                notifier = None  # Ctrl+C lo ha pedido el usuario: no es un error
             raise
         finally:
             bd.terminar_ejecucion(

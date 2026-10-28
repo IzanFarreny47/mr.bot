@@ -20,10 +20,15 @@ API = "https://api.telegram.org/bot{token}/{metodo}"
 
 
 def _ultimo_chat_privado(token: str) -> dict | None:
-    r = requests.get(API.format(token=token, metodo="getUpdates"), timeout=20)
+    # Los errores de requests llevan la URL, y la URL el token: no se muestran.
+    try:
+        r = requests.get(API.format(token=token, metodo="getUpdates"), timeout=20)
+    except requests.RequestException as e:
+        raise SystemExit(f"Sin conexión con Telegram ({type(e).__name__})") from None
     if r.status_code == 401:
         raise SystemExit("Telegram no reconoce el token: revisa TELEGRAM_BOT_TOKEN")
-    r.raise_for_status()
+    if r.status_code != 200:
+        raise SystemExit(f"Telegram responde HTTP {r.status_code}")
     chats = [
         u["message"]["chat"]
         for u in r.json().get("result", [])

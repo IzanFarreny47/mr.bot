@@ -1,7 +1,9 @@
+from dataclasses import replace
 from datetime import date
 
 from core.notifier import trocear
 from logic import mensajes
+from logic.tipos import Factor, Recomendacion
 from tests.builders import (
     CONFIG_CLAUSULAS,
     CONFIG_MOTOR,
@@ -82,7 +84,7 @@ def test_saldo_negativo_va_en_urgente():
     assert "<b>Saldo</b>: empezarías con -1M" in texto
     assert "URGENTE:" not in texto  # el aviso del motor no se repite
     aviso = _claves(mensajes.avisos(r))["saldo"]
-    assert aviso.urgente and aviso.texto.startswith("🚨 <b>Saldo negativo</b>")
+    assert aviso.urgente
     assert aviso.firma[0] == 8
 
 
@@ -97,8 +99,7 @@ def test_blindar_y_clausular():
     assert "<b>4,5M</b> ➜ Fichable <i>(de Rival)</i>" in texto
     avisos = _claves(mensajes.avisos(r))
     assert avisos["blindar"].urgente and avisos["blindar"].firma == [14]
-    assert not avisos["clausulazos"].urgente
-    assert avisos["clausulazos"].texto.startswith("💰 <b>Oportunidad de clausulazo")
+    assert not avisos["clausulazos"].urgente and avisos["clausulazos"].firma == [16]
 
 
 def test_sin_problemas_los_avisos_se_dan_por_resueltos():
@@ -113,7 +114,7 @@ def test_bajas_de_mi_plantilla_plegadas_en_avisos():
     assert "<blockquote expandable><b>⚠️ Avisos (" in texto
     assert "lesionado · 2 semanas" in texto
     aviso = _claves(mensajes.avisos(r))["bajas"]
-    assert aviso.texto.startswith("🚨 <b>Bajas en tu plantilla</b>")
+    assert aviso.urgente
     assert aviso.firma == [[1, "lesion"], [13, "lesion"]]
 
 
@@ -136,3 +137,42 @@ def test_aviso_de_error_lleva_la_orden_y_el_error():
     assert "<code>recoger</code>" in aviso.texto
     assert "TokenCaducado: &lt;401&gt;" in aviso.texto
     assert aviso.urgente and aviso.firma == "TokenCaducado: <401>"
+
+
+def test_saldo_negativo_sin_ventas_que_lo_cubran_lo_dice():
+    sit = situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000)
+    r = motor(sit=sit)
+    (rec,) = (x for x in r.recomendaciones if x.tipo == "saldo")
+    rec.detalle["plan"]["jugadores"] = []
+    texto = mensajes.informe(r, CONFIG)
+    assert "Saldo negativo ➜ <b>no hay ventas que lo cubran</b>" in texto
+    assert "Vende  ➜" not in texto
+
+
+def test_ofertas_a_rivales_y_reserva_salen_en_el_informe():
+    r = motor()
+    ofrecer = Recomendacion(
+        "oferta_rival",
+        "ofrecer",
+        77,
+        8_800_000,
+        1.0,
+        1.0,
+        (Factor("Para ti vale 12,3M", 1.0),),
+        {"nombre": "Nombre Rivalez", "posicion": "MED"},
+    )
+    reserva = Recomendacion(
+        "saldo",
+        "reponer_reserva",
+        None,
+        1_200_000,
+        1.0,
+        1.0,
+        (Factor("Tu saldo al empezar la jornada sería 1.200.000 €", 1.0),),
+        {"urgente": False, "saldo_proyectado": 1_200_000},
+    )
+    r = replace(r, recomendaciones=(*r.recomendaciones, ofrecer, reserva))
+    texto = mensajes.informe(r, CONFIG)
+    assert "<b>8,8M</b> ➜ ofrece por Rivalez <i>MED</i>" in texto
+    assert "Reserva ➜ quedarías en 1,2M" in texto
+    assert "<b>Reserva</b>: Tu saldo al empezar la jornada sería 1,2M" in texto

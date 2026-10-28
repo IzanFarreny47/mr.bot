@@ -28,7 +28,10 @@ _URL = "https://api.telegram.org/bot{token}/sendMessage"
 
 
 class ErrorTelegram(Exception):
-    """Telegram no ha aceptado el mensaje. Nunca lleva el token en el texto."""
+    """Telegram no ha aceptado el mensaje. Nunca lleva el token en el texto.
+    `enviados`: trozos del mismo texto que sí llegaron antes del fallo."""
+
+    enviados: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,14 +66,38 @@ def _bloques(texto: str) -> list[str]:
     return bloques
 
 
+def _partir_plegable(bloque: str, limite: int) -> list[str]:
+    """Un <blockquote> más largo que `limite`, en varios que caben, por líneas y
+    cerrado cada uno."""
+    apertura = bloque[: bloque.index(">") + 1]
+    cierre = "</blockquote>"
+    interior = bloque[len(apertura) : -len(cierre)].split("\n")
+    sitio = limite - len(apertura) - len(cierre)
+    partes: list[list[str]] = [[]]
+    for linea in interior:
+        if partes[-1] and len("\n".join([*partes[-1], linea])) > sitio:
+            partes.append([])
+        partes[-1].append(linea)
+    return [apertura + "\n".join(p) + cierre for p in partes]
+
+
 def trocear(texto: str, limite: int = LIMITE) -> list[str]:
     """Parte `texto` en trozos de `limite` caracteres como mucho, por líneas, para no
     cortar una etiqueta HTML: las plantillas cierran cada etiqueta en la línea en que
-    la abren, salvo los <blockquote>, que van enteros en un trozo. Solo lo que no cabe
-    en un trozo (una línea o un bloque enorme) se corta por la mitad."""
+    la abren, salvo los <blockquote>, que van enteros en un trozo (y si no caben, en
+    varios bloques cerrados). Solo una línea que no cabe sola se corta por la mitad."""
     trozos: list[str] = []
     actual = ""
-    for bloque in _bloques(texto):
+    bloques = [
+        parte
+        for bloque in _bloques(texto)
+        for parte in (
+            _partir_plegable(bloque, limite)
+            if len(bloque) > limite and bloque.startswith("<blockquote")
+            else [bloque]
+        )
+    ]
+    for bloque in bloques:
         while len(bloque) > limite:
             if actual:
                 trozos.append(actual)
@@ -142,10 +169,14 @@ class Notifier:
         mensajes ha mandado."""
         sin_sonido = not urgente and en_silencio(self._ahora(), self._silencio)
         trozos = trocear(texto)
-        for trozo in trozos:
+        for i, trozo in enumerate(trozos):
             if self._enviados:
                 self._dormir(self._pausa_s)
-            self._post(trozo, sin_sonido)
+            try:
+                self._post(trozo, sin_sonido)
+            except ErrorTelegram as e:
+                e.enviados = i
+                raise
             self._enviados += 1
         return len(trozos)
 

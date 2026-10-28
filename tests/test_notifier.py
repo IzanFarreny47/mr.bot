@@ -166,3 +166,25 @@ def test_trocear_no_parte_un_bloque_plegable():
     plegable += "</blockquote>"
     trozos = trocear("a" * 20 + "\n" + plegable, limite=100)  # el bloque mide 80
     assert trozos == ["a" * 20, plegable]
+
+
+def test_trocear_un_plegable_enorme_lo_parte_en_varios_cerrados():
+    lineas = "\n".join(["p" * 9] * 10)
+    plegable = f"<blockquote expandable>{lineas}</blockquote>"
+    trozos = trocear(plegable, limite=60)
+    assert len(trozos) > 1
+    for t in trozos:
+        assert len(t) <= 60
+        assert t.startswith("<blockquote expandable>") and t.endswith("</blockquote>")
+
+
+def test_si_falla_un_trozo_dice_cuantos_llegaron():
+    class _FallaEnElSegundo(_Sesion):
+        def post(self, url, data, timeout):
+            if self.enviados:
+                return _Respuesta(500, {"ok": False, "description": "caído"})
+            return super().post(url, data, timeout)
+
+    with pytest.raises(ErrorTelegram) as info:
+        notifier(_FallaEnElSegundo()).enviar("\n".join(["z" * 100] * 100))
+    assert info.value.enviados == 1

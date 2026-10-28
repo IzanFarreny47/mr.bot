@@ -122,11 +122,11 @@ def _urgente(resultado: ResultadoMotor, config: dict, porques: list[str]) -> lis
     for r in _de_tipo(resultado, "saldo"):
         if r.detalle.get("urgente"):
             quienes = [nombres[j]["nombre"] for j in r.detalle["plan"]["jugadores"]]
-            filas.append(
-                "Vende "
-                + ", ".join(f"<b>{_nombre(n)}</b>" for n in quienes)
-                + " ➜ no empieces en negativo"
-            )
+            if quienes:
+                vende = ", ".join(f"<b>{_nombre(n)}</b>" for n in quienes)
+                filas.append(f"Vende {vende} ➜ no empieces en negativo")
+            else:
+                filas.append("Saldo negativo ➜ <b>no hay ventas que lo cubran</b>")
             porques.append(
                 f"<b>Saldo</b>: empezarías con {corto(r.detalle['saldo_proyectado'])} "
                 "y con saldo negativo no puntúas"
@@ -168,6 +168,13 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
         )
     if len(pujas) > maximo:
         filas.append(f"<i>… y {len(pujas) - maximo} más, menos claras</i>")
+    for r in _de_tipo(resultado, "oferta_rival"):
+        d = r.detalle
+        filas.append(
+            f"<b>{corto(r.importe, exacto=True)}</b> ➜ ofrece por "
+            f"{_nombre(d['nombre'])} <i>{d['posicion']}</i>"
+        )
+        _porque(porques, d["nombre"], _motivo(r))
     for r in _de_tipo(resultado, "mercado"):
         filas.append(f"Hoy no pujes: <i>{e(acortar(r.detalle['motivo']))}</i>")
     return filas
@@ -187,8 +194,15 @@ def _clausulazos(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
 
 
 def _ventas(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
-    """Ventas y ofertas recibidas: lo que sale de mi plantilla."""
+    """Ventas y ofertas recibidas (lo que sale de mi plantilla) y el aviso de quedarse
+    por debajo de la reserva."""
     filas = []
+    for r in _de_tipo(resultado, "saldo"):
+        if r.accion == "reponer_reserva":
+            filas.append(
+                f"Reserva ➜ quedarías en {corto(r.detalle['saldo_proyectado'])}"
+            )
+            porques.append(f"<b>Reserva</b>: {e(acortar(_motivo(r) or ''))}")
     for r in _de_tipo(resultado, "venta"):
         d = r.detalle
         if d["ya_en_mercado"]:
@@ -255,79 +269,36 @@ def _linea_baja(j: dict) -> str:
     return f"<b>{_nombre(j['nombre'])}</b> {_BAJAS[j['estado']]}{vuelta}"
 
 
-# --- Avisos sueltos (sin repetir) ------------------------------------------------
+# --- Avisos sin repetir -----------------------------------------------------------
 
 
 def avisos(resultado: ResultadoMotor) -> list[Aviso]:
-    """Los avisos que no se repiten mientras no cambien: 🚨 urgentes (saldo negativo,
-    cláusulas en riesgo, bajas en mi plantilla) y 💰 clausulazos. El informe ya los
-    incluye; sueltos sirven para vigilar entre informes. Con el motor sin datos no se
-    da ninguno por resuelto: no se devuelve nada."""
+    """Lo que hace sonar el informe si es nuevo (🚨 saldo negativo, cláusulas en riesgo,
+    bajas en mi plantilla; 💰 clausulazos, sin sonido): solo su firma, el texto ya va
+    en el informe. Sin la situación, sin firma (se olvida). Con el motor sin datos no
+    se da ninguno por resuelto: no se devuelve nada."""
     if resultado.precio is None:
         return []
+    saldo = [r for r in _de_tipo(resultado, "saldo") if r.detalle.get("urgente")]
+    clausulas = _de_tipo(resultado, "clausula")
+    blindar = sorted(r.jugador_id for r in clausulas if r.accion == "blindar")
+    clausular = sorted(r.jugador_id for r in clausulas if r.accion == "clausular")
+    bajas = sorted([jid, j["estado"]] for jid, j in _bajas(resultado).items())
     return [
-        _aviso_saldo(resultado),
-        _aviso_blindar(resultado),
-        _aviso_bajas(resultado),
-        _aviso_clausulazos(resultado),
+        # El de saldo vuelve a sonar en cada mercado que quede antes de la jornada.
+        Aviso(
+            "saldo",
+            firma=[
+                resultado.inputs.get("jornada"),
+                saldo[0].detalle["mercados_antes_de_jornada"],
+            ]
+            if saldo
+            else None,
+        ),
+        Aviso("blindar", firma=blindar or None),
+        Aviso("bajas", firma=bajas or None),
+        Aviso("clausulazos", firma=clausular or None, urgente=False),
     ]
-
-
-def _aviso(titulo: str, lineas: list[str]) -> str:
-    return "\n".join([titulo, *lineas])
-
-
-def _aviso_saldo(resultado: ResultadoMotor) -> Aviso:
-    recs = [r for r in _de_tipo(resultado, "saldo") if r.detalle.get("urgente")]
-    if not recs:
-        return Aviso("saldo")
-    r = recs[0]
-    lineas = [e(acortar(f.descripcion)) for f in r.factores[:1]]
-    nombres = resultado.inputs.get("jugadores", {})
-    plan = r.detalle["plan"]
-    if plan["jugadores"]:
-        quienes = ", ".join(e(nombres[j]["nombre"]) for j in plan["jugadores"])
-        lineas.append(f"Vende {quienes} (+{corto(plan['ingreso'])})")
-    # Se repite en cada mercado que quede antes de la jornada, hasta que se corrija.
-    firma = [resultado.inputs.get("jornada"), r.detalle["mercados_antes_de_jornada"]]
-    return Aviso("saldo", _aviso("🚨 <b>Saldo negativo</b>", lineas), firma)
-
-
-def _aviso_blindar(resultado: ResultadoMotor) -> Aviso:
-    recs = [r for r in _de_tipo(resultado, "clausula") if r.accion == "blindar"]
-    if not recs:
-        return Aviso("blindar")
-    lineas = [
-        f"Sube la cláusula de <b>{e(r.detalle['nombre'])}</b> a "
-        f"{corto(r.detalle['clausula_despues'])} (cuesta {corto(r.importe)}): "
-        f"{pct(r.detalle['riesgo'])} de que te lo roben"
-        for r in recs
-    ]
-    firma = sorted(r.jugador_id for r in recs)
-    return Aviso("blindar", _aviso("🚨 <b>Cláusulas en riesgo</b>", lineas), firma)
-
-
-def _aviso_bajas(resultado: ResultadoMotor) -> Aviso:
-    bajas = _bajas(resultado)
-    if not bajas:
-        return Aviso("bajas")
-    lineas = [_linea_baja(j) for _, j in sorted(bajas.items())]
-    firma = sorted([jid, j["estado"]] for jid, j in bajas.items())
-    return Aviso("bajas", _aviso("🚨 <b>Bajas en tu plantilla</b>", lineas), firma)
-
-
-def _aviso_clausulazos(resultado: ResultadoMotor) -> Aviso:
-    recs = [r for r in _de_tipo(resultado, "clausula") if r.accion == "clausular"]
-    if not recs:
-        return Aviso("clausulazos")
-    lineas = [
-        f"Clausula a <b>{e(r.detalle['nombre'])}</b> ({e(r.detalle['rival'])}) "
-        f"por {corto(r.importe)}"
-        for r in recs
-    ]
-    firma = sorted(r.jugador_id for r in recs)
-    texto = _aviso("💰 <b>Oportunidad de clausulazo</b>", lineas)
-    return Aviso("clausulazos", texto, firma, urgente=False)
 
 
 def error_bot(orden: str, texto: str) -> Aviso:

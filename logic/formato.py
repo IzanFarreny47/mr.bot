@@ -41,12 +41,10 @@ def corto(x: int, exacto: bool = False) -> str:
     abreviar perdería cifras, se escribe entero."""
     signo = "-" if x < 0 else ""
     n = abs(x)
-    if n < 1_000_000:
-        if exacto and n % 1000:
-            return euros(x)
+    if n < 1000 or (exacto and n % 1000):
+        return euros(x)  # "0k" escondería un saldo de -300 €
+    if round(n / 1000) < 1000:  # 999.700 € ya es "1M", no "1000k"
         return f"{signo}{round(n / 1000)}k"
-    if exacto and n % 1000:
-        return euros(x)
     decimales = 3 if exacto else 2
     texto = f"{n / 1_000_000:.{decimales}f}".rstrip("0").rstrip(".")
     return f"{signo}{texto.replace('.', ',')}M"

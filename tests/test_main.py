@@ -428,3 +428,20 @@ def test_un_error_de_la_orden_se_avisa_y_al_arreglarse_se_olvida(bd):
 
 def test_si_telegram_falla_al_avisar_del_error_no_tapa_la_orden(bd):
     main._avisar_error(NotifierFalso(falla=True), bd, "recoger", "error")
+
+
+def test_recomendar_por_telegram_si_el_motor_falla_avisa_del_error(
+    monkeypatch, tmp_path
+):
+    notifier = NotifierFalso()
+    _orden_telegram(monkeypatch, tmp_path, motor(), notifier)
+
+    def falla(*a, **k):
+        raise KeyError("detalle")
+
+    monkeypatch.setattr(main, "ejecutar_motor", falla)
+    with pytest.raises(KeyError):
+        main.main(["recomendar", "--telegram"])
+    ((texto, urgente),) = notifier.enviados
+    assert texto.startswith("⚠️ <b>Error del bot</b> en <code>recomendar</code>")
+    assert urgente

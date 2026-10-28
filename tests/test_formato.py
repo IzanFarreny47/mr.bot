@@ -59,6 +59,8 @@ def test_hora_madrid_convierte_desde_utc_con_el_cambio_de_hora():
         (460_000, True, "460k"),
         (1_375_500, True, "1.375.500 €"),
         (415_200, True, "415.200 €"),
+        (999_700, False, "1M"),
+        (-300, False, "-300 €"),
     ],
 )
 def test_corto(x, exacto, texto):
