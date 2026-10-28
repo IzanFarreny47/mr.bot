@@ -371,6 +371,19 @@ CREATE TABLE avisos_enviados (
 )
 """
 
+# Tareas programadas ya hechas (Fase 6): el modo servicio y `pendientes` no repiten
+# una tarea ni la pierden si el equipo estaba apagado. `clave` la identifica (p. ej.
+# "informe:2026-10-28" o "prejornada:4052").
+_MIGRACION_8 = """
+CREATE TABLE tareas_hechas (
+    clave TEXT PRIMARY KEY,
+    tipo TEXT NOT NULL,
+    momento TEXT NOT NULL,
+    hecha_en TEXT NOT NULL,
+    estado TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -379,6 +392,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_5,
     _MIGRACION_6,
     _MIGRACION_7,
+    _MIGRACION_8,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1653,6 +1667,42 @@ class BaseDatos:
         """Ya no se da lo que motivó el aviso: si vuelve, se avisa otra vez."""
         with self._con:
             self._con.execute("DELETE FROM avisos_enviados WHERE clave = ?", (clave,))
+
+    # --- Tareas programadas -----------------------------------------------------
+
+    def tareas_hechas(self, desde: datetime) -> set[str]:
+        """Claves de las tareas programadas para `desde` o después ya hechas."""
+        filas = self._con.execute(
+            "SELECT clave FROM tareas_hechas WHERE momento >= ?", (_iso(desde),)
+        )
+        return {f["clave"] for f in filas}
+
+    def marcar_tarea(
+        self,
+        clave: str,
+        tipo: str,
+        momento: datetime,
+        hecha_en: datetime,
+        estado: str,
+    ) -> None:
+        with self._con:
+            self._con.execute(
+                "INSERT INTO tareas_hechas (clave, tipo, momento, hecha_en, estado) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (clave) DO UPDATE SET "
+                "hecha_en = excluded.hecha_en, estado = excluded.estado",
+                (clave, tipo, _iso(momento), _iso(hecha_en), estado),
+            )
+
+    def valores_cambiados(self, dia: date) -> int:
+        """Jugadores cuyo valor de `dia` difiere del del día anterior: 0 si Mister aún
+        no ha hecho la actualización diaria (o no se ha leído ese día)."""
+        fila = self._con.execute(
+            "SELECT COUNT(*) AS n FROM valores_historicos hoy "
+            "JOIN valores_historicos ayer ON ayer.jugador_id = hoy.jugador_id "
+            "AND ayer.fecha = ? WHERE hoy.fecha = ? AND hoy.valor != ayer.valor",
+            ((dia - timedelta(days=1)).isoformat(), dia.isoformat()),
+        ).fetchone()
+        return fila["n"]
 
     # --- Recomendaciones --------------------------------------------------------
 

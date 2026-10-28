@@ -51,10 +51,12 @@ def _nombre(nombre: str) -> str:
 # --- Informe diario ---------------------------------------------------------------
 
 
-def informe(resultado: ResultadoMotor, config: dict) -> str:
-    """⚽ El informe del día (HU-01, HU-04) en un solo mensaje."""
+def informe(resultado: ResultadoMotor, config: dict, titulo: str = "⚽ MISTER") -> str:
+    """⚽ El informe del día (HU-01, HU-04) en un solo mensaje. Los de las tareas
+    programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA..."""
     ahora = resultado.fecha_corte.astimezone(MADRID)
-    cabecera = f"⚽ <b>MISTER · {_DIAS[ahora.weekday()]} {ahora:%d/%m}"
+    emoji, _, nombre = titulo.partition(" ")
+    cabecera = f"{emoji} <b>{nombre} · {_DIAS[ahora.weekday()]} {ahora:%d/%m}"
     jornada = resultado.inputs.get("jornada")
     if jornada is not None:
         cabecera += f" · JORNADA {jornada}"

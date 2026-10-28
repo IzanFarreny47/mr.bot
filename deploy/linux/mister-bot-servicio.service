@@ -1,0 +1,21 @@
+# Alternativa al timer: un proceso permanente (`servicio`). No uses las dos a la vez.
+#   cp mister-bot-servicio.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mister-bot-servicio.service
+#
+# En una Raspberry Pi (o cualquier equipo sin sesión abierta), para que los servicios
+# de usuario corran sin haber iniciado sesión y arranquen con el equipo:
+#   loginctl enable-linger $USER
+[Unit]
+Description=Mister Bot (servicio permanente)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/mister_bot
+ExecStart=%h/mister_bot/.venv/bin/python main.py servicio
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target

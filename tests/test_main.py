@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import pytest
 
+import core.tareas
 import main
 from logic.recommender import ejecutar_motor
 from tests.builders import (
@@ -43,7 +44,7 @@ def test_texto_sin_recomendacion_solo_muestra_el_aviso():
 
 def test_recomendar_guarda_las_recomendaciones(bd, monkeypatch):
     previsto = motor()
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     resultado = main.recomendar(CONFIG_MOTOR, bd, CORTE)
     assert resultado is previsto
     fila = bd._con.execute("SELECT * FROM recomendaciones").fetchone()
@@ -103,7 +104,7 @@ def test_la_orden_recomendar_imprime_el_mercado(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_MOTOR)
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     assert main.main(["recomendar"]) == 0
     assert "Mercado:" in capsys.readouterr().out
     fila = (
@@ -186,7 +187,7 @@ def test_la_orden_vender_imprime_el_plan_y_no_guarda(monkeypatch, tmp_path, caps
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_MOTOR)
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     assert main.main(["vender", "8000000"]) == 0
     assert "Plan recomendado: Jugador 1" in capsys.readouterr().out
     fila = sqlite3.connect(tmp_path / "mister.db").execute(
@@ -205,7 +206,7 @@ def test_la_orden_vender_pasa_el_importe_al_motor(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_MOTOR)
-    monkeypatch.setattr(main, "ejecutar_motor", falso)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", falso)
     assert main.main(["vender", "12000000"]) == 0
     assert recibido["objetivo"] == 12_000_000
 
@@ -256,7 +257,7 @@ def test_texto_sin_ofertas_lo_dice():
 
 def test_recomendar_guarda_las_ofertas_en_recomendaciones(bd, monkeypatch):
     previsto = motor_con_ofertas()
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     main.recomendar(CONFIG_MOTOR, bd, CORTE)
     filas = bd._con.execute(
         "SELECT tipo, accion, jugador_id, importe FROM recomendaciones "
@@ -274,7 +275,7 @@ def test_la_orden_recomendar_imprime_las_ofertas(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_MOTOR)
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     assert main.main(["recomendar"]) == 0
     salida = capsys.readouterr().out
     assert "Ofertas recibidas:" in salida
@@ -330,7 +331,7 @@ def test_texto_de_la_puja_muestra_el_recorte_por_riesgo():
 
 def test_recomendar_guarda_las_recomendaciones_de_clausula(bd, monkeypatch):
     previsto = motor_con_clausulas()
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     main.recomendar(CONFIG_MOTOR, bd, CORTE)
     filas = bd._con.execute(
         "SELECT accion, jugador_id FROM recomendaciones WHERE tipo = 'clausula' "
@@ -378,7 +379,7 @@ def _orden_telegram(monkeypatch, tmp_path, previsto, notifier):
     monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setattr(main, "cargar_config", lambda: CONFIG_TELEGRAM)
-    monkeypatch.setattr(main, "ejecutar_motor", lambda *a, **k: previsto)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", lambda *a, **k: previsto)
     monkeypatch.setattr(main.Notifier, "desde_entorno", lambda config: notifier)
 
 
@@ -439,7 +440,7 @@ def test_recomendar_por_telegram_si_el_motor_falla_avisa_del_error(
     def falla(*a, **k):
         raise KeyError("detalle")
 
-    monkeypatch.setattr(main, "ejecutar_motor", falla)
+    monkeypatch.setattr(core.tareas, "ejecutar_motor", falla)
     with pytest.raises(KeyError):
         main.main(["recomendar", "--telegram"])
     ((texto, urgente),) = notifier.enviados
