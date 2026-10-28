@@ -2,7 +2,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from logic.formato import coma, euros, hora_madrid, millones, mult, pct
+from logic.formato import coma, corto, euros, hora_madrid, millones, mult, pct
 
 
 def test_euros_con_punto_de_millares():
@@ -44,3 +44,22 @@ def test_millones_ignora_el_signo():
 def test_hora_madrid_convierte_desde_utc_con_el_cambio_de_hora():
     assert hora_madrid(datetime(2026, 7, 1, 15, 30, tzinfo=UTC)) == "01/07 a las 17:30"
     assert hora_madrid(datetime(2026, 12, 1, 15, 30, tzinfo=UTC)) == "01/12 a las 16:30"
+
+
+@pytest.mark.parametrize(
+    ("x", "exacto", "texto"),
+    [
+        (1_370_000, False, "1,37M"),
+        (5_133_482, False, "5,13M"),
+        (2_000_000, False, "2M"),
+        (460_000, False, "460k"),
+        (415_200, False, "415k"),
+        (-1_000_000, False, "-1M"),
+        (1_375_000, True, "1,375M"),
+        (460_000, True, "460k"),
+        (1_375_500, True, "1.375.500 €"),
+        (415_200, True, "415.200 €"),
+    ],
+)
+def test_corto(x, exacto, texto):
+    assert corto(x, exacto) == texto

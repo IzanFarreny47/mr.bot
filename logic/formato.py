@@ -33,3 +33,20 @@ def millones(x: float) -> str:
 
 def hora_madrid(momento: datetime) -> str:
     return momento.astimezone(MADRID).strftime("%d/%m a las %H:%M")
+
+
+def corto(x: int, exacto: bool = False) -> str:
+    """Euros abreviados para leer en el móvil: 1.370.000 → "1,37M", 460.000 → "460k".
+    Con `exacto` (un importe que hay que teclear, como una puja) no se redondea: si
+    abreviar perdería cifras, se escribe entero."""
+    signo = "-" if x < 0 else ""
+    n = abs(x)
+    if n < 1_000_000:
+        if exacto and n % 1000:
+            return euros(x)
+        return f"{signo}{round(n / 1000)}k"
+    if exacto and n % 1000:
+        return euros(x)
+    decimales = 3 if exacto else 2
+    texto = f"{n / 1_000_000:.{decimales}f}".rstrip("0").rstrip(".")
+    return f"{signo}{texto.replace('.', ',')}M"

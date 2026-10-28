@@ -131,15 +131,28 @@ class Notifier:
     def avisar(self, bd: BaseDatos, aviso: Aviso) -> bool:
         """Manda `aviso` si ha cambiado desde la última vez; devuelve si lo ha hecho."""
         if aviso.firma is None:
-            bd.borrar_aviso(aviso.clave)
+            self.anotar(bd, aviso)  # ya no se da: se olvida
             return False
-        firma = _hash(aviso.firma)
-        if bd.firma_aviso(aviso.clave) == firma:
+        if not self.es_nuevo(bd, aviso):
             log.info("Aviso %s sin cambios: no se repite", aviso.clave)
             return False
         self.enviar(aviso.texto, urgente=aviso.urgente)
-        bd.guardar_aviso(aviso.clave, firma, self._ahora())
+        self.anotar(bd, aviso)
         return True
+
+    @staticmethod
+    def es_nuevo(bd: BaseDatos, aviso: Aviso) -> bool:
+        """Si la situación del aviso se da y no se ha avisado ya de ella."""
+        return aviso.firma is not None and bd.firma_aviso(aviso.clave) != _hash(
+            aviso.firma
+        )
+
+    def anotar(self, bd: BaseDatos, aviso: Aviso) -> None:
+        """Da `aviso` por enviado (p. ej. en un informe); sin firma, lo olvida."""
+        if aviso.firma is None:
+            bd.borrar_aviso(aviso.clave)
+        else:
+            bd.guardar_aviso(aviso.clave, _hash(aviso.firma), self._ahora())
 
     def _post(self, texto: str, sin_sonido: bool) -> None:
         datos = {

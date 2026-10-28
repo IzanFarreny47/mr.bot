@@ -416,13 +416,13 @@ def _informe_sin_red(
 def enviar_telegram(
     resultado: ResultadoMotor, config: dict, bd: BaseDatos, notifier: Notifier
 ) -> None:
-    """Informe de mercado y alineación siempre; los avisos, solo si han cambiado."""
-    notifier.enviar(mensajes.informe_mercado(resultado, config))
-    texto = mensajes.alineacion(resultado)
-    if texto is not None:
-        notifier.enviar(texto)
-    for aviso in mensajes.avisos(resultado):
-        notifier.avisar(bd, aviso)
+    """El informe en un solo mensaje, que ya incluye los avisos: suena (aunque sea de
+    noche) si trae alguno urgente nuevo, y los deja anotados para no repetirlos."""
+    avisos = mensajes.avisos(resultado)
+    urgente = any(a.urgente and notifier.es_nuevo(bd, a) for a in avisos)
+    notifier.enviar(mensajes.informe(resultado, config), urgente=urgente)
+    for aviso in avisos:
+        notifier.anotar(bd, aviso)
 
 
 def _recomendar_telegram(notifier: Notifier) -> int:

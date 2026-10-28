@@ -359,6 +359,14 @@ class NotifierFalso:
         self.enviar(aviso.texto, urgente=aviso.urgente)
         return True
 
+    es_nuevo = staticmethod(main.Notifier.es_nuevo)
+
+    def anotar(self, bd, aviso):
+        main.Notifier.anotar(self, bd, aviso)
+
+    def _ahora(self):
+        return CORTE
+
 
 CONFIG_TELEGRAM = {
     **CONFIG_MOTOR,
@@ -374,19 +382,20 @@ def _orden_telegram(monkeypatch, tmp_path, previsto, notifier):
     monkeypatch.setattr(main.Notifier, "desde_entorno", lambda config: notifier)
 
 
-def test_recomendar_por_telegram_manda_informe_alineacion_y_avisos(
+def test_recomendar_por_telegram_manda_un_solo_informe_y_anota_los_avisos(
     monkeypatch, tmp_path, capsys
 ):
     previsto = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
     notifier = NotifierFalso()
     _orden_telegram(monkeypatch, tmp_path, previsto, notifier)
     assert main.main(["recomendar", "--telegram"]) == 0
-    textos = [t for t, _ in notifier.enviados]
-    assert textos[0].startswith("📊")
-    assert textos[1].startswith("🧩")
-    assert any(t.startswith("🚨 <b>Cláusulas en riesgo") for t in textos)
-    assert any(t.startswith("💰") for t in textos)
+    ((texto, urgente),) = notifier.enviados
+    assert texto.startswith("📊") and "🚨 Sube la cláusula" in texto
+    assert urgente  # trae un aviso urgente nuevo
     assert "Informe enviado por Telegram" in capsys.readouterr().out
+
+    assert main.main(["recomendar", "--telegram"]) == 0
+    assert notifier.enviados[1][1] is False  # el mismo aviso ya no hace sonar
 
 
 def test_recomendar_por_telegram_sin_configurar_avisa(monkeypatch, tmp_path, capsys):
