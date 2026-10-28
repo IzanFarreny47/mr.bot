@@ -132,6 +132,7 @@ def test_config_example_tiene_los_parametros_de_m4_y_d4():
     }
     assert config["liga"].keys() >= {
         "proteccion_clausula_dias",
+        "clausulas_bloqueo_horas",
         "clausulazos_recibidos_max_dia",
         "clausulazos_hechos_max_dia",
         "clausula_multiplicadores",

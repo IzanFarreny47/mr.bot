@@ -19,6 +19,7 @@ from core.tiempo import dia_madrid
 
 _MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
 _DIAS_VALOR = 365  # historial de valor que se mira (el nombre de valor_max_365)
+DIAS_JORNADA = 7  # una jornada a la semana: sitúa las que siguen a la próxima
 
 
 @dataclass
@@ -211,6 +212,9 @@ class Situacion:
     mis_puntos: int | None = None
     puntos_lider: int | None = None  # el líder entre los managers activos
     proxima_jornada: JornadaProxima | None = None
+    # Inicio de la próxima jornada (o la que está en curso) y de las siguientes, los
+    # conocidos y en orden: el calendario real, con jornadas entre semana y parones.
+    inicios_jornadas: tuple[datetime, ...] = ()
     datos_leidos_en: datetime | None = None  # la más antigua de plantilla y mercado
     liga: DatosLiga = field(default_factory=DatosLiga)
     # Ofertas directas pendientes por jugadores míos: oferta_id, jugador_id,
@@ -256,6 +260,11 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         )
         if proxima
         else None,
+        inicios_jornadas=tuple(
+            j["inicio"]
+            for j in sorted(futuras, key=lambda j: j["jornada_id"])
+            if j["inicio"] is not None
+        ),
         # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
         datos_leidos_en=min(lecturas, default=None),
         liga=DatosLiga(

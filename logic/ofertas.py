@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from itertools import combinations
 
-from logic.features import Features, Situacion
+from logic.features import DIAS_JORNADA, Features, Situacion
 from logic.formato import coma, millones, pct
 from logic.plan import PlanDia
 from logic.rivals import ModeloRivales, es_rival_directo
@@ -33,8 +33,6 @@ ACEPTAR = "aceptar"
 RECHAZAR = "rechazar"
 NECESITAS_SALDO = "La necesitas para no empezar la jornada en negativo"
 OTRA_MEJOR = "Hay otra oferta mejor por el mismo jugador"
-
-_DIAS_JORNADA = 7  # una jornada a la semana: sitúa las que caen durante una cesión
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,12 +75,12 @@ def _jornadas_cesion(situacion: Situacion, dias: int, config: dict) -> list[int]
     horizonte = config["horizonte_jornadas"]
     jornada = situacion.proxima_jornada
     if jornada is None or jornada.inicio is None:
-        return list(range(min(horizonte, math.ceil(dias / _DIAS_JORNADA))))
+        return list(range(min(horizonte, math.ceil(dias / DIAS_JORNADA))))
     fin = situacion.fecha_corte + timedelta(days=dias)
     return [
         k
         for k in range(horizonte)
-        if jornada.inicio + timedelta(days=_DIAS_JORNADA * k) <= fin
+        if jornada.inicio + timedelta(days=DIAS_JORNADA * k) <= fin
     ]
 
 

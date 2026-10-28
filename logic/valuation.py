@@ -7,7 +7,7 @@ que en las últimas jornadas de cada mitad el dinero sobrante vale menos que los
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -221,13 +221,16 @@ def perdida_ep(
 
 
 def ep_marginal(
-    jugador: PerfilJugador, mi_plantilla: list[PerfilJugador], config: dict
+    jugador: PerfilJugador,
+    mi_plantilla: list[PerfilJugador],
+    config: dict,
+    ks: Iterable[int] | None = None,
 ) -> float:
-    """Puntos que `jugador` añade a mi mejor once en el horizonte (Σ γ^k por jornada):
-    mi mejor once con él menos mi mejor once sin él. Si ya es mío, se compara con mi
-    plantilla sin él."""
+    """Puntos que `jugador` añade a mi mejor once en las jornadas `ks` (por defecto,
+    todo el horizonte; Σ γ^k por jornada): mi mejor once con él menos mi mejor once sin
+    él. Si ya es mío, se compara con mi plantilla sin él."""
     sin = [p for p in mi_plantilla if p.jugador_id != jugador.jugador_id]
-    return perdida_ep([*sin, jugador], [jugador.jugador_id], config)
+    return perdida_ep([*sin, jugador], [jugador.jugador_id], config, ks)
 
 
 def valor_para_mi(
@@ -235,19 +238,22 @@ def valor_para_mi(
     mi_plantilla: list[PerfilJugador],
     precio: PrecioPunto,
     config: dict,
+    ks: Sequence[int] | None = None,
 ) -> Valoracion:
-    """`valor_justo = valor_dinero × (valor + ΔV_7d) + EP_marginal × €/punto`.
+    """`valor_justo = valor_dinero × (valor + ΔV_7d) + EP_marginal × €/punto`, con los
+    puntos de las jornadas `ks` (por defecto, todo el horizonte).
 
     El valor de mercado también se multiplica por `valor_dinero`: tras el reinicio se
     pierde la plantilla, así que revenderla deja de valer."""
-    marginal = ep_marginal(jugador, mi_plantilla, config)
+    marginal = ep_marginal(jugador, mi_plantilla, config, ks)
+    jornadas = config["horizonte_jornadas"] if ks is None else len(ks)
     financiero = round(precio.valor_dinero * (jugador.valor + jugador.delta_7d))
     valor_puntos = round(marginal * precio.euros_por_punto)
 
     factores = [
         Factor(
             f"{coma(marginal, signo=True)} pts esperados sobre tu once en "
-            f"{config['horizonte_jornadas']} jornadas",
+            f"{jornadas} jornadas",
             valor_puntos,
         ),
         Factor(

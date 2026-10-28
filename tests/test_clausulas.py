@@ -18,6 +18,7 @@ from logic.clausulas import (
     recomendar_clausulas,
     riesgos_clausula,
 )
+from logic.features import JornadaProxima
 from logic.rivals import ModeloRivales, PerfilRival
 from logic.tipos import Recomendacion
 from tests.builders import (
@@ -95,6 +96,8 @@ class Escena:
         mis=MIS,
         distancias=None,
         config=CONFIG,
+        inicio_jornada=None,
+        inicios=(),
     ):
         self.config = config
         self.mis = mis
@@ -108,6 +111,10 @@ class Escena:
                 eventos, {m: [d for _, d in js] for m, js in self.rivales.items()}
             ),
             mis_clausulas=tuple(mis_cl.values()),
+            proxima_jornada=JornadaProxima(108, 8, inicio_jornada)
+            if inicio_jornada
+            else None,
+            inicios_jornadas=tuple(inicios),
         )
         self.perfiles = {p.jugador_id: p for p in mis}
         self.perfiles_rivales = {
@@ -910,4 +917,135 @@ def test_no_blinda_si_la_ganancia_no_llega_al_umbral():
     config["clausulas"]["umbral_beneficio_defensa"] = round(b.score) + 1
     assert (
         acciones(Escena(eventos=historial(9), config=config).correr(), "blindar") == []
+    )
+
+
+# --- Bloqueo antes de la jornada ------------------------------------------------------
+
+
+def expuesto(inicio_jornada):
+    (v,) = (
+        Escena(eventos=historial(9), inicio_jornada=inicio_jornada).defensa().jugadores
+    )
+    return v.dias_expuesto
+
+
+def test_las_24_h_antes_de_la_jornada_no_cuentan_como_riesgo():
+    assert expuesto(None) == 7  # sin inicio conocido, todo el horizonte
+    assert expuesto(CORTE + timedelta(days=3)) == 6  # bloqueo [2 d, 3 d)
+    # Solo la parte del bloqueo dentro del horizonte: 12 h de 24, 6,5 días.
+    assert expuesto(CORTE + timedelta(days=7, hours=12)) == 6
+    assert expuesto(CORTE + timedelta(days=9)) == 7  # bloqueo fuera del horizonte
+    # Con la jornada en curso, cuenta el bloqueo de la siguiente (una por semana).
+    assert expuesto(CORTE - timedelta(days=1)) == 6
+
+
+def test_el_riesgo_baja_con_el_bloqueo():
+    libre = Escena(eventos=historial(9))
+    con = Escena(eventos=historial(9), inicio_jornada=CORTE + timedelta(days=3))
+    p = p_robo(libre, 15, 9 / (30 * 4))
+    assert riesgos_clausula(con.defensa(), CONFIG)[15] == pytest.approx(
+        1 - (1 - p) ** 6
+    )
+
+
+def test_el_bloqueo_y_la_proteccion_no_se_descuentan_dos_veces():
+    # Protegido 3 días y bloqueo [2 d, 3 d): solo se pierden 3 días, quedan 4.
+    e = Escena(
+        eventos=historial(9),
+        mis_cl={15: datos_clausula(15, protegido_hasta=CORTE + timedelta(days=3))},
+        inicio_jornada=CORTE + timedelta(days=3),
+    )
+    (v,) = e.defensa().jugadores
+    assert v.dias_expuesto == 4
+
+
+def test_sin_horas_de_bloqueo_en_config_no_hay_bloqueo():
+    config = deepcopy(CONFIG)
+    config["liga"]["clausulas_bloqueo_horas"] = 0
+    e = Escena(eventos=historial(9), config=config, inicio_jornada=CORTE)
+    assert cl.bloqueos(e.sit, CORTE + timedelta(days=30), config) == []
+
+
+def test_en_el_bloqueo_no_se_recomienda_clausular():
+    inicio = CORTE + timedelta(hours=5)
+    r = escena_ataque(inicio_jornada=inicio).correr()
+    assert acciones(r, "clausular") == []
+    assert r.inputs["ataque"]["bloqueado_hasta"] == inicio.isoformat()
+    json.dumps(r.inputs)
+    # Fuera del bloqueo, sí.
+    assert acciones(escena_ataque().correr(), "clausular")
+    assert escena_ataque().correr().inputs["ataque"]["bloqueado_hasta"] is None
+
+
+def test_si_el_bloqueo_empieza_antes_de_un_dia_el_clausulazo_lleva_hora_limite():
+    # Empieza a las CORTE + 6 h = 18:00 UTC = 20:00 en Madrid (CEST).
+    r = escena_ataque(inicio_jornada=CORTE + timedelta(hours=30)).correr()
+    (c,) = acciones(r, "clausular")
+    textos = [f.descripcion for f in c.factores]
+    assert (
+        "Hazlo antes del 18/10 a las 20:00: luego no se puede clausular hasta que "
+        "empiece la jornada" in textos
+    )
+    # Si queda más de un día, no hace falta.
+    (c,) = acciones(
+        escena_ataque(inicio_jornada=CORTE + timedelta(days=3)).correr(), "clausular"
+    )
+    assert not any("Hazlo antes" in f.descripcion for f in c.factores)
+
+
+def test_con_la_jornada_empezada_el_clausulado_no_puntua_en_ella():
+    (antes,) = acciones(escena_ataque().correr(), "clausular")
+    (empezada,) = acciones(
+        escena_ataque(inicio_jornada=CORTE - timedelta(hours=1)).correr(), "clausular"
+    )
+    assert empezada.detalle["valor_justo"] < antes.detalle["valor_justo"]
+    assert any("ya ha empezado" in f.descripcion for f in empezada.factores)
+    assert not any("ya ha empezado" in f.descripcion for f in antes.factores)
+
+
+def test_en_el_bloqueo_el_blindaje_dice_que_puede_esperar():
+    inicio = CORTE + timedelta(hours=5)
+    (b,) = acciones(
+        Escena(eventos=historial(9), inicio_jornada=inicio).correr(), "blindar"
+    )
+    textos = [f.descripcion for f in b.factores]
+    # CORTE + 5 h = 19:00 en Madrid (CEST).
+    assert (
+        "Nadie puede clausular hasta el 18/10 a las 19:00 (empieza la jornada): "
+        "puedes esperar a entonces" in textos
+    )
+
+
+def test_el_bloqueo_usa_el_calendario_real():
+    # En curso desde ayer y la siguiente entre semana, a los 3 días: bloqueo [2 d, 3 d).
+    inicios = (CORTE - timedelta(days=1), CORTE + timedelta(days=3))
+    e = Escena(eventos=historial(9), inicio_jornada=inicios[0], inicios=inicios)
+    assert cl.bloqueos(e.sit, CORTE + timedelta(days=7), CONFIG) == [
+        (CORTE + timedelta(days=2), CORTE + timedelta(days=3))
+    ]
+    # Más allá del calendario conocido, una por semana.
+    assert cl.bloqueos(e.sit, CORTE + timedelta(days=10), CONFIG)[-1] == (
+        CORTE + timedelta(days=9),
+        CORTE + timedelta(days=10),
+    )
+
+
+def test_con_la_jornada_empezada_mi_jugador_vale_menos_para_la_defensa():
+    (antes,) = Escena(eventos=historial(9)).defensa().jugadores
+    (empezada,) = (
+        Escena(eventos=historial(9), inicio_jornada=CORTE - timedelta(hours=1))
+        .defensa()
+        .jugadores
+    )
+    assert empezada.valor_justo < antes.valor_justo
+
+
+def test_con_horizonte_de_una_jornada_no_se_queda_sin_jornadas():
+    config = deepcopy(CONFIG)
+    config["horizonte_jornadas"] = 1
+    sit = situacion(MIS, proxima_jornada=JornadaProxima(108, 8, CORTE))
+    assert cl.jornadas_tras_la_actual(sit, config) is None
+    assert cl.jornadas_tras_la_actual(sit, CONFIG) == range(
+        1, CONFIG["horizonte_jornadas"]
     )

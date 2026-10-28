@@ -13,6 +13,12 @@ esperada en `clausulas.dias_horizonte` días supera el coste de los pasos.
 Ataque: jugadores de rivales sin protección ni escudo cuyo valor para mí supera la
 cláusula más el blindaje que habría que pagar después para no perderlos.
 
+Bloqueo: en las `liga.clausulas_bloqueo_horas` horas antes del primer partido de una
+jornada nadie puede clausular (ni a mí ni yo). Esas horas no cuentan como riesgo; dentro
+de ellas no se recomienda clausular, y si empiezan antes de un día, el clausulazo
+recomendado lleva la hora límite. Con la jornada ya empezada sí se puede, pero el
+jugador no puntúa para mí hasta la siguiente.
+
 Limitaciones: el valor de un jugador para un rival cualquiera es una aproximación
 (valor de mercado más sus puntos esperados × `dinero_por_punto`); cada jugador a
 clausular se valora contra mi plantilla actual, no con los demás ya fichados.
@@ -28,7 +34,7 @@ from itertools import combinations
 from typing import TYPE_CHECKING
 
 from core.tiempo import dia_madrid
-from logic.features import Features, Situacion
+from logic.features import DIAS_JORNADA, Features, Situacion
 from logic.formato import coma, hora_madrid, millones, pct
 from logic.rivals import ModeloRivales, es_rival_directo
 from logic.tipos import Factor, Recomendacion, principales
@@ -135,6 +141,7 @@ class Ataque:
     confianza: float
     rival: str
     protegido_hasta: datetime  # ya pasada: si no, no es candidato
+    en_curso: bool = False  # la jornada ya ha empezado: no puntúa para mí en ella
 
 
 @dataclass(frozen=True, slots=True)
@@ -330,6 +337,53 @@ def _en_horizonte(riesgo_dia: float, dias: int) -> float:
     return 1.0 - (1.0 - riesgo_dia) ** dias
 
 
+def bloqueos(
+    situacion: Situacion, hasta: datetime, config: dict
+) -> list[tuple[datetime, datetime]]:
+    """Ventanas `(desde, inicio)` en que nadie puede clausular: las
+    `liga.clausulas_bloqueo_horas` horas antes del primer partido de cada jornada que
+    empieza después de `fecha_corte` y cuyo bloqueo empieza antes de `hasta`. Con el
+    calendario (`inicios_jornadas`); sin él, el inicio de la próxima y, las
+    siguientes, una por semana. Sin ningún inicio conocido, ninguna: se cuenta todo el
+    riesgo."""
+    horas = timedelta(hours=config["liga"]["clausulas_bloqueo_horas"])
+    if not horas:
+        return []
+    inicios = list(situacion.inicios_jornadas)
+    jornada = situacion.proxima_jornada
+    if not inicios and jornada is not None and jornada.inicio is not None:
+        inicios = [jornada.inicio]
+    if not inicios:
+        return []
+    while inicios[-1] - horas < hasta:  # más allá del calendario: una por semana
+        inicios.append(inicios[-1] + timedelta(days=DIAS_JORNADA))
+    return [
+        (inicio - horas, inicio)
+        for inicio in inicios
+        if inicio > situacion.fecha_corte and inicio - horas < hasta
+    ]
+
+
+def jornada_en_curso(situacion: Situacion) -> bool:
+    """La próxima jornada ya ha empezado: quien ficha ahora a un jugador no tiene sus
+    puntos de esta jornada (ni quien lo pierde los pierde)."""
+    jornada = situacion.proxima_jornada
+    return (
+        jornada is not None
+        and jornada.inicio is not None
+        and jornada.inicio <= situacion.fecha_corte
+    )
+
+
+def jornadas_tras_la_actual(situacion: Situacion, config: dict) -> range | None:
+    """Las jornadas del horizonte que cuentan para un jugador que cambia de dueño
+    ahora: todas (None) o, con la jornada en curso, desde la siguiente."""
+    horizonte = config["horizonte_jornadas"]
+    if jornada_en_curso(situacion) and horizonte > 1:
+        return range(1, horizonte)
+    return None
+
+
 def _dias_expuesto(
     escudo: bool,
     protegido_hasta: datetime | None,
@@ -338,16 +392,27 @@ def _dias_expuesto(
     config: dict,
 ) -> int:
     """Días enteros del horizonte en que pueden clausularle: el horizonte menos lo que
-    dura la protección temporal (o el día de hoy si ya me han clausulado). El escudo
-    cuenta como protección de todo el horizonte."""
-    horizonte = config["clausulas"]["dias_horizonte"]
+    dura la protección temporal (o el día de hoy si ya me han clausulado) y las horas
+    de bloqueo antes de cada jornada. El escudo cuenta como protección de todo el
+    horizonte."""
     if escudo:
         return 0
-    perdidos = 1.0 if clausulado_hoy else 0.0
+    corte = situacion.fecha_corte
+    fin = corte + timedelta(days=config["clausulas"]["dias_horizonte"])
+    desde = corte + timedelta(days=1) if clausulado_hoy else corte
     if protegido_hasta is not None:
-        protegido = (protegido_hasta - situacion.fecha_corte) / timedelta(days=1)
-        perdidos = max(perdidos, protegido)
-    return max(0, math.floor(horizonte - perdidos))
+        desde = max(desde, protegido_hasta)
+    if desde >= fin:
+        return 0
+    bloqueado = sum(
+        (
+            min(b, fin) - max(a, desde)
+            for a, b in bloqueos(situacion, fin, config)
+            if min(b, fin) > max(a, desde)
+        ),
+        timedelta(0),
+    )
+    return max(0, math.floor((fin - desde - bloqueado) / timedelta(days=1)))
 
 
 def _datos_clausula(d: dict, config: dict) -> tuple[int, int, int]:
@@ -374,6 +439,7 @@ def preparar_defensa(
         ctx.recibidos_hoy >= config["liga"]["clausulazos_recibidos_max_dia"]
     )
     mi_plantilla = list(perfiles.values())
+    ks = jornadas_tras_la_actual(situacion, config)
     jugadores = []
     for d in situacion.mis_clausulas:
         jid = d["jugador_id"]
@@ -395,7 +461,7 @@ def preparar_defensa(
                 paso=paso,
                 clausula=cl,
                 valor_justo=valor_para_mi(
-                    perfil, mi_plantilla, precio, config
+                    perfil, mi_plantilla, precio, config, ks
                 ).valor_justo,
                 valor_rival=valor_para_rival(perfil, config),
                 posicion=perfil.posicion,
@@ -529,6 +595,8 @@ def candidatos_ataque(
     aparte, los que lo superarían pero siguen protegidos (con su fecha)."""
     cfg = config["clausulas"]
     mi_plantilla = list(perfiles.values())
+    en_curso = jornada_en_curso(situacion)
+    ks = jornadas_tras_la_actual(situacion, config)
     candidatos: list[Ataque] = []
     protegidos: list[dict] = []
     for manager_id, jugadores in situacion.liga.jugadores_rivales.items():
@@ -543,7 +611,7 @@ def candidatos_ataque(
             if not cl or cl <= 0 or perfil is None or jid not in features.jugadores:
                 continue
             valor_justo = valor_para_mi(
-                perfil, mi_plantilla, precio, config
+                perfil, mi_plantilla, precio, config, ks
             ).valor_justo
             blindaje = coste_subir(cl, cfg["pasos_blindaje_tras_robo"], config)
             beneficio = (
@@ -588,6 +656,7 @@ def candidatos_ataque(
                     confianza=perfil.confianza,
                     rival=modelo.nombres.get(manager_id, f"manager {manager_id}"),
                     protegido_hasta=j["protegido_hasta"],
+                    en_curso=en_curso,
                 )
             )
     return candidatos, protegidos
@@ -619,7 +688,11 @@ def _pasos(n: int) -> str:
 
 
 def _recomendacion_blindar(
-    b: Blindaje, v: Vulnerable, confianza: float, defensa: Defensa
+    b: Blindaje,
+    v: Vulnerable,
+    confianza: float,
+    defensa: Defensa,
+    bloqueo: datetime | None = None,
 ) -> Recomendacion:
     factores = [
         Factor(
@@ -655,6 +728,14 @@ def _recomendacion_blindar(
         factores.append(
             Factor(f"Su protección acaba el {hora_madrid(v.protegido_hasta)}", 0.0)
         )
+    if bloqueo is not None:
+        factores.append(
+            Factor(
+                f"Nadie puede clausular hasta el {hora_madrid(bloqueo)} (empieza la "
+                "jornada): puedes esperar a entonces",
+                0.0,
+            )
+        )
     return Recomendacion(
         tipo="clausula",
         accion="blindar",
@@ -678,7 +759,9 @@ def _recomendacion_blindar(
     )
 
 
-def _recomendacion_clausular(a: Ataque, bonus: int) -> Recomendacion:
+def _recomendacion_clausular(
+    a: Ataque, bonus: int, cierre: datetime | None = None
+) -> Recomendacion:
     factores = [
         Factor(
             f"Para ti vale {millones(a.valor_justo)} y su cláusula es "
@@ -697,6 +780,20 @@ def _recomendacion_clausular(a: Ataque, bonus: int) -> Recomendacion:
                 float(bonus),
             )
         )
+    if a.en_curso:
+        factores.append(
+            Factor(
+                "La jornada ya ha empezado: no puntúa para ti hasta la siguiente", 0.0
+            )
+        )
+    if cierre is not None:
+        factores.append(
+            Factor(
+                f"Hazlo antes del {hora_madrid(cierre)}: luego no se puede clausular "
+                "hasta que empiece la jornada",
+                0.0,
+            )
+        )
     return Recomendacion(
         tipo="clausula",
         accion="clausular",
@@ -704,7 +801,7 @@ def _recomendacion_clausular(a: Ataque, bonus: int) -> Recomendacion:
         importe=a.clausula,
         score=a.beneficio,
         confianza=a.confianza,
-        factores=principales(factores),
+        factores=principales(factores, n=len(factores)),
         detalle={
             "nombre": a.nombre,
             "dueno_id": a.manager_id,
@@ -738,9 +835,15 @@ def recomendar_clausulas(
     mismo dinero y las mismas plazas. Los blindajes van primero y el ataque con lo que
     sobre. A los jugadores que ya se van (`plan.salen`: oferta aceptada o venta) no se
     les blinda; a los que ya entran por otro camino (`plan.entran`: puja u oferta a un
-    rival) no se les clausula."""
+    rival) no se les clausula. En las horas de bloqueo antes de la jornada no se
+    clausula."""
     cfg = config["clausulas"]
     ctx = defensa.contexto
+    corte = situacion.fecha_corte
+    ventanas = bloqueos(situacion, corte + timedelta(days=1), config)
+    bloqueo = next((b for a, b in ventanas if a <= corte), None)
+    # El bloqueo empieza antes del próximo informe: el clausulazo tiene hora límite.
+    cierre = next((a for a, _ in ventanas if a > corte), None)
     if plan.salen:
         quedan = tuple(v for v in defensa.jugadores if v.jugador_id not in plan.salen)
         defensa = replace(defensa, jugadores=quedan)
@@ -750,15 +853,23 @@ def recomendar_clausulas(
     por_jugador = {v.jugador_id: v for v in defensa.jugadores}
     recomendaciones = [
         _recomendacion_blindar(
-            b, por_jugador[b.jugador_id], perfiles[b.jugador_id].confianza, defensa
+            b,
+            por_jugador[b.jugador_id],
+            perfiles[b.jugador_id].confianza,
+            defensa,
+            bloqueo,
         )
         for b in blindajes
     ]
     gasto_defensa = sum(b.coste for b in blindajes)
     plan_defensa = plan.con(recomendaciones)
 
-    candidatos, protegidos = candidatos_ataque(
-        situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
+    candidatos, protegidos = (
+        ([], [])
+        if bloqueo is not None
+        else candidatos_ataque(
+            situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
+        )
     )
     candidatos = [c for c in candidatos if c.jugador_id not in plan.entran]
     maximo = min(plan.clausulazos_restantes, plan_defensa.plazas_libres)
@@ -767,7 +878,8 @@ def recomendar_clausulas(
         candidatos, maximo, plan_defensa.presupuesto("clausula", "clausular")
     )
     recomendaciones += [
-        _recomendacion_clausular(a, cfg["bonus_rival_directo"]) for a in elegidos
+        _recomendacion_clausular(a, cfg["bonus_rival_directo"], cierre)
+        for a in elegidos
     ]
 
     motivo_defensa = (
@@ -818,6 +930,9 @@ def recomendar_clausulas(
             ],
             "elegidos": [a.jugador_id for a in elegidos],
             "protegidos": protegidos,
+            "bloqueado_hasta": bloqueo.isoformat(timespec="seconds")
+            if bloqueo
+            else None,
             "maximo": maximo,
         },
         "gasto": gasto_defensa + sum(a.clausula for a in elegidos),

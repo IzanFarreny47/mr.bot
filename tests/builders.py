@@ -94,6 +94,7 @@ CONFIG_MODELOS = {
     "liga": {
         "dinero_por_punto": 100_000,
         "proteccion_clausula_dias": 1,
+        "clausulas_bloqueo_horas": 24,
         "clausulazos_recibidos_max_dia": 1,
         "clausulazos_hechos_max_dia": 3,
         "clausula_multiplicadores": [1.5, 2.0, 2.5, 3.0, 3.5, 4.0],
