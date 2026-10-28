@@ -441,8 +441,11 @@ def _parsear_oferta_recibida(o: dict) -> OfertaRecibida:
 
 def _parsear_ofertas_recibidas(datos: dict) -> list[OfertaRecibida]:
     ofertas = []
-    # PHP devuelve [] en vez de {} si no hay ninguna.
-    for jugador in (datos["offers"] or {}).values():
+    # Sin ninguna, `offers` no viene (o PHP la manda como [] en vez de {}). Que falte
+    # solo vale si el contador dice 0: si no, la respuesta ha cambiado.
+    if "offers" not in datos and datos["count"]["total"] != 0:
+        raise KeyError("offers")
+    for jugador in (datos.get("offers") or {}).values():
         # La lista trae todas las ofertas por ese jugador; si viniera vacía, vale
         # la principal, que lleva las mismas claves.
         for o in jugador.get("offers") or [jugador]:
