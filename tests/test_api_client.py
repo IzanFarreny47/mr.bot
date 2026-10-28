@@ -622,6 +622,8 @@ def test_ofertas_recibidas_sin_ninguna_es_una_lista_vacia():
     # PHP devuelve [] en vez de {} cuando no hay ofertas.
     assert _parsear_ofertas_recibidas({"count": {}, "offers": []}) == []
     assert _parsear_ofertas_recibidas({"count": {}, "offers": {}}) == []
+    # Así responde Mister de verdad cuando no hay ninguna: sin `offers`.
+    assert _parsear_ofertas_recibidas({"count": {"total": 0, "pending": 0}}) == []
 
 
 def test_ofertas_recibidas_aplana_todas_las_ofertas_de_un_jugador():
@@ -668,6 +670,13 @@ def test_ofertas_recibidas_con_clave_obligatoria_ausente_es_contrato_roto():
         _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, d)
     with pytest.raises(ContratoRoto):
         _con_contrato("ofertas recibidas", _parsear_ofertas_recibidas, {})
+    # Sin `offers` pero con el contador diciendo que hay alguna.
+    with pytest.raises(ContratoRoto):
+        _con_contrato(
+            "ofertas recibidas",
+            _parsear_ofertas_recibidas,
+            {"count": {"total": 1, "pending": 1}},
+        )
 
 
 def test_get_ofertas_recibidas_pide_el_endpoint_con_cuerpo_vacio(red):

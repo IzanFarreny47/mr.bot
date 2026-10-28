@@ -1,2 +1,4 @@
-# Los hooks de git son scripts sh: siempre con saltos de línea LF
+# Finales de línea LF en el repo y en cualquier copia (Windows, Linux, Raspberry Pi):
+# los hooks de git son scripts sh y Python no necesita CRLF.
+* text=auto eol=lf
 .githooks/* text eol=lf
