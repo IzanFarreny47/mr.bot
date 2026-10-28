@@ -192,8 +192,7 @@ clausulas:                     # D4 (logic/clausulas.py)
   pasos_blindaje_tras_robo: 1  # blindaje previsto tras clausular, para no perderlo al día siguiente
   umbral_beneficio_defensa: 400000  # ganancia (€) mínima para recomendar blindar: el riesgo es una estimación
   prior_dias: 15               # días ficticios con la media de la liga para el ritmo de clausulazos de cada rival
-  peso_necesidad: 0.5          # cuánto reparte el riesgo según la posición que le falta a cada rival
-  factor_rival_directo: 1.5    # un rival directo tiene más motivo para quitarte un jugador
+  multiplicador_rival_directo: 1.5  # un rival directo tiene más motivo para quitarte un jugador (la necesidad usa rivales.peso_necesidad)
 
 horarios:
   mercados: ["05:00", "17:00"]        # dos mercados al día

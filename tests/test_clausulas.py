@@ -837,13 +837,14 @@ def test_ritmo_de_cada_rival_suavizado_hacia_la_liga():
     assert all(p == pytest.approx(1) for p in por_id[RIVAL].pesos.values())
 
 
-def test_los_pesos_por_posicion_reparten_sin_inflar():
+def test_los_pesos_reparten_el_ritmo_de_cada_rival_entre_posiciones_sin_inflarlo():
     necesita_del = {RIVAL: {**BASE, "DEL": 1.0}}
-    amenazas = defensa_con(Escena(eventos=historial(9)), modelo_con(necesita_del))
-    pesos = {a.manager_id: a.pesos for a in amenazas.amenazas}
-    assert pesos[RIVAL]["DEL"] > 1 > pesos[OTRO]["DEL"]
-    for pos in BASE:
-        assert sum(p[pos] for p in pesos.values()) / 3 == pytest.approx(1)
+    defensa = defensa_con(Escena(eventos=historial(9)), modelo_con(necesita_del))
+    pesos = {a.manager_id: a.pesos for a in defensa.amenazas}
+    assert pesos[RIVAL]["DEL"] > 1 > pesos[RIVAL]["MED"]
+    assert all(p == pytest.approx(1) for p in pesos[OTRO].values())
+    for p in pesos.values():
+        assert sum(p.values()) / len(p) == pytest.approx(1)
 
 
 def test_un_delantero_corre_mas_riesgo_si_el_que_clausula_necesita_delanteros():
@@ -856,12 +857,29 @@ def test_un_delantero_corre_mas_riesgo_si_el_que_clausula_necesita_delanteros():
     )
 
 
-def test_un_rival_directo_pesa_mas():
-    directo = defensa_con(
-        Escena(eventos=historial(9)), modelo_con(distancias={RIVAL: 5})
+def test_un_rival_directo_me_elige_mas_a_mi_que_a_los_demas():
+    """RIVAL y TERCERO no tienen clausulazos (mismo ritmo), pero RIVAL va cerca de mí:
+    de sus clausulazos me toca una parte f / (f + R − 1) en vez de 1 / R."""
+    e = Escena(eventos=historial(9))
+    ctx = contexto_liga(e.sit, CONFIG)
+    por_id = {
+        a.manager_id: a
+        for a in cl.amenazas(ctx, modelo_con(distancias={RIVAL: 5}), CONFIG)
+    }
+    f = CONFIG["clausulas"]["multiplicador_rival_directo"]
+    assert por_id[RIVAL].tasa / por_id[TERCERO].tasa == pytest.approx(
+        (f / (f + 2)) / (1 / 3)
     )
-    pesos = {a.manager_id: a.pesos["DEL"] for a in directo.amenazas}
-    assert pesos[RIVAL] > pesos[OTRO] == pytest.approx(pesos[TERCERO])
+    assert por_id[RIVAL].pesos == por_id[TERCERO].pesos
+
+
+def test_si_ningun_rival_destaca_no_se_nombra_a_ninguno():
+    e = Escena(eventos=historial(9))
+    ctx = replace(contexto_liga(e.sit, CONFIG), hechos_por_manager={})
+    defensa = replace(
+        defensa_con(e, modelo_con()), amenazas=cl.amenazas(ctx, modelo_con(), CONFIG)
+    )
+    assert cl.amenaza_principal(defensa.jugadores[0], defensa) is None
 
 
 def test_el_blindaje_dice_quien_mas_lo_querria():

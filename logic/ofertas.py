@@ -18,7 +18,7 @@ from itertools import combinations
 from logic.features import Features, Situacion
 from logic.formato import coma, millones, pct
 from logic.plan import PlanDia
-from logic.rivals import ModeloRivales
+from logic.rivals import ModeloRivales, es_rival_directo
 from logic.rules import tope_exposicion, validar_ventas
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import (
@@ -120,10 +120,7 @@ def _evaluar(
 
     rival = modelo.perfiles.get(oferta["ofertante_id"])
     distancia = rival.distancia_puntos if rival else None
-    directo = (
-        distancia is not None
-        and abs(distancia) <= config["rivales"]["distancia_rival_directo"]
-    )
+    directo = es_rival_directo(distancia, config)
     coste = 0
     if directo:
         ep_h = max(0.0, ep_horizonte(perfil, config, ks))

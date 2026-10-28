@@ -204,6 +204,15 @@ def _confianza(n: int, k: float) -> float:
     return n / (n + k) if n + k > 0 else 0.0
 
 
+def es_rival_directo(distancia_puntos: int | None, config: dict) -> bool:
+    """A `rivales.distancia_rival_directo` puntos o menos de mí, por delante o por
+    detrás. Sin clasificación conocida, no."""
+    return (
+        distancia_puntos is not None
+        and abs(distancia_puntos) <= config["rivales"]["distancia_rival_directo"]
+    )
+
+
 def construir_modelo(
     datos: DatosMotor, situacion: Situacion, config: dict, fecha_corte: datetime
 ) -> ModeloRivales:
@@ -492,8 +501,7 @@ def valor_defensivo(
         (qs[rid], rid, p.distancia_puntos)
         for rid, p in modelo.perfiles.items()
         if rid in qs
-        and p.distancia_puntos is not None
-        and abs(p.distancia_puntos) <= cfg["distancia_rival_directo"]
+        and es_rival_directo(p.distancia_puntos, config)
         and p.necesidades.get(posicion, 0.0) > cfg["necesidad_base"]
     ]
     if not candidatos:

@@ -153,8 +153,7 @@ CONFIG_MODELOS = {
         "pasos_blindaje_tras_robo": 1,
         "umbral_beneficio_defensa": 0,
         "prior_dias": 15,
-        "peso_necesidad": 0.5,
-        "factor_rival_directo": 1.5,
+        "multiplicador_rival_directo": 1.5,
     },
     "precio_punto": {
         "valor_competitivo": 150_000,

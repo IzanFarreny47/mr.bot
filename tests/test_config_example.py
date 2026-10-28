@@ -128,8 +128,7 @@ def test_config_example_tiene_los_parametros_de_m4_y_d4():
         "pasos_blindaje_tras_robo",
         "umbral_beneficio_defensa",
         "prior_dias",
-        "peso_necesidad",
-        "factor_rival_directo",
+        "multiplicador_rival_directo",
     }
     assert config["liga"].keys() >= {
         "proteccion_clausula_dias",

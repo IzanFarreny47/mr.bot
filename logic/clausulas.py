@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING
 from core.tiempo import dia_madrid
 from logic.features import Features, Situacion
 from logic.formato import coma, hora_madrid, millones, pct
-from logic.rivals import ModeloRivales
+from logic.rivals import ModeloRivales, es_rival_directo
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import PerfilJugador, PrecioPunto, ep_horizonte, valor_para_mi
 
@@ -94,6 +94,19 @@ class Defensa:
     jugadores: tuple[Vulnerable, ...]
     # Sin modelo de rivales, vacío: un rival genérico con la tasa media de la liga.
     amenazas: tuple[Amenaza, ...] = ()
+    # Σ_r tasa_r × peso_r[posición], calculada una vez (se usa en cada paso de D4).
+    tasa_por_posicion: dict[str, float] = field(init=False)
+
+    def __post_init__(self) -> None:
+        posiciones = {pos for a in self.amenazas for pos in a.pesos}
+        object.__setattr__(
+            self,
+            "tasa_por_posicion",
+            {
+                pos: sum(a.tasa * a.pesos.get(pos, 1.0) for a in self.amenazas)
+                for pos in posiciones
+            },
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,7 +238,9 @@ def _p_robo_dia(v: Vulnerable, cl: int, defensa: Defensa, config: dict) -> float
 def _tasa_contra(posicion: str, defensa: Defensa) -> float:
     if not defensa.amenazas:
         return defensa.contexto.tasa
-    return sum(a.tasa * a.pesos.get(posicion, 1.0) for a in defensa.amenazas)
+    if posicion in defensa.tasa_por_posicion:
+        return defensa.tasa_por_posicion[posicion]
+    return sum(a.tasa for a in defensa.amenazas)  # posición sin pesos: peso 1
 
 
 def amenazas(
@@ -234,60 +249,63 @@ def amenazas(
     """Cada rival activo como posible ladrón. Su ritmo de clausulazos sale del feed,
     suavizado hacia la media de la liga con `clausulas.prior_dias` días ficticios (un
     rival sin historial no es inofensivo, es "normal"): `λ_r = (n_r + m · tasa) /
-    (días + m)`. Contra mí, `λ_r / rivales` (cuando clausula, puede elegir a cualquiera
-    de los demás). Los pesos por posición mezclan lo que le falta (`necesidades` de
-    M5, con `clausulas.peso_necesidad`) y si es rival directo
-    (`clausulas.factor_rival_directo`), y se normalizan para que su media entre los
-    rivales sea 1: reparten el riesgo, no lo inflan."""
+    (días + m)`.
+
+    Nada de esto infla el riesgo, solo lo reparte:
+    - **A quién roba:** elige entre sus `R` posibles víctimas (yo y los demás rivales);
+      si soy rival directo suyo (`es_rival_directo`) pesa `f =
+      clausulas.multiplicador_rival_directo` y el resto 1: contra mí, `λ_r × f /
+      (f + R − 1)` (`λ_r / R` si no lo soy).
+    - **Qué posición:** su ritmo se reparte por posiciones con `1 − peso + peso ×
+      necesidad_r[pos]` (`rivales.peso_necesidad`, necesidades de M5), normalizado para
+      que su media entre posiciones sea 1."""
     cfg = config["clausulas"]
+    peso = config["rivales"]["peso_necesidad"]
     perfiles = modelo.perfiles
     if not perfiles:
         return ()
     m = cfg["prior_dias"]
-    distancia_directo = config["rivales"]["distancia_rival_directo"]
-    brutos: dict[int, dict[str, float]] = {}
-    for rid, p in perfiles.items():
-        directo = (
-            p.distancia_puntos is not None
-            and abs(p.distancia_puntos) <= distancia_directo
-        )
-        factor = cfg["factor_rival_directo"] if directo else 1.0
-        brutos[rid] = {
-            pos: (1 - cfg["peso_necesidad"] + cfg["peso_necesidad"] * nec) * factor
-            for pos, nec in p.necesidades.items()
-        }
-    posiciones = {pos for pesos in brutos.values() for pos in pesos}
-    medias = {
-        pos: sum(b.get(pos, 1.0) for b in brutos.values()) / len(brutos)
-        for pos in posiciones
-    }
     dias = ctx.dias_ventana + m
+    victimas = len(perfiles)  # para un rival: los demás rivales y yo
     resultado = []
     for rid in sorted(perfiles):
+        p = perfiles[rid]
         n = ctx.hechos_por_manager.get(rid, 0)
         lam = (n + m * ctx.tasa) / dias if dias else 0.0
+        f = (
+            cfg["multiplicador_rival_directo"]
+            if es_rival_directo(p.distancia_puntos, config)
+            else 1.0
+        )
+        brutos = {pos: 1 - peso + peso * nec for pos, nec in p.necesidades.items()}
+        media = sum(brutos.values()) / len(brutos) if brutos else 1.0
         resultado.append(
             Amenaza(
                 manager_id=rid,
                 nombre=modelo.nombres.get(rid, f"manager {rid}"),
-                tasa=lam / len(perfiles),
+                tasa=lam * f / (f + victimas - 1),
                 clausulazos=n,
-                pesos={
-                    pos: brutos[rid].get(pos, 1.0) / medias[pos] if medias[pos] else 1.0
-                    for pos in posiciones
-                },
+                pesos={pos: x / media for pos, x in brutos.items()} if media else {},
             )
         )
     return tuple(resultado)
 
 
 def amenaza_principal(v: Vulnerable, defensa: Defensa) -> tuple[Amenaza, float] | None:
-    """El rival que más aporta al riesgo de `v` y su parte (0-1) del total."""
-    aportes = [(a, a.tasa * a.pesos.get(v.posicion, 1.0)) for a in defensa.amenazas]
+    """El rival que más aporta al riesgo de `v` y su parte (0-1) del total. None si
+    ninguno destaca (empate en cabeza, p. ej. liga sin clausulazos ni plantillas
+    conocidas): nombrar a uno sería inventárselo."""
+    aportes = sorted(
+        ((a, a.tasa * a.pesos.get(v.posicion, 1.0)) for a in defensa.amenazas),
+        key=lambda t: t[1],
+        reverse=True,
+    )
     total = sum(x for _, x in aportes)
     if total <= 0:
         return None
-    a, x = max(aportes, key=lambda t: t[1])
+    a, x = aportes[0]
+    if len(aportes) > 1 and math.isclose(x, aportes[1][1], rel_tol=1e-9):
+        return None
     return a, x / total
 
 
@@ -518,10 +536,7 @@ def candidatos_ataque(
             continue
         rival = modelo.perfiles.get(manager_id)
         distancia = rival.distancia_puntos if rival else None
-        directo = (
-            distancia is not None
-            and abs(distancia) <= config["rivales"]["distancia_rival_directo"]
-        )
+        directo = es_rival_directo(distancia, config)
         for j in jugadores:
             jid, cl = j["jugador_id"], j.get("clausula")
             perfil = perfiles_rivales.get(jid)
@@ -629,7 +644,8 @@ def _recomendacion_blindar(
         a, parte = principal
         factores.append(
             Factor(
-                f"Quien más lo querría: {a.nombre} ({a.clausulazos} clausulazos "
+                f"Quien más lo querría: {a.nombre} ({a.clausulazos} "
+                f"{'clausulazo' if a.clausulazos == 1 else 'clausulazos'} "
                 f"en {round(defensa.contexto.dias_ventana)} días; "
                 f"{pct(parte)} del riesgo)",
                 0.0,
