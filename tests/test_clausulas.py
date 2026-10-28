@@ -18,6 +18,7 @@ from logic.clausulas import (
     recomendar_clausulas,
     riesgos_clausula,
 )
+from logic.rivals import ModeloRivales, PerfilRival
 from logic.tipos import Recomendacion
 from tests.builders import (
     AYER,
@@ -367,7 +368,7 @@ def test_el_numero_de_pasos_es_el_que_mas_ahorra_neto():
         nueva = clausula(v.floor, k, CONFIG)
         p0 = cl._p_inicial(defensa, CONFIG)
         antes = cl._perdida_total(defensa, p0, {15: v.clausula}, CONFIG)
-        p1 = {15: cl._p_robo_dia(v.valor_rival, nueva, defensa.contexto, CONFIG)}
+        p1 = {15: cl._p_robo_dia(v, nueva, defensa, CONFIG)}
         despues = cl._perdida_total(defensa, p1, {15: nueva}, CONFIG)
         neto[k] = antes - despues - coste_subir(v.floor, k, CONFIG)
     assert b.detalle["pasos"] == max(neto, key=neto.get)
@@ -792,3 +793,103 @@ def test_aceptar_una_oferta_libera_una_plaza_para_clausular():
     r = e.correr(ingreso(1_000_000))
     assert len(acciones(r, "clausular")) == 2
     assert r.inputs["ataque"]["maximo"] == 2
+
+
+# --- Riesgo por rival ----------------------------------------------------------------
+
+BASE = {"POR": 0.2, "DEF": 0.2, "MED": 0.2, "DEL": 0.2}
+
+
+def modelo_con(necesidades=None, distancias=None):
+    """Modelo de rivales con las `necesidades` (manager → posición → 0-1) dadas."""
+    necesidades, distancias = necesidades or {}, distancias or {}
+    perfiles = {
+        m: PerfilRival(
+            m, 0, 1.08, 0.1, 0.0, necesidades.get(m, BASE), None, distancias.get(m), 0.0
+        )
+        for m in (RIVAL, OTRO, TERCERO)
+    }
+    nombres = {RIVAL: "Rival", OTRO: "Otro", TERCERO: "Tercero"}
+    return ModeloRivales(perfiles, 1.08, 0.1, 0, 0.0, nombres)
+
+
+def defensa_con(e, modelo_rivales):
+    return preparar_defensa(e.sit, e.perfiles, e.feats, PRECIO, CONFIG, modelo_rivales)
+
+
+def test_quien_clausula_mas_es_la_mayor_amenaza_y_sin_historial_no_es_cero():
+    e = Escena(eventos=historial(9))  # los 9 clausulazos los hace OTRO
+    por_id = {a.manager_id: a for a in defensa_con(e, modelo_con()).amenazas}
+    assert por_id[OTRO].clausulazos == 9
+    assert por_id[OTRO].tasa > por_id[RIVAL].tasa > 0
+    assert por_id[RIVAL].tasa == pytest.approx(por_id[TERCERO].tasa)
+
+
+def test_ritmo_de_cada_rival_suavizado_hacia_la_liga():
+    """λ_r = (n_r + m · tasa) / (días + m), y contra mí λ_r / rivales: si clausula,
+    puede elegir a cualquiera de los demás."""
+    e = Escena(eventos=historial(9))
+    ctx = contexto_liga(e.sit, CONFIG)
+    m = CONFIG["clausulas"]["prior_dias"]
+    por_id = {a.manager_id: a for a in cl.amenazas(ctx, modelo_con(), CONFIG)}
+    assert por_id[OTRO].tasa == pytest.approx((9 + m * ctx.tasa) / (30 + m) / 3)
+    assert por_id[RIVAL].tasa == pytest.approx((0 + m * ctx.tasa) / (30 + m) / 3)
+    assert all(p == pytest.approx(1) for p in por_id[RIVAL].pesos.values())
+
+
+def test_los_pesos_por_posicion_reparten_sin_inflar():
+    necesita_del = {RIVAL: {**BASE, "DEL": 1.0}}
+    amenazas = defensa_con(Escena(eventos=historial(9)), modelo_con(necesita_del))
+    pesos = {a.manager_id: a.pesos for a in amenazas.amenazas}
+    assert pesos[RIVAL]["DEL"] > 1 > pesos[OTRO]["DEL"]
+    for pos in BASE:
+        assert sum(p[pos] for p in pesos.values()) / 3 == pytest.approx(1)
+
+
+def test_un_delantero_corre_mas_riesgo_si_el_que_clausula_necesita_delanteros():
+    e = Escena(eventos=historial(9))
+    otro_necesita = defensa_con(e, modelo_con({OTRO: {**BASE, "DEL": 1.0}}))
+    nadie_necesita = defensa_con(e, modelo_con())
+    assert (
+        riesgos_clausula(otro_necesita, CONFIG)[15]
+        > riesgos_clausula(nadie_necesita, CONFIG)[15]
+    )
+
+
+def test_un_rival_directo_pesa_mas():
+    directo = defensa_con(
+        Escena(eventos=historial(9)), modelo_con(distancias={RIVAL: 5})
+    )
+    pesos = {a.manager_id: a.pesos["DEL"] for a in directo.amenazas}
+    assert pesos[RIVAL] > pesos[OTRO] == pytest.approx(pesos[TERCERO])
+
+
+def test_el_blindaje_dice_quien_mas_lo_querria():
+    e = Escena(eventos=historial(9))
+    defensa = defensa_con(e, modelo_con())
+    r = recomendar_clausulas(
+        e.sit,
+        defensa,
+        e.perfiles,
+        e.perfiles_rivales,
+        e.feats,
+        PRECIO,
+        e.modelo,
+        plan_de(e.sit, config=CONFIG),
+        CONFIG,
+    )
+    (b,) = acciones(r, "blindar")
+    textos = [f.descripcion for f in b.factores]
+    assert any(
+        t.startswith("Quien más lo querría: Otro (9 clausulazos en 30 días")
+        for t in textos
+    )
+
+
+def test_no_blinda_si_la_ganancia_no_llega_al_umbral():
+    (b,) = acciones(Escena(eventos=historial(9)).correr(), "blindar")
+    config = deepcopy(CONFIG)
+    config["clausulas"]["umbral_beneficio_defensa"] = round(b.score) + 1
+    assert (
+        acciones(Escena(eventos=historial(9), config=config).correr(), "blindar") == []
+    )
