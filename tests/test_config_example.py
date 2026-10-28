@@ -126,6 +126,9 @@ def test_config_example_tiene_los_parametros_de_m4_y_d4():
         "pendiente_atractivo",
         "dias_horizonte",
         "pasos_blindaje_tras_robo",
+        "umbral_beneficio_defensa",
+        "prior_dias",
+        "multiplicador_rival_directo",
     }
     assert config["liga"].keys() >= {
         "proteccion_clausula_dias",

@@ -483,8 +483,11 @@ def _ejecutar_motor(
     )
 
     mercado, rivales_perfiles = _perfiles_ajenos(situacion, perfil)
-    # M4: el riesgo de cláusula de mis jugadores sale de la parte de defensa de D4.
-    defensa = preparar_defensa(situacion, perfiles, hoy, precio, config)
+    rivales = construir_modelo(datos, situacion, config, fecha_corte)
+    inputs["rivales"] = resumen_modelo(rivales)
+    # M4: el riesgo de cláusula de mis jugadores sale de la parte de defensa de D4,
+    # que usa a cada rival (M5) como posible ladrón.
+    defensa = preparar_defensa(situacion, perfiles, hoy, precio, config, rivales)
     riesgos = risk.predecir_todos(
         riesgos_clausula(defensa, config),
         hoy.jugadores,
@@ -497,9 +500,6 @@ def _ejecutar_motor(
         jid: {"total": r.total, "componentes": r.componentes}
         for jid, r in riesgos.items()
     }
-    rivales = construir_modelo(datos, situacion, config, fecha_corte)
-    inputs["rivales"] = resumen_modelo(rivales)
-
     recomendaciones, _ = _decisiones(
         _Entrada(
             situacion, config, hoy, precio, rivales, riesgos, defensa, perfiles,

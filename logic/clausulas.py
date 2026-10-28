@@ -22,15 +22,15 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import combinations
 from typing import TYPE_CHECKING
 
 from core.tiempo import dia_madrid
 from logic.features import Features, Situacion
-from logic.formato import coma, hora_madrid, millones
-from logic.rivals import ModeloRivales
+from logic.formato import coma, hora_madrid, millones, pct
+from logic.rivals import ModeloRivales, es_rival_directo
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import PerfilJugador, PrecioPunto, ep_horizonte, valor_para_mi
 
@@ -49,6 +49,23 @@ class ContextoClausulas:
     recibidos_hoy: int  # clausulazos que me han hecho hoy (día de Madrid)
     hechos_hoy: int  # los que he hecho yo hoy
     rivales_con_clausulazo_hoy: frozenset[int]  # los que ya no pueden recibir más
+    # Clausulazos hechos por cada manager en la ventana, y los días que mide la ventana
+    # (menos de `dias_historial` si el feed conocido es más corto).
+    hechos_por_manager: dict[int, int] = field(default_factory=dict)
+    dias_ventana: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Amenaza:
+    """Un rival como posible ladrón de mis jugadores. `tasa` son los clausulazos que se
+    espera que me haga al día a un jugador "normal" (atractivo 0); `pesos` la reparte
+    por posiciones según lo que le falta y si es rival directo (media 1 entre todos)."""
+
+    manager_id: int
+    nombre: str
+    tasa: float
+    clausulazos: int  # hechos en la ventana (a cualquiera)
+    pesos: dict[str, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +79,7 @@ class Vulnerable:
     clausula: int
     valor_justo: int  # para mí
     valor_rival: float  # aproximación de lo que vale para un rival cualquiera
+    posicion: str
     protegido: bool  # protegido ahora por la compra reciente o con escudo
     # Días del horizonte en que se le puede clausular: todos si no hay protección, los
     # que quedan tras acabar la protección temporal, ninguno con escudo (o si ya me han
@@ -74,6 +92,21 @@ class Vulnerable:
 class Defensa:
     contexto: ContextoClausulas
     jugadores: tuple[Vulnerable, ...]
+    # Sin modelo de rivales, vacío: un rival genérico con la tasa media de la liga.
+    amenazas: tuple[Amenaza, ...] = ()
+    # Σ_r tasa_r × peso_r[posición], calculada una vez (se usa en cada paso de D4).
+    tasa_por_posicion: dict[str, float] = field(init=False)
+
+    def __post_init__(self) -> None:
+        posiciones = {pos for a in self.amenazas for pos in a.pesos}
+        object.__setattr__(
+            self,
+            "tasa_por_posicion",
+            {
+                pos: sum(a.tasa * a.pesos.get(pos, 1.0) for a in self.amenazas)
+                for pos in posiciones
+            },
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +190,7 @@ def contexto_liga(situacion: Situacion, config: dict) -> ContextoClausulas:
         visto = (corte - min(e["fecha"] for e in conocidos)) / timedelta(days=1)
         dias = min(dias, max(1.0, visto))
     tasa = len(recientes) / (dias * managers) if managers else 0.0
+    hechos_por_manager = Counter(e["comprador_id"] for e in recientes)
     de_hoy = [e for e in clausulazos if dia_madrid(e["fecha"]) == dia_madrid(corte)]
     recibidos = Counter(e["vendedor_id"] for e in de_hoy)
     maximo = config["liga"]["clausulazos_recibidos_max_dia"]
@@ -168,6 +202,8 @@ def contexto_liga(situacion: Situacion, config: dict) -> ContextoClausulas:
         rivales_con_clausulazo_hoy=frozenset(
             m for m, n in recibidos.items() if n >= maximo and m != situacion.mi_id
         ),
+        hechos_por_manager=dict(hechos_por_manager),
+        dias_ventana=float(dias),
     )
 
 
@@ -187,17 +223,90 @@ def valor_para_rival(perfil: PerfilJugador, config: dict) -> float:
     )
 
 
-def _p_robo_dia(
-    valor_rival: float, cl: int, ctx: ContextoClausulas, config: dict
-) -> float:
-    """Probabilidad diaria de que me lo clausulen, sin contar el límite diario:
-    `tasa × 2 · sigmoide(pendiente × atractivo)`. `tasa` ya es por manager que recibe
-    (clausulazos / (días × managers)), así que no se multiplica por los rivales; el
-    `2 ·` deja un jugador de atractivo 0 (cláusula = lo que vale) en la tasa media."""
-    atractivo = (valor_rival - cl) / cl
+def _p_robo_dia(v: Vulnerable, cl: int, defensa: Defensa, config: dict) -> float:
+    """Probabilidad diaria de que me clausulen a `v` con cláusula `cl`, sin contar el
+    límite diario: `Σ_rivales tasa_r × peso_r[posición] × 2 · sigmoide(pendiente ×
+    atractivo)`. El `2 ·` deja un jugador de atractivo 0 (cláusula = lo que vale) en
+    la tasa. Sin amenazas (sin modelo de rivales), un rival genérico: la tasa media
+    por manager que recibe."""
+    atractivo = (v.valor_rival - cl) / cl
     x = config["clausulas"]["pendiente_atractivo"] * atractivo
     sigmoide = 1 / (1 + math.exp(-x)) if x > -700 else 0.0
-    return min(1.0, ctx.tasa * 2 * sigmoide)
+    return min(1.0, _tasa_contra(v.posicion, defensa) * 2 * sigmoide)
+
+
+def _tasa_contra(posicion: str, defensa: Defensa) -> float:
+    if not defensa.amenazas:
+        return defensa.contexto.tasa
+    if posicion in defensa.tasa_por_posicion:
+        return defensa.tasa_por_posicion[posicion]
+    return sum(a.tasa for a in defensa.amenazas)  # posición sin pesos: peso 1
+
+
+def amenazas(
+    ctx: ContextoClausulas, modelo: ModeloRivales, config: dict
+) -> tuple[Amenaza, ...]:
+    """Cada rival activo como posible ladrón. Su ritmo de clausulazos sale del feed,
+    suavizado hacia la media de la liga con `clausulas.prior_dias` días ficticios (un
+    rival sin historial no es inofensivo, es "normal"): `λ_r = (n_r + m · tasa) /
+    (días + m)`.
+
+    Nada de esto infla el riesgo, solo lo reparte:
+    - **A quién roba:** elige entre sus `R` posibles víctimas (yo y los demás rivales);
+      si soy rival directo suyo (`es_rival_directo`) pesa `f =
+      clausulas.multiplicador_rival_directo` y el resto 1: contra mí, `λ_r × f /
+      (f + R − 1)` (`λ_r / R` si no lo soy).
+    - **Qué posición:** su ritmo se reparte por posiciones con `1 − peso + peso ×
+      necesidad_r[pos]` (`rivales.peso_necesidad`, necesidades de M5), normalizado para
+      que su media entre posiciones sea 1."""
+    cfg = config["clausulas"]
+    peso = config["rivales"]["peso_necesidad"]
+    perfiles = modelo.perfiles
+    if not perfiles:
+        return ()
+    m = cfg["prior_dias"]
+    dias = ctx.dias_ventana + m
+    victimas = len(perfiles)  # para un rival: los demás rivales y yo
+    resultado = []
+    for rid in sorted(perfiles):
+        p = perfiles[rid]
+        n = ctx.hechos_por_manager.get(rid, 0)
+        lam = (n + m * ctx.tasa) / dias if dias else 0.0
+        f = (
+            cfg["multiplicador_rival_directo"]
+            if es_rival_directo(p.distancia_puntos, config)
+            else 1.0
+        )
+        brutos = {pos: 1 - peso + peso * nec for pos, nec in p.necesidades.items()}
+        media = sum(brutos.values()) / len(brutos) if brutos else 1.0
+        resultado.append(
+            Amenaza(
+                manager_id=rid,
+                nombre=modelo.nombres.get(rid, f"manager {rid}"),
+                tasa=lam * f / (f + victimas - 1),
+                clausulazos=n,
+                pesos={pos: x / media for pos, x in brutos.items()} if media else {},
+            )
+        )
+    return tuple(resultado)
+
+
+def amenaza_principal(v: Vulnerable, defensa: Defensa) -> tuple[Amenaza, float] | None:
+    """El rival que más aporta al riesgo de `v` y su parte (0-1) del total. None si
+    ninguno destaca (empate en cabeza, p. ej. liga sin clausulazos ni plantillas
+    conocidas): nombrar a uno sería inventárselo."""
+    aportes = sorted(
+        ((a, a.tasa * a.pesos.get(v.posicion, 1.0)) for a in defensa.amenazas),
+        key=lambda t: t[1],
+        reverse=True,
+    )
+    total = sum(x for _, x in aportes)
+    if total <= 0:
+        return None
+    a, x = aportes[0]
+    if len(aportes) > 1 and math.isclose(x, aportes[1][1], rel_tol=1e-9):
+        return None
+    return a, x / total
 
 
 def _riesgos_dia(p: dict[int, float]) -> dict[int, float]:
@@ -256,8 +365,10 @@ def preparar_defensa(
     features: Features,
     precio: PrecioPunto,
     config: dict,
+    modelo: ModeloRivales | None = None,
 ) -> Defensa:
-    """Mis jugadores con lo necesario para su riesgo de robo (`perfiles`: los míos)."""
+    """Mis jugadores con lo necesario para su riesgo de robo (`perfiles`: los míos) y,
+    con el modelo de rivales (M5), quién podría robármelos."""
     ctx = contexto_liga(situacion, config)
     clausulado_hoy = (
         ctx.recibidos_hoy >= config["liga"]["clausulazos_recibidos_max_dia"]
@@ -287,6 +398,7 @@ def preparar_defensa(
                     perfil, mi_plantilla, precio, config
                 ).valor_justo,
                 valor_rival=valor_para_rival(perfil, config),
+                posicion=perfil.posicion,
                 protegido=escudo or hasta is not None,
                 dias_expuesto=_dias_expuesto(
                     escudo, hasta, clausulado_hoy, situacion, config
@@ -294,14 +406,16 @@ def preparar_defensa(
                 protegido_hasta=None if escudo else hasta,
             )
         )
-    return Defensa(ctx, tuple(jugadores))
+    return Defensa(
+        ctx, tuple(jugadores), amenazas(ctx, modelo, config) if modelo else ()
+    )
 
 
 def _p_inicial(defensa: Defensa, config: dict) -> dict[int, float]:
     return {
         v.jugador_id: 0.0
         if v.dias_expuesto == 0
-        else _p_robo_dia(v.valor_rival, v.clausula, defensa.contexto, config)
+        else _p_robo_dia(v, v.clausula, defensa, config)
         for v in defensa.jugadores
     }
 
@@ -343,10 +457,11 @@ def elegir_blindajes(
     """Blindajes que compensan, de uno en uno: en cada ronda, el jugador y el número de
     pasos que más reducen la pérdida esperada de TODA mi plantilla (el riesgo que
     quito a uno se reparte entre los demás) una vez pagado el coste, mientras quepa
-    en `presupuesto` y la ganancia sea positiva."""
+    en `presupuesto` y la ganancia supere `clausulas.umbral_beneficio_defensa`."""
     ctx = defensa.contexto
     if ctx.recibidos_hoy >= config["liga"]["clausulazos_recibidos_max_dia"]:
         return []
+    umbral = config["clausulas"]["umbral_beneficio_defensa"]
     p = _p_inicial(defensa, config)
     clausulas = {v.jugador_id: v.clausula for v in defensa.jugadores}
     pasos = {v.jugador_id: v.paso for v in defensa.jugadores}
@@ -364,12 +479,12 @@ def elegir_blindajes(
                 nueva = clausula(v.floor, pasos[jid] + k, config)
                 p_nueva = {
                     **p,
-                    jid: _p_robo_dia(v.valor_rival, nueva, ctx, config),
+                    jid: _p_robo_dia(v, nueva, defensa, config),
                 }
                 evitada = base - _perdida_total(
                     defensa, p_nueva, {**clausulas, jid: nueva}, config
                 )
-                if evitada - coste > 0 and (
+                if evitada - coste > umbral and (
                     mejor is None or evitada - coste > mejor[0]
                 ):
                     blindaje = Blindaje(
@@ -421,10 +536,7 @@ def candidatos_ataque(
             continue
         rival = modelo.perfiles.get(manager_id)
         distancia = rival.distancia_puntos if rival else None
-        directo = (
-            distancia is not None
-            and abs(distancia) <= config["rivales"]["distancia_rival_directo"]
-        )
+        directo = es_rival_directo(distancia, config)
         for j in jugadores:
             jid, cl = j["jugador_id"], j.get("clausula")
             perfil = perfiles_rivales.get(jid)
@@ -507,7 +619,7 @@ def _pasos(n: int) -> str:
 
 
 def _recomendacion_blindar(
-    b: Blindaje, v: Vulnerable, confianza: float
+    b: Blindaje, v: Vulnerable, confianza: float, defensa: Defensa
 ) -> Recomendacion:
     factores = [
         Factor(
@@ -527,6 +639,18 @@ def _recomendacion_blindar(
             b.perdida_evitada,
         ),
     ]
+    principal = amenaza_principal(v, defensa)
+    if principal is not None:
+        a, parte = principal
+        factores.append(
+            Factor(
+                f"Quien más lo querría: {a.nombre} ({a.clausulazos} "
+                f"{'clausulazo' if a.clausulazos == 1 else 'clausulazos'} "
+                f"en {round(defensa.contexto.dias_ventana)} días; "
+                f"{pct(parte)} del riesgo)",
+                0.0,
+            )
+        )
     if v.protegido_hasta is not None:
         factores.append(
             Factor(f"Su protección acaba el {hora_madrid(v.protegido_hasta)}", 0.0)
@@ -626,7 +750,7 @@ def recomendar_clausulas(
     por_jugador = {v.jugador_id: v for v in defensa.jugadores}
     recomendaciones = [
         _recomendacion_blindar(
-            b, por_jugador[b.jugador_id], perfiles[b.jugador_id].confianza
+            b, por_jugador[b.jugador_id], perfiles[b.jugador_id].confianza, defensa
         )
         for b in blindajes
     ]

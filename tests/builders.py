@@ -151,6 +151,9 @@ CONFIG_MODELOS = {
         "pendiente_atractivo": 4.0,
         "dias_horizonte": 7,
         "pasos_blindaje_tras_robo": 1,
+        "umbral_beneficio_defensa": 0,
+        "prior_dias": 15,
+        "multiplicador_rival_directo": 1.5,
     },
     "precio_punto": {
         "valor_competitivo": 150_000,
