@@ -100,6 +100,47 @@ def test_sancionados_se_parsean_con_equipo_y_detalle():
     assert estados[0].probabilidad is None
 
 
+def _sancionado(foto: str, jugador: str | None) -> str:
+    enlace = (
+        f"<a class='jugador' href='https://www.futbolfantasy.com/jugadores/{jugador}'>"
+        f"{jugador}</a>"
+        if jugador
+        else ""
+    )
+    return (
+        "<div class='elemento sancionado'>"
+        f"<div class='fotocontainer'><img data-src='{foto}'></div>{enlace}"
+        "<span class='sancion'>Sanción disciplinaria (1/2)</span></div>"
+    )
+
+
+def _pagina_sancionados(*elementos: str) -> str:
+    return (
+        "<div class='lesionados_subwrapper'><section class='mod sancionados'>"
+        "<a href='https://www.futbolfantasy.com/laliga/equipos/espanyol'>Espanyol</a>"
+        f"{''.join(elementos)}</section></div>"
+    )
+
+
+def test_sancionados_se_salta_a_los_entrenadores():
+    html = _pagina_sancionados(
+        _sancionado("/uploads/images/entrenadores/ficha/113.png", None),
+        _sancionado("/uploads/images/jugadores/ficha/1.png", "pere-milla"),
+    )
+    estados = ff.parsear_sancionados(html)
+    assert [(e.id_externo, e.equipo_externo) for e in estados] == [
+        ("pere-milla", "espanyol")
+    ]
+
+
+def test_sancionado_sin_enlace_que_no_es_entrenador_es_html_cambiado():
+    html = _pagina_sancionados(
+        _sancionado("/uploads/images/jugadores/ficha/1.png", None)
+    )
+    with pytest.raises(FuenteNoDisponible, match="HTML cambiado"):
+        ff.parsear_sancionados(html)
+
+
 def test_sancionados_vacio_es_legitimo_pero_sin_contenedor_es_error():
     assert ff.parsear_sancionados("<div class='lesionados_subwrapper'></div>") == []
     with pytest.raises(FuenteNoDisponible, match="falta el contenedor"):
