@@ -39,6 +39,10 @@ SEL_LESION = ".comentario .lesion"
 SEL_DESDE = ".rounded-card__date"
 SEL_HASTA = ".rounded-card__status"
 SEL_SANCION = "span.sancion"
+# Los entrenadores sancionados salen en la misma lista, sin enlace de jugador: se
+# reconocen por la foto (`uploads/images/entrenadores/`).
+SEL_FOTO = ".fotocontainer img"
+RUTA_FOTO_ENTRENADOR = "/images/entrenadores/"
 ESTADO_POR_ICONO = {
     "lesionado_box_min.png": "lesion",
     "duda_box_min.png": "duda",
@@ -79,6 +83,13 @@ def _slug_equipo(nodo) -> str | None:
         if coincide:
             return coincide[1]
     return None
+
+
+def _es_entrenador(elemento) -> bool:
+    foto = elemento.select_one(SEL_FOTO)
+    if foto is None:
+        return False
+    return RUTA_FOTO_ENTRENADOR in (foto.get("data-src") or foto.get("src") or "")
 
 
 def _probabilidad(texto: str | None) -> float | None:
@@ -155,6 +166,8 @@ def parsear_sancionados(html: str) -> list[EstadoExterno]:
             if equipo is None:
                 raise ValueError("sección sin enlace de equipo")
             for e in seccion.select(SEL_ELEMENTO_SANCIONADO):
+                if _es_entrenador(e):
+                    continue
                 enlace = e.select_one(SEL_JUGADOR)
                 id_externo = RE_SLUG_JUGADOR.search(enlace["href"])[1]
                 estados.setdefault(

@@ -16,6 +16,8 @@ alineaciones probables (titulares y suplentes con su probabilidad) de los partid
   `fuentes.futbolfantasy.alineaciones: false` solo se piden las dos páginas de estados.
 - Si la web cambia o no responde, el bot lo registra, sigue sin esos datos y lo indica en el
   resumen de la recogida (`fuentes_caidas`).
+- La página de sancionados incluye también a los entrenadores sancionados (sin enlace de
+  jugador, con la foto en `uploads/images/entrenadores/`): el bot se los salta.
 
 ### Emparejamiento con Mister
 
