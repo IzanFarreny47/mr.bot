@@ -1694,13 +1694,16 @@ class BaseDatos:
             )
 
     def valores_cambiados(self, dia: date) -> int:
-        """Jugadores cuyo valor de `dia` difiere del del día anterior: 0 si Mister aún
-        no ha hecho la actualización diaria (o no se ha leído ese día)."""
+        """Jugadores cuyo valor de `dia` difiere del de la última lectura del catálogo
+        anterior (normalmente ayer; si el equipo estuvo apagado, la de antes): 0 si
+        Mister aún no ha hecho la actualización diaria o no hay con qué comparar."""
         fila = self._con.execute(
             "SELECT COUNT(*) AS n FROM valores_historicos hoy "
-            "JOIN valores_historicos ayer ON ayer.jugador_id = hoy.jugador_id "
-            "AND ayer.fecha = ? WHERE hoy.fecha = ? AND hoy.valor != ayer.valor",
-            ((dia - timedelta(days=1)).isoformat(), dia.isoformat()),
+            "JOIN valores_historicos antes ON antes.jugador_id = hoy.jugador_id "
+            "AND antes.fecha = (SELECT MAX(fecha) FROM valores_historicos "
+            "WHERE fuente = 'catalogo' AND fecha < ?) "
+            "WHERE hoy.fecha = ? AND hoy.valor != antes.valor",
+            (dia.isoformat(), dia.isoformat()),
         ).fetchone()
         return fila["n"]
 

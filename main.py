@@ -36,8 +36,10 @@ from core.tareas import (
     Entorno,
     Reintentar,
     candado,
+    cargar_reintentos,
     ejecutar,
     enviar_telegram,
+    guardar_reintentos,
     hacer_pendientes,
     jornadas_conocidas,
     recomendar,
@@ -461,10 +463,13 @@ def _tarea_ahora(tipo: str, bd: BaseDatos, ahora: datetime) -> Tarea | None:
     es de ayer: el informe no espera a que Mister actualice los valores."""
     jornada_id = None
     if tipo.startswith("prejornada"):
-        futuras = [j for j, inicio in jornadas_conocidas(bd) if inicio > ahora]
+        # La siguiente en empezar (no la de id más bajo: un aplazado la desordena).
+        futuras = [
+            (inicio, j) for j, inicio in jornadas_conocidas(bd) if inicio > ahora
+        ]
         if not futuras:
             return None
-        jornada_id = min(futuras)
+        jornada_id = min(futuras)[1]
     ayer = ahora - timedelta(days=1)
     return Tarea(f"manual:{tipo}", tipo, ayer, ahora + timedelta(days=1), jornada_id)
 
@@ -486,7 +491,10 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
             print("Otro proceso del bot está haciendo las tareas", file=sys.stderr)
             return 0 if comando == "pendientes" else 1
         if comando == "pendientes":
-            hechas = hacer_pendientes(e)
+            ruta_reintentos = data_dir() / "reintentos.json"
+            no_antes = cargar_reintentos(ruta_reintentos)
+            hechas = hacer_pendientes(e, no_antes)
+            guardar_reintentos(ruta_reintentos, no_antes)
             for tarea, estado in hechas:
                 print(f"{tarea.clave}: {estado}")
             if not hechas:

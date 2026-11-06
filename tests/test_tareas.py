@@ -6,7 +6,7 @@ import pytest
 
 import core.tareas as tareas
 from core.api_client import ContratoRoto, MisterNoDisponible, TokenCaducado
-from core.notifier import Aviso, Notifier
+from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.scheduler import Tarea
 from core.tareas import (
     Entorno,
@@ -199,7 +199,8 @@ def test_el_repaso_espera_a_que_la_prejornada_este_hecha(mundo, monkeypatch):
         tareas.scheduler,
         "pendientes",
         lambda ahora, jornadas, hechas, config: [
-            t for t in (pre("prejornada"), pre("prejornada_cambios"))
+            t
+            for t in (pre("prejornada"), pre("prejornada_cambios"))
             if t.clave not in hechas
         ],
     )
@@ -295,3 +296,79 @@ def test_el_servicio_hace_lo_pendiente_y_duerme(mundo, tmp_path):
     )
     assert mundo.titulos() == ["⚽ MISTER"]  # la segunda vuelta no repite
     assert len(esperas) == 2 and all(0 < s <= 15 * 60 for s in esperas)
+
+
+# --- Lo que encontró la revisión de la fase -----------------------------------------
+
+
+def test_sin_prejornada_en_el_calendario_el_repaso_se_hace(mundo, monkeypatch):
+    # El primer partido 10 min después del mercado: no hay prejornada, solo repaso.
+    monkeypatch.setattr(
+        tareas.scheduler,
+        "pendientes",
+        lambda ahora, jornadas, hechas, config: [
+            t for t in (pre("prejornada_cambios"),) if t.clave not in hechas
+        ],
+    )
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [("prejornada_cambios", "enviado")]
+
+
+def test_el_error_de_mister_se_avisa_una_vez_para_todas_las_tareas(mundo):
+    mundo.fallo = TokenCaducado("token", "401")
+    for tarea in (vigilar(), pre("prejornada"), INFORME):
+        with pytest.raises(Reintentar):
+            ejecutar(tarea, mundo.e)
+    assert len(mundo.titulos()) == 1
+
+
+def test_el_contrato_roto_no_se_repite_aunque_cambie_el_detalle(mundo):
+    for detalle in ("TypeError: avg", "KeyError: value"):
+        mundo.fallo = ContratoRoto("listado de jugadores", detalle)
+        with pytest.raises(Reintentar):
+            ejecutar(vigilar(), mundo.e)
+    assert len(mundo.titulos()) == 1
+    # Vuelve a ir bien: se olvida, y si vuelve a fallar se avisa otra vez.
+    mundo.fallo = None
+    mundo.avisos = []
+    ejecutar(vigilar(), mundo.e)
+    mundo.fallo = ContratoRoto("listado de jugadores", "TypeError: avg")
+    with pytest.raises(Reintentar):
+        ejecutar(vigilar(), mundo.e)
+    assert len(mundo.titulos()) == 2
+
+
+def test_telegram_a_medias_no_repite_el_mensaje(mundo, monkeypatch):
+    def corta(*a, **k):
+        error = ErrorTelegram("HTTP 500")
+        error.enviados = 1
+        raise error
+
+    monkeypatch.setattr(tareas, "enviar_telegram", corta)
+    assert ejecutar(INFORME, mundo.e) == "parcial"
+
+
+def test_el_servicio_sigue_si_una_vuelta_falla(tmp_path):
+    vueltas = iter([True, True, False])
+    esperas: list[float] = []
+
+    def roto():
+        raise OSError("config.yaml ilegible")
+
+    servicio(
+        roto,
+        tmp_path / "tareas.lock",
+        dormir=esperas.append,
+        seguir=lambda: next(vueltas),
+    )
+    assert esperas == [15 * 60, 15 * 60]
+
+
+def test_los_reintentos_se_guardan_entre_vueltas(tmp_path):
+    ruta = tmp_path / "reintentos.json"
+    assert tareas.cargar_reintentos(ruta) == {}
+    no_antes = {"vigilar:x": AHORA + timedelta(minutes=60)}
+    tareas.guardar_reintentos(ruta, no_antes)
+    assert tareas.cargar_reintentos(ruta) == no_antes
+    ruta.write_text("no es json", encoding="utf-8")
+    assert tareas.cargar_reintentos(ruta) == {}

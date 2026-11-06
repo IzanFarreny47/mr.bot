@@ -24,6 +24,7 @@ bot se avisa y la tarea se da por hecha.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -50,8 +51,14 @@ MENSAJE_TOKEN_CADUCADO = (
     "La sesión de Mister ha caducado: copia otra vez la cookie refresh-token "
     "en MISTER_REFRESH_TOKEN (.env)"
 )
-# Un candado más viejo que esto es de un proceso que murió sin soltarlo.
-_CANDADO_CADUCA = timedelta(hours=2)
+# Clave de los avisos de error de Mister (token caducado, API cambiada): uno para
+# todas las tareas, no uno por tipo.
+ORDEN_MISTER = "mister"
+# El candado solo se tiene mientras dura una vuelta (pocos minutos): uno más viejo es
+# de un proceso que murió (corte de luz, apagado a mitad).
+_CANDADO_CADUCA = timedelta(minutes=30)
+# Si una vuelta del servicio falla fuera de las tareas (config, BD), se espera esto.
+_ESPERA_TRAS_FALLO_S = 15 * 60
 
 
 def _ahora() -> datetime:
@@ -119,13 +126,20 @@ def anotar(notifier: Notifier, bd: BaseDatos, avisos: list[Aviso]) -> None:
 
 
 def avisar_error(
-    notifier: Notifier | None, bd: BaseDatos, orden: str, error: str | None
+    notifier: Notifier | None,
+    bd: BaseDatos,
+    orden: str,
+    error: str | None,
+    firma: Any = None,
 ) -> None:
     """Avisa por Telegram si la orden ha fallado y olvida el aviso si ha ido bien.
-    Un fallo al avisar (Telegram, la BD) no tapa el de la orden: solo se anota."""
+    Un fallo al avisar (Telegram, la BD) no tapa el de la orden: solo se anota.
+    `firma`: lo que hace que el aviso se repita (por defecto, el texto del error)."""
     if notifier is None:
         return
-    aviso = mensajes.error_bot(orden, error) if error else Aviso(f"error:{orden}")
+    aviso = (
+        mensajes.error_bot(orden, error, firma) if error else Aviso(f"error:{orden}")
+    )
     try:
         notifier.avisar(bd, aviso)
     except Exception as e:
@@ -218,9 +232,11 @@ def _vigilar(tarea: Tarea, e: Entorno) -> str:
 def _prejornada(tarea: Tarea, e: Entorno) -> str:
     recoger_registrado(e, "prejornada", ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora())
-    enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo="⏱️ PREJORNADA")
+    # La firma antes de mandar: si Telegram la corta a medias, el repaso ya compara
+    # con esta (si falla entera, la prejornada se reintenta y la vuelve a anotar).
     aviso = Aviso(f"prejornada:{tarea.jornada_id}", firma=firma_prejornada(resultado))
     e.notifier.anotar(e.bd, aviso)
+    enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo="⏱️ PREJORNADA")
     return "enviado"
 
 
@@ -260,17 +276,26 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
     except TokenCaducado:
         # Hasta que el usuario copie otro token no hay nada que hacer: se avisa una
         # vez (el aviso no se repite) y se sigue intentando por si ya lo ha cambiado.
-        avisar_error(e.notifier, e.bd, tarea.tipo, MENSAJE_TOKEN_CADUCADO)
+        # Un solo aviso para todas las tareas: es Mister, no la tarea.
+        avisar_error(e.notifier, e.bd, ORDEN_MISTER, MENSAJE_TOKEN_CADUCADO)
         raise Reintentar(MENSAJE_TOKEN_CADUCADO, reintento) from None
     except ContratoRoto as ex:
         texto = f"{type(ex).__name__}: {ex}"
-        avisar_error(e.notifier, e.bd, tarea.tipo, texto)
+        # La firma es el endpoint: el detalle puede cambiar entre reintentos.
+        avisar_error(e.notifier, e.bd, ORDEN_MISTER, texto, firma=ex.endpoint)
         raise Reintentar(
             texto, timedelta(minutes=horarios["reintento_contrato_min"])
         ) from None
-    except (MisterError, ErrorTelegram) as ex:
+    except ErrorTelegram as ex:
+        if ex.enviados:
+            # El principio ya ha llegado: repetirlo entero sería mandarlo dos veces.
+            log.warning("%s: Telegram cortó el mensaje a medias (%s)", tarea.clave, ex)
+            return "parcial"
+        raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
+    except MisterError as ex:
         raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
     avisar_error(e.notifier, e.bd, tarea.tipo, None)
+    avisar_error(e.notifier, e.bd, ORDEN_MISTER, None)
     return estado
 
 
@@ -294,16 +319,19 @@ def hacer_pendientes(
     ahora = e.ahora()
     hechas = e.bd.tareas_hechas(ahora - timedelta(days=3))
     tareas = scheduler.pendientes(ahora, jornadas_conocidas(e.bd), hechas, e.config)
+    claves = {t.clave for t in tareas}
     resultado: list[tuple[Tarea, str]] = []
     informe_hecho = False
     for tarea in tareas:
         if no_antes.get(tarea.clave, ahora) > ahora:
             continue
+        previa = f"prejornada:{tarea.jornada_id}"
         if (
             tarea.tipo == "prejornada_cambios"
-            and f"prejornada:{tarea.jornada_id}" not in hechas
+            and previa in claves
+            and previa not in hechas
         ):
-            continue  # sin la prejornada no hay con qué comparar: a la próxima vuelta
+            continue  # la prejornada aún no ha salido: el repaso, a la próxima vuelta
         if tarea.tipo == "vigilar" and informe_hecho:
             estado = "cubierta"  # el informe recién mandado ya lo dice todo
         else:
@@ -383,15 +411,37 @@ def servicio(
     contexto que da un `Entorno` nuevo en cada vuelta (config y BD frescas)."""
     no_antes: dict[str, datetime] = {}
     while seguir():
-        with crear_entorno() as e:
-            with candado(ruta_candado, e.ahora) as mio:
-                if mio:
-                    hacer_pendientes(e, no_antes)
-                else:
-                    log.info("Otro proceso está haciendo las tareas; se espera")
-            ahora = e.ahora()
-            espera = espera_hasta_siguiente(
-                ahora, jornadas_conocidas(e.bd), no_antes, e.config
-            )
+        try:
+            with crear_entorno() as e:
+                with candado(ruta_candado, e.ahora) as mio:
+                    if mio:
+                        hacer_pendientes(e, no_antes)
+                    else:
+                        log.info("Otro proceso está haciendo las tareas; se espera")
+                ahora = e.ahora()
+                espera = espera_hasta_siguiente(
+                    ahora, jornadas_conocidas(e.bd), no_antes, e.config
+                )
+        except Exception:
+            # Un config.yaml mal escrito o la BD ocupada no pueden parar el servicio:
+            # en Termux nadie lo volvería a arrancar.
+            log.exception("La vuelta del servicio ha fallado; se reintentará")
+            espera = _ESPERA_TRAS_FALLO_S
         log.info("Próxima comprobación en %.0f min", espera / 60)
         dormir(espera)
+
+
+def cargar_reintentos(ruta: Path) -> dict[str, datetime]:
+    """Los reintentos pendientes de `pendientes` (cada vuelta es un proceso nuevo):
+    sin guardarlos, el planificador del sistema reintentaría cada 15 minutos aunque
+    la tarea pida esperar más. Un archivo ilegible es como no tener ninguno."""
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return {clave: datetime.fromisoformat(m) for clave, m in datos.items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def guardar_reintentos(ruta: Path, no_antes: dict[str, datetime]) -> None:
+    datos = {clave: m.isoformat() for clave, m in no_antes.items()}
+    ruta.write_text(json.dumps(datos), encoding="utf-8")

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from html import escape
+from typing import Any
 
 from core.notifier import Aviso
 from core.tiempo import MADRID
@@ -314,13 +315,14 @@ def avisos(resultado: ResultadoMotor) -> list[Aviso]:
     ]
 
 
-def error_bot(orden: str, texto: str) -> Aviso:
+def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
     """⚠️ La orden ha fallado (token caducado, endpoint roto...). Se repite solo si
-    cambia el error; al volver a ir bien se olvida."""
+    cambia la `firma` (por defecto, el texto del error); al volver a ir bien se
+    olvida."""
     return Aviso(
         f"error:{orden}",
         f"⚠️ <b>Error del bot</b> en <code>{e(orden)}</code>\n{e(texto)}",
-        texto,
+        texto if firma is None else firma,
     )
 
 

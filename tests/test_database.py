@@ -1049,3 +1049,21 @@ def test_guardar_sin_recomendaciones_no_hace_nada(bd):
     bd.guardar_recomendaciones([_recomendacion()], T0, {})
     bd.guardar_recomendaciones([], T1, {})
     assert contar(bd, "recomendaciones") == 1
+
+
+def test_valores_cambiados_compara_con_la_ultima_lectura_aunque_no_sea_ayer(bd):
+    def leer(dia, valor):
+        jugador = JugadorCatalogo(
+            1, "J", "DEL", 10, valor, valor, 0, 0.0, "ok", None, None
+        )
+        momento = datetime(2026, 11, dia, 8, tzinfo=UTC)
+        bd.guardar_jugadores([jugador], momento)
+        bd.guardar_valores_catalogo([jugador], momento)
+
+    leer(3, 1_000_000)
+    # Del 4 y el 5 no hay lectura (equipo apagado); el 6 Mister ya ha actualizado.
+    leer(6, 1_100_000)
+    assert bd.valores_cambiados(date(2026, 11, 6)) == 1
+    # Sin cambio respecto a la última lectura: aún no ha actualizado.
+    leer(7, 1_100_000)
+    assert bd.valores_cambiados(date(2026, 11, 7)) == 0
