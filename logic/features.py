@@ -693,11 +693,11 @@ def proxima_jornada(jornadas: list[dict], fecha_corte: datetime) -> dict | None:
     empezadas = [j for j in con_fechas if j["inicio"] <= fecha_corte]
     if empezadas:
         ultima = max(empezadas, key=lambda j: j["inicio"])
-        if ultima["fin"] is not None and ultima["fin"] > fecha_corte:
+        if ultima["fin"] is None or ultima["fin"] > fecha_corte:
             return ultima
-    siguientes = [j for j in con_fechas if j["inicio"] > fecha_corte]
-    if siguientes:
-        return min(siguientes, key=lambda j: j["inicio"])
+    if con_fechas:
+        siguientes = [j for j in con_fechas if j["inicio"] > fecha_corte]
+        return min(siguientes, key=lambda j: j["inicio"], default=None)
     # Sin fechas de inicio: la primera que no ha acabado.
     sin_acabar = [
         j

@@ -163,6 +163,23 @@ def test_un_partido_aplazado_no_deja_viva_una_jornada_vieja():
     assert proxima_jornada(jornadas, d(10, 10))["numero"] == 8
 
 
+def test_la_ultima_empezada_sin_fin_conocido_sigue_en_juego():
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4053, 12, d(11, 6), None),
+        _jornada(4054, 13, d(11, 20), d(11, 23)),
+    ]
+    assert proxima_jornada(jornadas, d(11, 7))["numero"] == 12
+
+
+def test_acabada_la_ultima_no_vuelve_la_del_aplazado():
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4053, 12, d(11, 6), d(11, 8)),
+    ]
+    assert proxima_jornada(jornadas, d(11, 10)) is None
+
+
 def test_sin_jornadas_no_hay_proxima():
     assert proxima_jornada([], datetime(2026, 11, 6, tzinfo=UTC)) is None
 
