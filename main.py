@@ -407,10 +407,9 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
 
 
 def _copia(config: dict, bd: BaseDatos, ahora: datetime) -> Path:
-    from core.copias import copia_del_dia
+    from core.copias import copia_ahora
 
-    carpeta = data_dir() / config["copias"]["carpeta"]
-    return copia_del_dia(bd, carpeta, dia_madrid(ahora), config)
+    return copia_ahora(bd, config, ahora)
 
 
 def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:

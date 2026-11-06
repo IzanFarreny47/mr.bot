@@ -12,10 +12,12 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from core.database import BaseDatos
+from core.paths import data_dir
+from core.tiempo import dia_madrid
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +101,14 @@ def rotar(carpeta: Path, diarias: int, semanales: int) -> list[Path]:
             ruta.unlink()
             borradas.append(ruta)
     return borradas
+
+
+def copia_ahora(bd: BaseDatos, config: dict, ahora: datetime) -> Path:
+    """La copia de hoy (día de Madrid) en `DATA_DIR/<copias.carpeta>`: la usan la
+    tarea diaria y `python main.py copia`. Una copia atrasada que se haga pasada la
+    medianoche lleva la fecha de cuando se hace: es lo que contiene."""
+    carpeta = data_dir() / config["copias"]["carpeta"]
+    return copia_del_dia(bd, carpeta, dia_madrid(ahora), config)
 
 
 def copia_del_dia(bd: BaseDatos, carpeta: Path, dia: date, config: dict) -> Path:

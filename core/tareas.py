@@ -44,7 +44,6 @@ from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
 from core.notifier import Aviso, ErrorTelegram, Notifier
-from core.paths import data_dir
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
 from core.tiempo import dia_madrid
@@ -302,8 +301,7 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
 
 
 def _copia(tarea: Tarea, e: Entorno) -> str:
-    carpeta = data_dir() / e.config["copias"]["carpeta"]
-    ruta = copias.copia_del_dia(e.bd, carpeta, dia_madrid(e.ahora()), e.config)
+    ruta = copias.copia_ahora(e.bd, e.config, e.ahora())
     log.info("Copia de seguridad: %s", ruta.name)
     return "hecha"
 
