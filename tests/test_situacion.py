@@ -180,6 +180,22 @@ def test_acabada_la_ultima_no_vuelve_la_del_aplazado():
     assert proxima_jornada(jornadas, d(11, 10)) is None
 
 
+def test_la_siguiente_sin_fecha_de_inicio_todavia_cuenta():
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4053, 12, d(11, 6), d(11, 8)),
+        _jornada(4054, 13, None, None),
+    ]
+    assert proxima_jornada(jornadas, d(11, 10))["numero"] == 13
+
+
+def test_los_inicios_de_jornada_son_solo_los_que_no_han_empezado(liga):
+    bd, _ = liga
+    s = cargar_situacion(bd, T1)
+    assert s.inicios_jornadas == tuple(sorted(s.inicios_jornadas))
+    assert all(i > T1 for i in s.inicios_jornadas)
+
+
 def test_sin_jornadas_no_hay_proxima():
     assert proxima_jornada([], datetime(2026, 11, 6, tzinfo=UTC)) is None
 
