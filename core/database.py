@@ -32,6 +32,7 @@ from core.models import (
 from core.tiempo import dia_madrid
 
 if TYPE_CHECKING:
+    from logic.evaluacion import ResultadoRecomendacion
     from logic.tipos import Recomendacion
 
 log = logging.getLogger(__name__)
@@ -384,6 +385,15 @@ CREATE TABLE tareas_hechas (
 )
 """
 
+# Evaluación de las recomendaciones (Fase 7): el valor a 1 y 3 días además del de 7,
+# si la puja recomendada habría ganado (precio del feed) y cuándo se evaluó.
+_MIGRACION_9 = """
+ALTER TABLE resultado_recomendaciones ADD COLUMN delta_valor_1d INTEGER;
+ALTER TABLE resultado_recomendaciones ADD COLUMN delta_valor_3d INTEGER;
+ALTER TABLE resultado_recomendaciones ADD COLUMN ganaria INTEGER;
+ALTER TABLE resultado_recomendaciones ADD COLUMN evaluado_en TEXT
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -393,6 +403,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_6,
     _MIGRACION_7,
     _MIGRACION_8,
+    _MIGRACION_9,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1708,6 +1719,156 @@ class BaseDatos:
             (dia.isoformat(), dia.isoformat()),
         ).fetchone()
         return fila["n"]
+
+    # --- Evaluación de las recomendaciones (Fase 7) -----------------------------
+
+    def recomendaciones_desde(self, desde: date) -> list[dict]:
+        """Recomendaciones del día `desde` en adelante, con su `fecha_corte` (la
+        guardan sus inputs)."""
+        filas = self._con.execute(
+            "SELECT id, fecha, tipo, accion, jugador_id, importe, "
+            "json_extract(inputs_json, '$.fecha_corte') AS corte "
+            "FROM recomendaciones WHERE fecha >= ? ORDER BY id",
+            (desde.isoformat(),),
+        )
+        return [
+            {
+                "id": f["id"],
+                "fecha": date.fromisoformat(f["fecha"]),
+                "tipo": f["tipo"],
+                "accion": f["accion"],
+                "jugador_id": f["jugador_id"],
+                "importe": f["importe"],
+                "fecha_corte": _fecha_o_none(f["corte"]),
+            }
+            for f in filas
+        ]
+
+    def valores_entre(
+        self, jugadores: Iterable[int], desde: date, hasta: date
+    ) -> dict[tuple[int, date], int]:
+        """Valor de cada jugador por día de Madrid entre `desde` y `hasta`."""
+        ids = sorted(set(jugadores))
+        if not ids:
+            return {}
+        marcas = ",".join("?" * len(ids))
+        filas = self._con.execute(
+            f"SELECT jugador_id, fecha, valor FROM valores_historicos "
+            f"WHERE jugador_id IN ({marcas}) AND fecha BETWEEN ? AND ?",
+            (*ids, desde.isoformat(), hasta.isoformat()),
+        )
+        return {
+            (f["jugador_id"], date.fromisoformat(f["fecha"])): f["valor"] for f in filas
+        }
+
+    def puntos_en_jornadas(
+        self, jugadores: Iterable[int]
+    ) -> dict[tuple[int, int], float]:
+        """Puntos de cada jugador por `jornada_id` (0 si su equipo jugó y él no)."""
+        ids = sorted(set(jugadores))
+        if not ids:
+            return {}
+        marcas = ",".join("?" * len(ids))
+        filas = self._con.execute(
+            f"SELECT jugador_id, jornada_id, puntos, jugo FROM puntos_jornada "
+            f"WHERE jugador_id IN ({marcas})",
+            ids,
+        )
+        return {
+            (f["jugador_id"], f["jornada_id"]): (f["puntos"] or 0) if f["jugo"] else 0
+            for f in filas
+        }
+
+    def mi_plantilla_por_dia(self, desde: date) -> dict[date, dict[int, dict]]:
+        """Mi plantilla de cada día desde `desde`: jugador → cláusula y si estaba a
+        la venta."""
+        filas = self._con.execute(
+            "SELECT p.fecha, p.jugador_id, p.clausula, p.en_venta "
+            "FROM plantillas_snapshot p JOIN managers m ON m.id = p.manager_id "
+            "WHERE m.es_yo = 1 AND p.fecha >= ?",
+            (desde.isoformat(),),
+        )
+        dias: dict[date, dict[int, dict]] = {}
+        for f in filas:
+            dias.setdefault(date.fromisoformat(f["fecha"]), {})[f["jugador_id"]] = {
+                "clausula": f["clausula"],
+                "en_venta": bool(f["en_venta"]),
+            }
+        return dias
+
+    def compras_desde(self, desde: datetime) -> list[dict]:
+        """Compras del mercado del feed (con su precio ganador) desde `desde`."""
+        filas = self._con.execute(
+            "SELECT jugador_id, fecha, comprador_id, precio FROM eventos_liga "
+            "WHERE tipo = 'compra' AND fecha >= ? ORDER BY fecha",
+            (_iso(desde),),
+        )
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fecha": datetime.fromisoformat(f["fecha"]),
+                "comprador_id": f["comprador_id"],
+                "precio": f["precio"],
+            }
+            for f in filas
+        ]
+
+    def guardar_resultados(
+        self, resultados: Iterable[ResultadoRecomendacion], evaluado_en: datetime
+    ) -> None:
+        """Rehace el resultado de cada recomendación (se completa con los días)."""
+        ts = _iso(evaluado_en)
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO resultado_recomendaciones
+                    (recomendacion_id, seguida, delta_valor_1d, delta_valor_3d,
+                     delta_valor_7d, puntos_obtenidos, ganaria, evaluado_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(recomendacion_id) DO UPDATE SET
+                    seguida = excluded.seguida,
+                    delta_valor_1d = excluded.delta_valor_1d,
+                    delta_valor_3d = excluded.delta_valor_3d,
+                    delta_valor_7d = excluded.delta_valor_7d,
+                    puntos_obtenidos = excluded.puntos_obtenidos,
+                    ganaria = excluded.ganaria,
+                    evaluado_en = excluded.evaluado_en
+                """,
+                [
+                    (
+                        r.recomendacion_id,
+                        None if r.seguida is None else int(r.seguida),
+                        r.delta_valor_1d,
+                        r.delta_valor_3d,
+                        r.delta_valor_7d,
+                        r.puntos,
+                        None if r.ganaria is None else int(r.ganaria),
+                        ts,
+                    )
+                    for r in resultados
+                ],
+            )
+
+    def resultados_desde(self, desde: date) -> list[dict]:
+        """Las recomendaciones desde `desde` con su resultado (nulos si aún no hay)."""
+        filas = self._con.execute(
+            "SELECT r.id, r.fecha, r.tipo, r.accion, r.jugador_id, r.importe, "
+            "x.seguida, x.delta_valor_1d, x.delta_valor_3d, x.delta_valor_7d, "
+            "x.puntos_obtenidos, x.ganaria "
+            "FROM recomendaciones r "
+            "LEFT JOIN resultado_recomendaciones x ON x.recomendacion_id = r.id "
+            "WHERE r.fecha >= ? ORDER BY r.id",
+            (desde.isoformat(),),
+        )
+        return [
+            {
+                **dict(f),
+                "fecha": date.fromisoformat(f["fecha"]),
+                "seguida": None if f["seguida"] is None else bool(f["seguida"]),
+                "ganaria": None if f["ganaria"] is None else bool(f["ganaria"]),
+            }
+            for f in filas
+        ]
 
     # --- Recomendaciones --------------------------------------------------------
 

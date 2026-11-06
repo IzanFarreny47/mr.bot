@@ -38,6 +38,7 @@ from typing import Any
 from core import scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
+from core.evaluacion import evaluar_recomendaciones
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
@@ -211,9 +212,19 @@ def _informe(tarea: Tarea, e: Entorno) -> str:
             raise Reintentar("Mister aún no ha actualizado los valores de hoy", espera)
         log.warning("Mister no ha actualizado los valores: informe con los de ayer")
     recoger_registrado(e, "informe", ligero=False)
+    _evaluar(e)
     resultado = recomendar(e.config, e.bd, e.ahora())
     enviar_telegram(resultado, e.config, e.bd, e.notifier)
     return "enviado"
+
+
+def _evaluar(e: Entorno) -> None:
+    """El resultado de las recomendaciones de los últimos días, con los datos que
+    acaba de traer el informe. Un fallo aquí no puede dejar sin informe."""
+    try:
+        evaluar_recomendaciones(e.bd, e.ahora())
+    except Exception:
+        log.exception("No se han podido evaluar las recomendaciones")
 
 
 def _vigilar(tarea: Tarea, e: Entorno) -> str:

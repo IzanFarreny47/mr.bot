@@ -6,6 +6,7 @@
 - `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
+- `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
 - `servicio`: se queda corriendo y hace cada tarea a su hora."""
@@ -27,6 +28,7 @@ from dotenv import load_dotenv
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
+from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
 from core.notifier import ErrorTelegram, Notifier
 from core.paths import RAIZ, data_dir, ruta_bd
 from core.recogida import backfill, recoger
@@ -46,6 +48,8 @@ from core.tareas import (
     servicio,
 )
 from core.tareas import avisar_error as _avisar_error
+from core.tiempo import dia_madrid
+from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
 from logic.recommender import ResultadoMotor
@@ -397,6 +401,46 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
     return construir_modelo(datos, situacion, config, ahora)
 
 
+_NOMBRES_EVALUACION = {
+    "puja": "Pujas",
+    "venta": "Ventas",
+    "oferta_recibida": "Ofertas recibidas",
+    "oferta_rival": "Ofertas a rivales",
+    "clausula": "Cláusulas",
+}
+
+
+def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
+    evaluar_recomendaciones(bd, ahora)
+    desde = dia_madrid(ahora) - timedelta(days=DIAS_EVALUACION)
+    return resumen_evaluacion(bd.resultados_desde(desde))
+
+
+def texto_evaluacion(resumen: dict) -> str:
+    """Cómo les ha ido a las recomendaciones, se siguieran o no."""
+    if not resumen:
+        return "Aún no hay recomendaciones que evaluar"
+    lineas = [f"Recomendaciones de los últimos {DIAS_EVALUACION} días:"]
+    for tipo, r in resumen.items():
+        lineas.append(f"\n{_NOMBRES_EVALUACION.get(tipo, tipo)}: {r['total']}")
+        if r["sabidas_si_seguidas"]:
+            lineas.append(
+                f"  Seguidas: {r['seguidas']} de {r['sabidas_si_seguidas']} "
+                "que ya se pueden comprobar"
+            )
+        if r["delta_7d_medio"] is not None:
+            lineas.append(
+                f"  Valor a 7 días: {euros(r['delta_7d_medio'])} de media "
+                f"({r['con_valor_7d']} con dato)"
+            )
+        if r["pujas_resueltas"]:
+            lineas.append(
+                f"  Habrían ganado: {r['ganarian']} de {r['pujas_resueltas']} "
+                "(si nadie compró al jugador, cualquier puja ganaba)"
+            )
+    return "\n".join(lineas)
+
+
 def _informe_sin_red(
     calcular: Callable[[dict, BaseDatos, datetime], Any],
     formatear: Callable[[Any], str],
@@ -525,6 +569,7 @@ def main(argv: list[str] | None = None) -> int:
             "recomendar",
             "vender",
             "rivales",
+            "evaluar",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -560,6 +605,8 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(recomendar, texto_resultado)
     if args.comando == "rivales":
         return _informe_sin_red(rivales, texto_rivales)
+    if args.comando == "evaluar":
+        return _informe_sin_red(_evaluar, texto_evaluacion)
     if args.comando == "vender":
         return _informe_sin_red(
             lambda config, bd, ahora: recomendar(

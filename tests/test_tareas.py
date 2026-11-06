@@ -374,3 +374,18 @@ def test_los_reintentos_se_guardan_entre_vueltas(tmp_path):
     assert tareas.cargar_reintentos(ruta) == {}
     ruta.write_text('{"vigilar:x": null}', encoding="utf-8")
     assert tareas.cargar_reintentos(ruta) == {}
+
+
+def test_el_informe_evalua_y_un_fallo_al_evaluar_no_lo_para(mundo, monkeypatch):
+    evaluadas = []
+    monkeypatch.setattr(
+        tareas, "evaluar_recomendaciones", lambda bd, ahora: evaluadas.append(ahora)
+    )
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert evaluadas == [AHORA]
+
+    def rota(bd, ahora):
+        raise ValueError("dato raro")
+
+    monkeypatch.setattr(tareas, "evaluar_recomendaciones", rota)
+    assert ejecutar(INFORME, mundo.e) == "enviado"
