@@ -272,6 +272,14 @@ def test_no_manda_vender_por_poca_ganancia():
     assert not [x for x in r.recomendaciones if x.tipo == "saldo"]
 
 
+def test_sin_saldo_conocido_no_se_financia():
+    sit = con_mercado(oferta_fichable(), saldo=None)
+    r = motor(liga_con_fichable(), sit, _config_financiar())
+    assert not _pujas(r)
+    assert r.inputs["mercado"]["financiacion"] is None
+    assert not any("guardarraíles" in a for a in r.alertas)
+
+
 def test_si_cabe_en_el_saldo_no_se_vende_nada():
     r = motor(liga_con_fichable(), con_mercado(oferta_fichable()), _config_financiar())
     assert _pujas(r)

@@ -103,10 +103,16 @@ def gestionar_saldo(
     recomendaciones: list[Recomendacion] = []
     venta: list[PlanVenta] = []
     falta = reserva - proyectado
-    if 0 < falta <= plan.financiado:
-        mejor = plan_financiacion(
-            falta, situacion, perfiles, features, precio, config, plan.salen
-        )
+    # Las mismas ventas que D1 ha contado para pagar las pujas (sin excluir las que
+    # también recomienda D2: es la misma venta). Si algo posterior aumenta lo que
+    # falta, el plan lo cubre entero; si no hay ventas que lleguen, alarma.
+    financiacion = (
+        plan_financiacion(falta, situacion, perfiles, features, precio, config)
+        if plan.financiado > 0 and falta > 0
+        else None
+    )
+    if financiacion is not None and financiacion.suficiente:
+        mejor = financiacion
         venta = [mejor]
         texto = (
             f"Para pagar las pujas, pon a la venta jugadores por {euros(falta)} "

@@ -18,7 +18,7 @@ from logic.formato import coma, mult, pct
 from logic.plan import PlanDia
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
-from logic.rules import tope_exposicion, validar_pujas
+from logic.rules import saldo_proyectado, tope_exposicion, validar_pujas
 from logic.saldo import mercados_antes_de_jornada
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
@@ -548,6 +548,11 @@ class _Seleccion:
         return sum(c.beneficio for c in self.elegidas)
 
 
+# Si con un presupuesto no compensa, se prueba con lo que falta multiplicado por
+# esto: pocas vueltas aunque la plantilla valga mucho.
+_REDUCCION_FINANCIACION = 0.6
+
+
 def _financiar(
     base: _Seleccion,
     seleccionar,
@@ -558,54 +563,75 @@ def _financiar(
     precio: PrecioPunto,
     config: dict,
 ) -> tuple[_Seleccion, int, dict] | None:
-    """Pujas que se pagan vendiendo (`mercado.financiar`): solo si queda al menos un
-    mercado antes de la jornada para cerrar las ventas, y solo si ganan al menos
-    `beneficio_minimo` más que las que caben en el saldo, ya descontado lo que se
-    pierde al vender (sus puntos en el once y lo que se espera que suba). De las
+    """Pujas que se pagan vendiendo (`mercado.financiar`): solo con el saldo conocido
+    y no negativo, si queda al menos un mercado antes de la jornada para cerrar las
+    ventas y si ganan al menos `beneficio_minimo` más que las que caben en el saldo,
+    ya descontado lo que se pierde al vender (`ventas.coste_plan_venta`). De las
     ventas se cuenta su precio esperado menos `margen_venta`.
 
-    Prueba con todo lo que se podría reunir vendiendo y, si no hay ventas que lo
-    cubran, con menos: lo que cuesta la elección anterior menos un paso de puja.
+    Primero busca por bisección lo máximo que cubren las ventas (cubrir es monótono:
+    si se cubre una cantidad, también una menor), empezando por lo que darían las
+    `venta.max_ventas_plan` ventas más caras. Con ese presupuesto elige las pujas y,
+    si no compensa, prueba con menos. Se queda con la mejor que pase el umbral.
     Devuelve (elección, euros que se pagan vendiendo, inputs) o None."""
     cfg = config["mercado"]["financiar"]
     jornada = situacion.proxima_jornada
-    if not cfg["activo"] or jornada is None or jornada.inicio is None:
+    saldo = saldo_proyectado(situacion)
+    if not cfg["activo"] or saldo is None or saldo < 0:
+        return None
+    if jornada is None or jornada.inicio is None:
         return None
     if mercados_antes_de_jornada(situacion.fecha_corte, jornada.inicio, config) < 1:
         return None
     perfiles = {p.jugador_id: p for p in mi_plantilla}
-    vendible = round(
-        (1 - cfg["margen_venta"])
-        * sum(precio_venta_esperado(p, precio, config) for p in mi_plantilla)
+    precios = sorted(
+        (precio_venta_esperado(p, precio, config) for p in mi_plantilla), reverse=True
     )
-    dinero = disponible + vendible
+    vendible = round(
+        (1 - cfg["margen_venta"]) * sum(precios[: config["venta"]["max_ventas_plan"]])
+    )
     paso = config["mercado"]["paso_puja"]
-    while dinero > disponible:
-        eleccion = seleccionar(dinero)
+
+    def cubre(falta: int):
+        return plan_financiacion(falta, situacion, perfiles, features, precio, config)
+
+    cubierto, sin_cubrir = 0, vendible + 1
+    while sin_cubrir - cubierto > paso:
+        medio = (cubierto + sin_cubrir) // 2
+        if cubre(medio).suficiente:
+            cubierto = medio
+        else:
+            sin_cubrir = medio
+    falta_max = cubierto
+    mejor: tuple[float, _Seleccion, int, dict] | None = None
+    while falta_max >= paso:
+        eleccion = seleccionar(disponible + falta_max)
         falta = eleccion.coste - disponible
         if falta <= 0:
-            return None  # lo mejor ya cabe en el saldo: no hace falta vender
-        venta = plan_financiacion(
-            falta, situacion, perfiles, features, precio, config
-        )
+            break  # lo mejor ya cabe en el saldo: no hace falta vender
+        venta = cubre(falta)
         if venta.suficiente:
-            coste_venta = coste_plan_venta(venta, precio)
+            coste_venta = coste_plan_venta(venta, perfiles, precio, config)
             ganancia = eleccion.beneficio - coste_venta - base.beneficio
-            if ganancia < cfg["beneficio_minimo"]:
-                return None
-            return (
-                eleccion,
-                falta,
-                {
-                    "financiado": falta,
-                    "vender": list(venta.jugadores),
-                    "ingreso_esperado": venta.ingreso,
-                    "coste_venta": coste_venta,
-                    "ganancia_extra": round(ganancia),
-                },
-            )
-        dinero = eleccion.coste - paso
-    return None
+            if ganancia >= cfg["beneficio_minimo"] and (
+                mejor is None or ganancia > mejor[0]
+            ):
+                mejor = (
+                    ganancia,
+                    eleccion,
+                    falta,
+                    {
+                        "financiado": falta,
+                        "vender": list(venta.jugadores),
+                        "ingreso_esperado": venta.ingreso,
+                        "coste_venta": coste_venta,
+                        "ganancia_extra": round(ganancia),
+                    },
+                )
+        falta_max = min(falta, int(falta_max * _REDUCCION_FINANCIACION))
+    if mejor is None:
+        return None
+    return mejor[1], mejor[2], mejor[3]
 
 
 def recomendar_compras(
@@ -678,9 +704,9 @@ def recomendar_compras(
             elegidas,
         )
 
-    eleccion = seleccionar(disponible)
+    base = eleccion = seleccionar(disponible)
     financiacion = _financiar(
-        eleccion, seleccionar, disponible, situacion, mi_plantilla, features, precio,
+        base, seleccionar, disponible, situacion, mi_plantilla, features, precio,
         config,
     )  # fmt: skip
     financiado = 0
@@ -698,9 +724,19 @@ def recomendar_compras(
     pujas = [_recomendacion_puja(c, tope) for c in elegidas]
     alertas: list[str] = []
     problemas = validar_pujas(pujas, situacion, config, financiado)
+    if problemas and financiado:
+        # Lo financiado no pasa los guardarraíles: las pujas que caben en el saldo.
+        eleccion, financiado = base, 0
+        compras, descartadas, buenas, elegidas = (
+            base.compras, base.descartadas, base.buenas, base.elegidas,
+        )  # fmt: skip
+        revaluadas = {c.jugador_id: c for c in elegidas}
+        compras = [revaluadas.get(c.jugador_id, c) for c in compras]
+        pujas = [_recomendacion_puja(c, tope) for c in elegidas]
+        problemas = validar_pujas(pujas, situacion, config)
     if problemas:
         alertas += [f"Pujas descartadas por los guardarraíles: {p}" for p in problemas]
-        pujas, elegidas, financiado = [], [], 0
+        pujas, elegidas = [], []
 
     ids_elegidas = {c.jugador_id for c in elegidas}
     contexto = [_contexto(c) for c in compras if c.jugador_id not in ids_elegidas]

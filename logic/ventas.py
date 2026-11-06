@@ -528,10 +528,25 @@ def plan_financiacion(
     return vender_para(bruto, sin_saldo, perfiles, features, precio, config, excluir)[0]
 
 
-def coste_plan_venta(plan: PlanVenta, precio: PrecioPunto) -> int:
-    """Lo que se pierde al vender (€): sus puntos en el once en el horizonte y lo que
-    se espera que suban (si se espera que bajen, venderlos es ganancia)."""
-    return round(plan.perdida_ep_h * precio.euros_por_punto) + plan.valor_futuro_perdido
+def coste_plan_venta(
+    plan: PlanVenta,
+    perfiles: dict[int, PerfilJugador],
+    precio: PrecioPunto,
+    config: dict,
+) -> int:
+    """Lo que se pierde al vender (€): sus puntos en el once en el horizonte, lo que
+    se espera que suban (si se espera que bajen, venderlos es ganancia) y lo que se
+    cobra por debajo de su valor. Las ventas se hacen se gane o no la puja: es un
+    coste seguro frente a un beneficio esperado."""
+    por_debajo = sum(
+        perfiles[j].valor - precio_venta_esperado(perfiles[j], precio, config)
+        for j in plan.jugadores
+    )
+    return (
+        round(plan.perdida_ep_h * precio.euros_por_punto)
+        + plan.valor_futuro_perdido
+        + por_debajo
+    )
 
 
 def _factores_plan(
