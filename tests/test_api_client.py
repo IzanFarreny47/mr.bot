@@ -282,6 +282,13 @@ def test_catalogo_libres_no_tienen_dueno_ni_clausula():
     assert jugadores[0].valor == 11994000
 
 
+def test_catalogo_con_media_vacia_la_toma_como_cero():
+    # Visto el 2026-10-30 al empezar la jornada: `avg: null` en algún jugador.
+    contenido = copy.deepcopy(datos("lista_jugadores.json"))
+    contenido["players"][0]["avg"] = None
+    assert _parsear_catalogo(contenido)[0].media == 0.0
+
+
 def test_catalogo_con_dueno_trae_clausula_redondeada():
     contenido = copy.deepcopy(datos("lista_jugadores.json"))
     contenido["players"][0]["id_uc"] = 900001
