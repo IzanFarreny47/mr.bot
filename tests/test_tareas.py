@@ -414,12 +414,12 @@ def test_la_copia_diaria_deja_la_bd_en_la_carpeta_de_copias(mundo, tmp_path):
     assert (tmp_path / "datos" / "copias" / "mister-2026-10-28.db.gz").is_file()
 
 
-def test_en_otra_liga_se_avisa_una_vez_y_se_mira_cada_hora(mundo):
-    mundo.fallo = LigaDistinta(800001, 800002)
+def test_en_otra_liga_se_avisa_una_vez_y_se_reintenta(mundo):
+    mundo.fallo = LigaDistinta(800002)
     for _ in range(2):
         with pytest.raises(Reintentar) as r:
             ejecutar(vigilar(), mundo.e)
-        assert r.value.en == timedelta(minutes=60)
+        assert r.value.en == timedelta(minutes=15)
     (aviso,) = mundo.titulos()
     assert "otra liga" in aviso
     # La copia no habla con Mister: no da el aviso por resuelto (no se repetiría).
@@ -430,7 +430,7 @@ def test_en_otra_liga_se_avisa_una_vez_y_se_mira_cada_hora(mundo):
     # Vuelve a su liga: se olvida, y si vuelve a pasar se avisa otra vez.
     mundo.fallo = None
     ejecutar(vigilar(), mundo.e)
-    mundo.fallo = LigaDistinta(800001, 800002)
+    mundo.fallo = LigaDistinta(800002)
     with pytest.raises(Reintentar):
         ejecutar(vigilar(), mundo.e)
     assert len([t for t in mundo.titulos() if "otra liga" in t]) == 2

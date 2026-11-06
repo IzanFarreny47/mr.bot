@@ -35,13 +35,15 @@ from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
 from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
-from core.liga import cambiar_liga
+from core.liga import Estado, LigaDistinta, cambiar_liga
+from core.liga import estado as estado_liga
 from core.notifier import ErrorTelegram, Notifier
 from core.paths import RAIZ, data_dir, ruta_bd
 from core.recogida import backfill, recoger
 from core.scheduler import Tarea
 from core.tareas import (
     MENSAJE_TOKEN_CADUCADO,
+    ORDEN_LIGA,
     Entorno,
     Reintentar,
     candado,
@@ -644,48 +646,48 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
         return 0
 
 
-def texto_liga(
-    guardada: dict | None,
-    sesion: int,
-    cambiada: bool | None,
-    misma_que_datos: bool | None = None,
-) -> str:
-    """`cambiada`: None si solo se consulta. `misma_que_datos`: sin liga fijada, si mi
-    `id_uc` en la sesión es el de los datos guardados (None si no hay datos)."""
-    if cambiada and guardada is None and misma_que_datos is not False:
-        return "Hecho: la liga de la sesión queda fijada como la del bot."
-    if cambiada:
-        return (
-            "Hecho: la liga de la sesión es ahora la del bot. Los datos que ya había "
-            "son de la anterior y se quedan en la BD; para vigilar otra liga sin "
-            "mezclarlos, lo normal es otra carpeta de datos (DATA_DIR)."
-        )
-    if guardada is None:
-        if misma_que_datos is False:
-            return (
-                "Aún no hay liga fijada y la sesión está en OTRA liga que la de los "
-                "datos guardados: la recogida se parará. Vuelve a tu liga en la web "
-                "de Mister o, si es a propósito, python main.py liga --cambiar"
-            )
-        return "Aún no hay liga fijada: se fijará la de la sesión al recoger."
-    desde = guardada["desde"].astimezone(MADRID).strftime("%d/%m/%Y")
-    if guardada["id_community"] == sesion:
-        return f"La sesión está en la liga del bot (fijada el {desde}). Todo bien."
-    return (
-        f"La sesión está en OTRA liga, no en la del bot (fijada el {desde}): la "
+_TEXTO_LIGA = {
+    Estado.MISMA: "La sesión está en la liga del bot (fijada el {desde}). Todo bien.",
+    Estado.SIN_FIJAR: "Aún no hay liga fijada: se fijará la de la sesión al recoger.",
+    Estado.OTRA: (
+        "La sesión está en OTRA liga, no en la del bot (fijada el {desde}): la "
         "recogida está parada. Vuelve a tu liga en la web de Mister o, si el cambio "
         "es a propósito, python main.py liga --cambiar"
-    )
+    ),
+    Estado.SIN_FIJAR_OTRA: (
+        "Aún no hay liga fijada y la sesión está en OTRA liga que la de los datos "
+        "guardados: la recogida se parará. Vuelve a tu liga en la web de Mister o, "
+        "si es a propósito, python main.py liga --cambiar"
+    ),
+}
+_TEXTO_CAMBIADA = {
+    Estado.MISMA: "La sesión ya estaba en la liga del bot: no se ha cambiado nada.",
+    Estado.SIN_FIJAR: "Hecho: la liga de la sesión queda fijada como la del bot.",
+    Estado.OTRA: (
+        "Hecho: la liga de la sesión es ahora la del bot. Los datos que ya había "
+        "son de la anterior y se quedan en la BD; para vigilar otra liga sin "
+        "mezclarlos, lo normal es otra carpeta de datos (DATA_DIR)."
+    ),
+}
+_TEXTO_CAMBIADA[Estado.SIN_FIJAR_OTRA] = _TEXTO_CAMBIADA[Estado.OTRA]
+
+
+def texto_liga(actual: Estado, guardada: dict | None, cambiar: bool) -> str:
+    """`actual`: el estado antes de cambiar nada; `guardada`: la liga fijada."""
+    if cambiar:
+        return _TEXTO_CAMBIADA[actual]
+    desde = guardada["desde"].astimezone(MADRID) if guardada else None
+    return _TEXTO_LIGA[actual].format(desde=desde and desde.strftime("%d/%m/%Y"))
 
 
 def _liga(cliente: MisterClient, cambiar: bool) -> int:
     with BaseDatos(ruta_bd()) as bd:
         guardada = bd.liga()
-        sesion = cliente.liga_id
-        anterior = bd.mi_manager_guardado()
-        misma = None if anterior is None else anterior == cliente.manager_id
-        cambiada = cambiar_liga(cliente, bd, datetime.now(UTC)) if cambiar else None
-    print(texto_liga(guardada, sesion, cambiada, misma))
+        if cambiar:
+            actual = cambiar_liga(cliente, bd, datetime.now(UTC))
+        else:
+            actual = estado_liga(cliente, bd)
+    print(texto_liga(actual, guardada, cambiar))
     return 0
 
 
@@ -796,6 +798,11 @@ def main(argv: list[str] | None = None) -> int:
             codigo = 0
         except TokenCaducado:
             error, codigo = MENSAJE_TOKEN_CADUCADO, 2
+        except LigaDistinta as e:
+            # El mismo aviso que el de las tareas: uno solo, se olvide desde donde
+            # se olvide.
+            error, codigo = str(e), 3
+            _avisar_error(notifier, bd, ORDEN_LIGA, error, firma=e.sesion)
         except MisterError as e:
             error = f"{type(e).__name__}: {e}"
         except BaseException as e:
@@ -808,7 +815,10 @@ def main(argv: list[str] | None = None) -> int:
             bd.terminar_ejecucion(
                 ejecucion, datetime.now(UTC), estado, cliente.peticiones, error
             )
-            _avisar_error(notifier, bd, args.comando, error)
+            if codigo != 3:
+                _avisar_error(notifier, bd, args.comando, error)
+            if codigo == 0:
+                _avisar_error(notifier, bd, ORDEN_LIGA, None)
         if codigo == 0:
             print(resumen)
         else:

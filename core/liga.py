@@ -11,14 +11,20 @@ sin guardar (`LigaDistinta`): las tareas avisan por Telegram y reintentan cada
 `horarios.reintento_liga_min` minutos, hasta que el usuario vuelva a su liga en la web.
 
 La primera vez se fija la liga de la sesión, salvo que la BD ya tenga datos de otra (mi
-`id_uc` guardado no es el de la sesión: el `id_uc` es por liga). Cambiar de liga a
-propósito: `python main.py liga --cambiar`.
+`id_uc` guardado no es el de la sesión: el `id_uc` es por liga). Una BD sin
+clasificación guardada solo puede tener datos de jugadores (valores, fichas), que son
+de LaLiga y valen en cualquier liga. Cambiar de liga a propósito:
+`python main.py liga --cambiar`.
+
+Se comprueba al abrir la sesión: si se cambia de liga en la web a mitad de una
+recogida, lo que quede de ella no se detecta (la siguiente sí).
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime
+from enum import Enum
 
 from core.api_client import MisterError
 from core.database import BaseDatos
@@ -32,42 +38,52 @@ MENSAJE_LIGA_DISTINTA = (
 )
 
 
+class Estado(Enum):
+    MISMA = "misma"  # la sesión está en la liga fijada
+    OTRA = "otra"  # la sesión está en otra liga que la fijada
+    SIN_FIJAR = "sin_fijar"  # nada fijado ni datos de otra liga: se fijará la de ahora
+    SIN_FIJAR_OTRA = "sin_fijar_otra"  # nada fijado, pero los datos son de otra liga
+
+
 class LigaDistinta(MisterError):
     """La sesión está en otra liga que la de los datos guardados."""
 
-    def __init__(self, guardada: int | None, sesion: int) -> None:
+    def __init__(self, sesion: int) -> None:
         super().__init__(MENSAJE_LIGA_DISTINTA)
-        self.guardada = guardada  # None: la BD tiene datos de otra liga sin fijar
         self.sesion = sesion
+
+
+def estado(cliente, bd: BaseDatos) -> Estado:
+    """Si la sesión está en la liga de la BD. No hace peticiones aparte: la sesión
+    se abre igual para recoger."""
+    guardada = bd.liga()
+    if guardada is not None:
+        return (
+            Estado.MISMA if guardada["id_community"] == cliente.liga_id else Estado.OTRA
+        )
+    anterior = bd.mi_id()
+    if anterior is not None and anterior != cliente.manager_id:
+        return Estado.SIN_FIJAR_OTRA
+    return Estado.SIN_FIJAR
 
 
 def comprobar_liga(cliente, bd: BaseDatos, ahora: datetime) -> None:
     """Lanza `LigaDistinta` si la sesión no está en la liga de la BD; la primera vez,
-    la fija. No hace peticiones aparte: la sesión se abre igual para recoger."""
-    sesion = cliente.liga_id
-    guardada = bd.liga()
-    if guardada is not None:
-        if guardada["id_community"] != sesion:
-            raise LigaDistinta(guardada["id_community"], sesion)
-        return
-    mi_id = cliente.manager_id
-    anterior = bd.mi_manager_guardado()
-    if anterior is not None and anterior != mi_id:
-        raise LigaDistinta(None, sesion)
-    bd.fijar_liga(sesion, mi_id, ahora)
-    log.info("Liga fijada: los datos de esta BD son de la liga de la sesión actual")
+    la fija."""
+    actual = estado(cliente, bd)
+    if actual in (Estado.OTRA, Estado.SIN_FIJAR_OTRA):
+        raise LigaDistinta(cliente.liga_id)
+    if actual is Estado.SIN_FIJAR:
+        bd.fijar_liga(cliente.liga_id, cliente.manager_id, ahora)
+        log.info("Liga fijada: los datos de esta BD son de la liga de la sesión")
 
 
-def cambiar_liga(cliente, bd: BaseDatos, ahora: datetime) -> bool:
-    """Fija la liga de la sesión como la de la BD. Devuelve si ha cambiado."""
-    sesion = cliente.liga_id
-    guardada = bd.liga()
-    if guardada is not None and guardada["id_community"] == sesion:
-        return False
-    bd.fijar_liga(sesion, cliente.manager_id, ahora)
-    if guardada is not None or bd.mi_manager_guardado() not in (
-        None,
-        cliente.manager_id,
-    ):
+def cambiar_liga(cliente, bd: BaseDatos, ahora: datetime) -> Estado:
+    """Fija la liga de la sesión como la de la BD; devuelve el estado de antes (si
+    era `MISMA`, no cambia nada)."""
+    antes = estado(cliente, bd)
+    if antes is not Estado.MISMA:
+        bd.fijar_liga(cliente.liga_id, cliente.manager_id, ahora)
+    if antes in (Estado.OTRA, Estado.SIN_FIJAR_OTRA):
         log.warning("Liga cambiada a propósito: los datos nuevos son de otra liga")
-    return True
+    return antes

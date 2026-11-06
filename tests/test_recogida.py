@@ -603,3 +603,23 @@ def test_recoger_en_otra_liga_no_guarda_nada(bd):
         recoger_valores(otra, bd, ahora=lambda: AHORA)
     assert (contar(bd, "mercado_snapshot"), contar(bd, "valores_historicos")) == antes
     assert otra.fichas_pedidas == [] and otra.desde_feed == []
+
+
+def test_main_recoger_en_otra_liga_avisa_como_las_tareas(monkeypatch, tmp_path, capsys):
+    ruta = tmp_path / "mister.db"
+    with BaseDatos(ruta) as bd:
+        bd.fijar_liga(800001, 900008, AHORA)
+    avisos = []
+    notifier = type("N", (), {"avisar": lambda self, bd, a: avisos.append(a)})()
+    otra = ClienteFalso()
+    otra.liga_id = 800002
+    otra.peticiones = 1
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("MISTER_REFRESH_TOKEN", "x")
+    monkeypatch.setattr(main, "ruta_bd", lambda: ruta)
+    monkeypatch.setattr(main, "_crear_cliente", lambda *a: otra)
+    monkeypatch.setattr(main.Notifier, "desde_entorno", lambda c: notifier)
+    assert main.main(["recoger"]) == 3
+    assert "otra liga" in capsys.readouterr().err
+    assert [a.clave for a in avisos] == ["error:liga"]
+    assert avisos[0].firma is not None

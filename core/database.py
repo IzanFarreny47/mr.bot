@@ -1499,8 +1499,12 @@ class BaseDatos:
     # --- Lecturas de mi situación (logic/features.py: cargar_situacion) -----------
 
     def mi_id(self) -> int | None:
-        """ID del manager marcado como yo (`es_yo`); None si aún no se ha leído."""
-        fila = self._con.execute("SELECT id FROM managers WHERE es_yo = 1").fetchone()
+        """ID del manager marcado como yo (`es_yo`; el último leído si hubiera más de
+        uno); None si aún no se ha leído."""
+        fila = self._con.execute(
+            "SELECT id FROM managers WHERE es_yo = 1 "
+            "ORDER BY actualizado_en DESC LIMIT 1"
+        ).fetchone()
         return fila["id"] if fila else None
 
     def plantilla_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
@@ -1756,7 +1760,7 @@ class BaseDatos:
         with self._con:
             self._con.execute("DELETE FROM avisos_enviados WHERE clave = ?", (clave,))
 
-    # --- Tareas programadas -----------------------------------------------------
+    # --- Liga (protección de liga, core/liga.py) ---------------------------------
 
     def liga(self) -> dict | None:
         """La liga de la que son los datos (`id_community`, `manager_id`, `desde`), o
@@ -1784,14 +1788,14 @@ class BaseDatos:
                 """,
                 (id_community, manager_id, _iso(desde)),
             )
+            # Los managers de otra liga dejan de ser "yo" (si no, `mi_id` podría
+            # dar el de la liga anterior).
+            self._con.execute(
+                "UPDATE managers SET es_yo = 0 WHERE es_yo = 1 AND id != ?",
+                (manager_id,),
+            )
 
-    def mi_manager_guardado(self) -> int | None:
-        """Mi `id_uc` según la última clasificación guardada (None si no hay)."""
-        f = self._con.execute(
-            "SELECT id FROM managers WHERE es_yo = 1 "
-            "ORDER BY actualizado_en DESC LIMIT 1"
-        ).fetchone()
-        return None if f is None else f["id"]
+    # --- Tareas programadas -----------------------------------------------------
 
     def tareas_hechas(self, desde: datetime) -> set[str]:
         """Claves de las tareas programadas para `desde` o después ya hechas."""
