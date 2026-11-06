@@ -7,8 +7,8 @@
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
-- `calibrar`: backtesting de M3 (valor) y M5 (pujas rivales) con lo guardado y los
-  parámetros que propone (sin red; cambiarlos es a mano).
+- `calibrar`: backtesting de M1-M2 (juega, puntos), M3 (valor) y M5 (pujas rivales)
+  con lo guardado y los parámetros que propone (sin red; cambiarlos es a mano).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
 - `servicio`: se queda corriendo y hace cada tarea a su hora."""
@@ -446,7 +446,7 @@ def texto_evaluacion(resumen: dict) -> str:
 def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     import pandas as pd
 
-    from core import backtest_rivales
+    from core import backtest_puntos, backtest_rivales
     from core.backtest_valor import calibrar
 
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
@@ -454,6 +454,9 @@ def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     return {
         "valor": calibrar(valores, config),
         "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
+        "puntos": backtest_puntos.comparar(
+            lambda corte: cargar_datos(bd, corte), config, ahora
+        ),
     }
 
 
@@ -484,6 +487,24 @@ def texto_calibracion(resultado: dict) -> str:
         if r["pesos_nuevos"]:
             propuesta.append(f"  pesos_{h}d:")
             propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    for grupo, c in resultado["puntos"].items():
+        if c is None:
+            continue
+        lineas += [
+            "",
+            f"M1 y M2, jornadas {grupo} ({c.casos} jugador-jornada; referencia: su"
+            " media de la temporada):",
+            f"  Puntos: error medio {coma(c.error_bot, 2)} (referencia"
+            f" {coma(c.error_media, 2)}) · correlación {coma(c.correlacion_bot, 2)}"
+            f" ({coma(c.correlacion_media, 2)}) · sesgo"
+            f" {coma(c.sesgo_bot, 2, signo=True)}",
+            f"  ¿Juega?: Brier {coma(c.brier_bot, 3)} (referencia"
+            f" {coma(c.brier_frecuencia, 3)}; menos es mejor)",
+        ]
+        lineas += [
+            f"    P(juega) {tramo:8s} {n:5d} casos · media {pct(p)} · jugó {pct(j)}"
+            for tramo, n, p, j in c.calibracion
+        ]
     franjas = resultado["rivales"]
     if franjas:
         lineas += ["", "M5: ofertas del mercado compradas por algún rival, por franja:"]
