@@ -418,6 +418,12 @@ CREATE TABLE epocas (
 )
 """
 
+# El detalle de cada recomendación (Fase 7): sin él no se sabe qué once se recomendó
+# (solo el capitán), y no se puede evaluar la alineación.
+_MIGRACION_12 = """
+ALTER TABLE recomendaciones ADD COLUMN detalle_json TEXT
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -430,6 +436,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_9,
     _MIGRACION_10,
     _MIGRACION_11,
+    _MIGRACION_12,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -2004,6 +2011,45 @@ class BaseDatos:
             }
         return dias
 
+    def alineaciones_recomendadas(self, desde: date) -> list[dict]:
+        """Los onces recomendados desde `desde`, por orden: `fecha_corte`, `capitan_id`
+        y `detalle` (formación, titulares, multiplicador...; None si es de antes de la
+        migración 12, que solo dejaba el capitán)."""
+        filas = self._con.execute(
+            "SELECT id, jugador_id, detalle_json, "
+            "json_extract(inputs_json, '$.fecha_corte') AS corte "
+            "FROM recomendaciones WHERE tipo = 'alineacion' AND fecha >= ? "
+            "ORDER BY id",
+            (desde.isoformat(),),
+        )
+        return [
+            {
+                "id": f["id"],
+                "fecha_corte": _fecha_o_none(f["corte"]),
+                "capitan_id": f["jugador_id"],
+                "detalle": json.loads(f["detalle_json"]) if f["detalle_json"] else None,
+            }
+            for f in filas
+        ]
+
+    def posiciones(self, jugadores: Iterable[int]) -> dict[int, str]:
+        ids = sorted(set(jugadores))
+        if not ids:
+            return {}
+        marcas = ",".join("?" * len(ids))
+        filas = self._con.execute(
+            f"SELECT id, posicion FROM jugadores WHERE id IN ({marcas})", ids
+        )
+        return {f["id"]: f["posicion"] for f in filas}
+
+    def mis_puntos_jornada(self) -> dict[int, int]:
+        """Mis puntos de verdad en cada jornada (`jornada_id`), con capitán y todo."""
+        filas = self._con.execute(
+            "SELECT r.jornada_id, r.puntos FROM resultados_jornada r "
+            "JOIN managers m ON m.id = r.manager_id WHERE m.es_yo = 1"
+        )
+        return {f["jornada_id"]: f["puntos"] for f in filas}
+
     def compras_desde(self, desde: datetime) -> list[dict]:
         """Compras del mercado del feed (con su precio ganador) desde `desde`."""
         filas = self._con.execute(
@@ -2102,8 +2148,8 @@ class BaseDatos:
                 )
             self._con.executemany(
                 "INSERT INTO recomendaciones (fecha, tipo, jugador_id, accion, "
-                "importe, score, explicacion_json, inputs_json) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "importe, score, explicacion_json, inputs_json, detalle_json) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (
                         dia,
@@ -2120,6 +2166,9 @@ class BaseDatos:
                             ensure_ascii=False,
                         ),
                         inputs_json,
+                        json.dumps(r.detalle, ensure_ascii=False, default=str)
+                        if r.detalle
+                        else None,
                     )
                     for r in recomendaciones
                 ],

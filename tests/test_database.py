@@ -1145,3 +1145,18 @@ def test_migracion_10_liga_sin_fijar_hasta_la_primera_recogida(tmp_path, monkeyp
             "desde": ahora,
         }
         assert bd._con.execute("SELECT COUNT(*) FROM liga").fetchone()[0] == 1
+
+
+def test_el_once_recomendado_se_guarda_y_se_lee(bd):
+    rec = dataclasses.replace(
+        _recomendacion(),
+        detalle={"formacion": "4-4-2", "titulares": [1, 2], "multiplicador": 3.0},
+    )
+    bd.guardar_recomendaciones([rec], T0, {"fecha_corte": T0.isoformat()})
+    (leida,) = bd.alineaciones_recomendadas(T0.date())
+    assert leida["capitan_id"] == 14
+    assert leida["fecha_corte"] == T0
+    assert leida["detalle"]["titulares"] == [1, 2]
+    # Las de antes de la migración 12 no tienen detalle.
+    bd._con.execute("UPDATE recomendaciones SET detalle_json = NULL")
+    assert bd.alineaciones_recomendadas(T0.date())[0]["detalle"] is None
