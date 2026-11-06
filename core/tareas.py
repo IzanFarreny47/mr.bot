@@ -13,6 +13,8 @@ analiza y se avisa por Telegram.
   (once, capitán y avisos urgentes).
 - `semanal`: 📈 cómo voy en la liga y cómo les ha ido a las recomendaciones de las
   últimas semanas (sin pedir nada a Mister: los datos son los del informe diario).
+- `copia`: copia de seguridad de la BD (`core/copias.py`); si sale defectuosa es un
+  error del bot y se avisa.
 - `prejornada_cambios`: lo mismo, pero solo se manda (🔄 CAMBIOS, con sonido) si la
   firma ha cambiado desde la prejornada. Espera a que la prejornada esté hecha: sin
   ella no hay con qué comparar y se mandaría dos veces lo mismo.
@@ -37,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core import recalibracion, scheduler
+from core import copias, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
@@ -298,12 +300,19 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     return "enviado"
 
 
+def _copia(tarea: Tarea, e: Entorno) -> str:
+    ruta = copias.copia_ahora(e.bd, e.config, e.ahora())
+    log.info("Copia de seguridad: %s", ruta.name)
+    return "hecha"
+
+
 _TAREAS: dict[str, Callable[[Tarea, Entorno], str]] = {
     "informe": _informe,
     "vigilar": _vigilar,
     "prejornada": _prejornada,
     "prejornada_cambios": _prejornada_cambios,
     "semanal": _semanal,
+    "copia": _copia,
 }
 
 

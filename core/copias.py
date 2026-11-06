@@ -1,0 +1,120 @@
+"""Copias de seguridad de la BD (hoja de ruta tras la Fase 7). El histórico no se
+puede recuperar: Mister solo guarda un año de valores y un mes de feed.
+
+Una copia al día en `DATA_DIR/<copias.carpeta>` (`mister-AAAA-MM-DD.db`), hecha en
+caliente y comprobada (`PRAGMA quick_check`). Se guardan las `copias.diarias` más
+recientes y, de las `copias.semanales` semanas anteriores, la última de cada una.
+Por ahora en local; una copia fuera del equipo, más adelante.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import sqlite3
+from datetime import date, datetime
+from pathlib import Path
+
+from core.database import BaseDatos
+from core.paths import data_dir
+from core.tiempo import dia_madrid
+
+log = logging.getLogger(__name__)
+
+_NOMBRE = re.compile(r"^mister-(\d{4}-\d{2}-\d{2})\.db$")
+
+
+class CopiaDefectuosa(Exception):
+    """La copia recién hecha no pasa la comprobación: se borra y se avisa."""
+
+
+def nombre(dia: date) -> str:
+    return f"mister-{dia.isoformat()}.db"
+
+
+def copias(carpeta: Path) -> dict[date, Path]:
+    """Las copias de la carpeta por día (lo que no tenga el nombre de una copia, no
+    se toca)."""
+    if not carpeta.exists():
+        return {}
+    encontradas = {}
+    for ruta in carpeta.iterdir():
+        coincide = _NOMBRE.match(ruta.name)
+        if coincide and ruta.is_file():
+            encontradas[date.fromisoformat(coincide[1])] = ruta
+    return encontradas
+
+
+def hacer_copia(bd: BaseDatos, carpeta: Path, dia: date) -> Path:
+    """Copia de hoy (sustituye a la de hoy si ya había una) y comprobada."""
+    carpeta.mkdir(parents=True, exist_ok=True)
+    destino = carpeta / nombre(dia)
+    temporal = destino.with_suffix(".db.tmp")
+    temporal.unlink(missing_ok=True)
+    bd.copiar_a(temporal)
+    try:
+        resultado = _comprobar(temporal)
+    except sqlite3.DatabaseError as e:
+        resultado = f"{type(e).__name__}: {e}"
+    if resultado != "ok":
+        temporal.unlink(missing_ok=True)
+        raise CopiaDefectuosa(f"la copia no pasa la comprobación: {resultado}")
+    temporal.replace(destino)  # solo se sustituye la anterior si la nueva está bien
+    return destino
+
+
+def _comprobar(ruta: Path) -> str:
+    con = sqlite3.connect(ruta)
+    try:
+        return con.execute("PRAGMA quick_check").fetchone()[0]
+    finally:
+        con.close()
+
+
+def a_conservar(dias: list[date], diarias: int, semanales: int) -> set[date]:
+    """Las `diarias` más recientes y, de las `semanales` semanas (ISO) anteriores a
+    las de esas, la más reciente de cada una."""
+    ordenados = sorted(dias, reverse=True)
+    recientes = ordenados[:diarias]
+    conservar = set(recientes)
+    semanas_vistas = {d.isocalendar()[:2] for d in recientes}
+    guardadas = 0
+    for d in ordenados[diarias:]:
+        if guardadas >= semanales:
+            break
+        semana = d.isocalendar()[:2]
+        if semana in semanas_vistas:
+            continue
+        conservar.add(d)
+        semanas_vistas.add(semana)
+        guardadas += 1
+    return conservar
+
+
+def rotar(carpeta: Path, diarias: int, semanales: int) -> list[Path]:
+    """Borra las copias que ya no hacen falta; devuelve las borradas."""
+    todas = copias(carpeta)
+    conservar = a_conservar(list(todas), diarias, semanales)
+    borradas = []
+    for dia, ruta in todas.items():
+        if dia not in conservar:
+            ruta.unlink()
+            borradas.append(ruta)
+    return borradas
+
+
+def copia_ahora(bd: BaseDatos, config: dict, ahora: datetime) -> Path:
+    """La copia de hoy (día de Madrid) en `DATA_DIR/<copias.carpeta>`: la usan la
+    tarea diaria y `python main.py copia`. Una copia atrasada que se haga pasada la
+    medianoche lleva la fecha de cuando se hace: es lo que contiene."""
+    carpeta = data_dir() / config["copias"]["carpeta"]
+    return copia_del_dia(bd, carpeta, dia_madrid(ahora), config)
+
+
+def copia_del_dia(bd: BaseDatos, carpeta: Path, dia: date, config: dict) -> Path:
+    """Hace la copia de `dia` y rota las antiguas."""
+    cfg = config["copias"]
+    ruta = hacer_copia(bd, carpeta, dia)
+    for borrada in rotar(carpeta, cfg["diarias"], cfg["semanales"]):
+        log.info("Copia antigua borrada: %s", borrada.name)
+    return ruta

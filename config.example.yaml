@@ -229,6 +229,11 @@ clausulas:                     # D4 (logic/clausulas.py)
   prior_dias: 15               # días ficticios con la media de la liga para el ritmo de clausulazos de cada rival
   multiplicador_rival_directo: 1.5  # un rival directo tiene más motivo para quitarte un jugador (la necesidad usa rivales.peso_necesidad)
 
+copias:                        # copias de seguridad de la BD (core/copias.py): el histórico no se puede recuperar
+  carpeta: copias              # dentro de DATA_DIR
+  diarias: 7                   # las copias más recientes que se guardan
+  semanales: 4                 # y de las semanas anteriores, la última de cada una
+
 recalibracion:                 # cada semana, con el informe semanal (core/recalibracion.py): solo propone
   dias_nuevos_valor: 14        # M3: días nuevos (con su resultado a 7 días) para plantearse recalibrar
   ofertas_nuevas: 100          # M5: ofertas del mercado nuevas
@@ -244,6 +249,7 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   vigilar: ["13:00", "17:15", "21:00"]  # recogida ligera; solo avisa si hay algo urgente nuevo (17:15: tras el mercado)
   informe_semanal_dia: 0              # 📈 resumen de la semana: 0 = lunes ... 6 = domingo
   informe_semanal_hora: "09:00"
+  copia_diaria: "03:00"               # copia de seguridad de la BD (antes del mercado de las 05:00)
   informe_semanal_dias_evaluacion: 14 # recomendaciones que resume (las de 7 días aún no tienen el valor a 7 días)
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente

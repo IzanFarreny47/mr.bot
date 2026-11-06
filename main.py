@@ -6,6 +6,7 @@
 - `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
+- `copia`: copia de seguridad de la BD ahora (también se hace sola cada día).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
 - `calibrar`: backtesting de M1-M2 (juega, puntos), M3 (valor) y M5 (pujas rivales)
   con lo guardado y los parámetros que propone (sin red; cambiarlos es a mano).
@@ -23,6 +24,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
@@ -404,6 +406,12 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
     return construir_modelo(datos, situacion, config, ahora)
 
 
+def _copia(config: dict, bd: BaseDatos, ahora: datetime) -> Path:
+    from core.copias import copia_ahora
+
+    return copia_ahora(bd, config, ahora)
+
+
 def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     evaluar_recomendaciones(bd, ahora)
     desde = dia_madrid(ahora) - timedelta(days=DIAS_EVALUACION)
@@ -648,6 +656,7 @@ def main(argv: list[str] | None = None) -> int:
             "rivales",
             "evaluar",
             "calibrar",
+            "copia",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -685,6 +694,8 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(rivales, texto_rivales)
     if args.comando == "evaluar":
         return _informe_sin_red(_evaluar, texto_evaluacion)
+    if args.comando == "copia":
+        return _informe_sin_red(_copia, lambda ruta: f"Copia hecha: {ruta}")
     if args.comando == "calibrar":
         return _informe_sin_red(_calibrar, texto_calibracion)
     if args.comando == "vender":

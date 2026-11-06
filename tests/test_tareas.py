@@ -105,14 +105,13 @@ class Mundo:
 
 @pytest.fixture
 def mundo(monkeypatch, bd):
-    # El semanal del lunes anterior, ya hecho: los tests van de las demás tareas.
-    bd.marcar_tarea(
-        "semanal:2026-10-26",
-        "semanal",
-        datetime(2026, 10, 26, 8, tzinfo=UTC),
-        datetime(2026, 10, 26, 8, tzinfo=UTC),
-        "enviado",
-    )
+    # El semanal del lunes anterior y la copia de hoy, ya hechos: los tests van de
+    # las demás tareas.
+    for clave, tipo, momento in (
+        ("semanal:2026-10-26", "semanal", datetime(2026, 10, 26, 8, tzinfo=UTC)),
+        ("copia:2026-10-28", "copia", datetime(2026, 10, 28, 2, tzinfo=UTC)),
+    ):
+        bd.marcar_tarea(clave, tipo, momento, momento, "hecha")
     return Mundo(monkeypatch, bd)
 
 
@@ -406,3 +405,9 @@ def test_el_semanal_manda_el_resumen_sin_sonido(mundo, monkeypatch):
     ((texto, urgente),) = mundo.notifier.enviados
     assert texto.startswith("📈 <b>SEMANA") and urgente is False
     assert mundo.recogidas == []  # no pide nada a Mister
+
+
+def test_la_copia_diaria_deja_la_bd_en_la_carpeta_de_copias(mundo, tmp_path):
+    copia = Tarea("copia:x", "copia", AHORA, AHORA + timedelta(days=1))
+    assert ejecutar(copia, mundo.e) == "hecha"
+    assert (tmp_path / "datos" / "copias" / "mister-2026-10-28.db").is_file()

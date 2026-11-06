@@ -464,6 +464,15 @@ class BaseDatos:
     def cerrar(self) -> None:
         self._con.close()
 
+    def copiar_a(self, destino: Path) -> None:
+        """Copia completa de la BD en `destino` con la copia en caliente de SQLite:
+        vale aunque otro proceso esté escribiendo a la vez."""
+        copia = sqlite3.connect(destino)
+        try:
+            self._con.backup(copia)
+        finally:
+            copia.close()
+
     @property
     def version(self) -> int:
         return self._con.execute("PRAGMA user_version").fetchone()[0]
