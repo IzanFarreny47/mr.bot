@@ -223,10 +223,12 @@ def test_sin_clausulazos_la_tasa_es_cero():
 
 def p_robo(escena, jid, tasa):
     """Probabilidad diaria sin límite, calculada aparte con la fórmula de D4: la tasa
-    ya es por manager, así que no se multiplica por los rivales."""
-    v = next(v for v in escena.defensa().jugadores if v.jugador_id == jid)
+    ya es por manager, así que no se multiplica por los rivales, y se reparte entre
+    mis jugadores que se pueden clausular."""
+    defensa = escena.defensa()
+    v = next(v for v in defensa.jugadores if v.jugador_id == jid)
     atractivo = (v.valor_rival - v.clausula) / v.clausula
-    return tasa * 2 / (1 + math.exp(-4.0 * atractivo))
+    return tasa / defensa.expuestos * 2 / (1 + math.exp(-4.0 * atractivo))
 
 
 def un_dia(config=CONFIG):
@@ -310,6 +312,23 @@ def test_una_clausula_mas_alta_reduce_el_riesgo():
         riesgos_clausula(alto.defensa(), CONFIG)[15]
         < riesgos_clausula(bajo.defensa(), CONFIG)[15]
     )
+
+
+def test_la_tasa_contra_mi_se_reparte_entre_mis_jugadores_no_se_multiplica():
+    # Con más jugadores igual de atractivos, cada uno corre menos riesgo: lo que se
+    # espera recibir al día es la tasa contra mí, no la tasa por cada jugador.
+    config = un_dia()
+    uno = Escena(eventos=historial(9), config=config)
+    dos = Escena(
+        eventos=historial(9),
+        mis_cl={15: datos_clausula(15), 16: datos_clausula(15, jugador_id=16)},
+        config=config,
+    )
+    p_uno = riesgos_clausula(uno.defensa(), config)[15]
+    p_dos = riesgos_clausula(dos.defensa(), config)
+    assert dos.defensa().expuestos == 2
+    assert p_dos[15] < p_uno
+    assert sum(p_dos.values()) < 1.5 * p_uno
 
 
 def test_solo_cabe_un_clausulazo_al_dia_asi_que_el_riesgo_se_reparte():

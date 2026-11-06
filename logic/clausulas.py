@@ -102,8 +102,15 @@ class Defensa:
     amenazas: tuple[Amenaza, ...] = ()
     # Σ_r tasa_r × peso_r[posición], calculada una vez (se usa en cada paso de D4).
     tasa_por_posicion: dict[str, float] = field(init=False)
+    # Entre cuántos de mis jugadores se reparte esa tasa: los que se pueden clausular.
+    expuestos: int = field(init=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "expuestos",
+            max(1, sum(1 for v in self.jugadores if v.dias_expuesto > 0)),
+        )
         posiciones = {pos for a in self.amenazas for pos in a.pesos}
         object.__setattr__(
             self,
@@ -233,13 +240,18 @@ def valor_para_rival(perfil: PerfilJugador, config: dict) -> float:
 def _p_robo_dia(v: Vulnerable, cl: int, defensa: Defensa, config: dict) -> float:
     """Probabilidad diaria de que me clausulen a `v` con cláusula `cl`, sin contar el
     límite diario: `Σ_rivales tasa_r × peso_r[posición] × 2 · sigmoide(pendiente ×
-    atractivo)`. El `2 ·` deja un jugador de atractivo 0 (cláusula = lo que vale) en
-    la tasa. Sin amenazas (sin modelo de rivales), un rival genérico: la tasa media
-    por manager que recibe."""
+    atractivo) / expuestos`. La tasa es la de clausulazos contra mí, en toda la
+    plantilla: se reparte entre mis jugadores que se pueden clausular (antes se daba
+    entera a cada uno y el total salía unas 4 veces más alto que lo que pasa en la
+    liga). El `2 ·` deja a un jugador de atractivo 0 (cláusula = lo que vale) con su
+    parte justa: una plantilla con cláusulas baratas recibe más que la media, una
+    blindada, menos. Sin amenazas (sin modelo de rivales), un rival genérico: la tasa
+    media por manager que recibe."""
     atractivo = (v.valor_rival - cl) / cl
     x = config["clausulas"]["pendiente_atractivo"] * atractivo
     sigmoide = 1 / (1 + math.exp(-x)) if x > -700 else 0.0
-    return min(1.0, _tasa_contra(v.posicion, defensa) * 2 * sigmoide)
+    tasa = _tasa_contra(v.posicion, defensa) / defensa.expuestos
+    return min(1.0, tasa * 2 * sigmoide)
 
 
 def _tasa_contra(posicion: str, defensa: Defensa) -> float:
