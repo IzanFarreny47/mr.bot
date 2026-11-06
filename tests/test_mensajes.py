@@ -1,3 +1,4 @@
+from copy import deepcopy
 from dataclasses import replace
 from datetime import date
 
@@ -176,3 +177,16 @@ def test_ofertas_a_rivales_y_reserva_salen_en_el_informe():
     assert "<b>8,8M</b> ➜ ofrece por Rivalez <i>MED</i>" in texto
     assert "Reserva ➜ quedarías en 1,2M" in texto
     assert "<b>Reserva</b>: Tu saldo al empezar la jornada sería 1,2M" in texto
+
+
+def test_la_venta_para_pagar_las_pujas_va_en_ventas_y_no_suena():
+    config = deepcopy(CONFIG)
+    config["mercado"]["reserva_minima"] = 0
+    config["mercado"]["financiar"]["activo"] = True
+    sit = con_mercado(oferta_fichable(), saldo=1_000_000)
+    r = motor(liga_con_fichable(), sit, config)
+    texto = mensajes.informe(r, config)
+    assert "para pagar las pujas" in texto
+    assert "URGENTE" not in texto
+    (saldo,) = [a for a in mensajes.avisos(r) if a.clave == "saldo"]
+    assert saldo.firma is None

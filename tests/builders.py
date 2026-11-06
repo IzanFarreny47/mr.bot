@@ -174,6 +174,12 @@ CONFIG_MODELOS = {
         "dispersion_pujas_rivales": 0.10,
         "p_sin_pujas": 0.25,
         "paso_puja": 10_000,
+        # Apagado por defecto: los tests de la financiación lo encienden.
+        "financiar": {
+            "activo": False,
+            "margen_venta": 0.10,
+            "beneficio_minimo": 400_000,
+        },
         "umbral_compra_clara": 300_000,
         "umbral_interesante": 50_000,
         "umbral_confianza": 0.5,

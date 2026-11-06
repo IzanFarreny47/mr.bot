@@ -74,6 +74,9 @@ class PlanDia:
     blindajes: int = 0
     clausulazos: int = 0
     n_ofertas_rivales: int = 0
+    # Euros de las pujas que se pagan vendiendo antes de la jornada (D1): D6 no lo
+    # trata como saldo negativo por sorpresa, sino como ventas que hay que hacer.
+    financiado: int = 0
 
     @property
     def plazas_libres(self) -> int:

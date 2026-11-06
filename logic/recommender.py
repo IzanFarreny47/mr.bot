@@ -12,7 +12,7 @@ como argumento.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from core.tiempo import dia_madrid
@@ -371,7 +371,7 @@ def _decisiones(
         e.situacion, e.mercado, mi_plantilla, e.features, e.precio, e.config, plan,
         e.modelo, e.riesgos,
     )  # fmt: skip
-    plan = plan.con(compras.recomendaciones)
+    plan = replace(plan.con(compras.recomendaciones), financiado=compras.financiado)
     alertas += compras.alertas
     inputs["mercado"] = compras.inputs
 
