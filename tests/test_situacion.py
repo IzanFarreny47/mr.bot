@@ -5,7 +5,7 @@ import pytest
 
 from core.api_client import _parsear_clasificacion, _parsear_mercado, _parsear_plantilla
 from core.models import EventoLiga, JugadorCatalogo, OfertaRecibida, Saldo, Traspaso
-from logic.features import cargar_situacion
+from logic.features import cargar_situacion, proxima_jornada
 from tests.builders import LEIDO, inicio, poblar
 from tests.util import datos, texto
 
@@ -135,6 +135,53 @@ def test_la_proxima_jornada_es_la_primera_que_no_ha_acabado(liga):
     s = cargar_situacion(bd, T1)
     assert (s.proxima_jornada.jornada_id, s.proxima_jornada.numero) == (109, 9)
     assert s.proxima_jornada.inicio == inicio(9)
+
+
+def _jornada(jid, numero, inicio, fin):
+    return {"jornada_id": jid, "numero": numero, "inicio": inicio, "fin": fin}
+
+
+def d(mes, dia):
+    return datetime(2026, mes, dia, 19, tzinfo=UTC)
+
+
+def test_un_partido_aplazado_no_deja_viva_una_jornada_vieja():
+    # Como la 8 de verdad: empezó el 9-oct y acaba el 9-dic por un aplazado.
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4052, 11, d(10, 30), d(11, 2)),
+        _jornada(4053, 12, d(11, 6), d(11, 8)),
+        _jornada(4054, 13, d(11, 20), d(11, 23)),
+    ]
+    # Entre jornadas, la siguiente en empezar.
+    assert proxima_jornada(jornadas, d(11, 5))["numero"] == 12
+    # Con la 12 en juego, la 12.
+    assert proxima_jornada(jornadas, d(11, 7))["numero"] == 12
+    # Acabada la 12, la 13 (aunque la 8 siga "abierta").
+    assert proxima_jornada(jornadas, d(11, 10))["numero"] == 13
+    # La 8 mientras era la última empezada y no había acabado.
+    assert proxima_jornada(jornadas, d(10, 10))["numero"] == 8
+
+
+def test_la_ultima_empezada_sin_fin_conocido_sigue_en_juego():
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4053, 12, d(11, 6), None),
+        _jornada(4054, 13, d(11, 20), d(11, 23)),
+    ]
+    assert proxima_jornada(jornadas, d(11, 7))["numero"] == 12
+
+
+def test_acabada_la_ultima_no_vuelve_la_del_aplazado():
+    jornadas = [
+        _jornada(4049, 8, d(10, 9), d(12, 9)),
+        _jornada(4053, 12, d(11, 6), d(11, 8)),
+    ]
+    assert proxima_jornada(jornadas, d(11, 10)) is None
+
+
+def test_sin_jornadas_no_hay_proxima():
+    assert proxima_jornada([], datetime(2026, 11, 6, tzinfo=UTC)) is None
 
 
 def test_el_lider_solo_cuenta_managers_activos(liga):
