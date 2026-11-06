@@ -141,6 +141,9 @@ CONFIG_MODELOS = {
         "prejornada_horas_antes": 2,
         "reintento_error_min": 15,
         "reintento_contrato_min": 60,
+        "informe_semanal_dia": 0,
+        "informe_semanal_hora": "09:00",
+        "informe_semanal_dias_evaluacion": 14,
         "despertar_max_min": 15,
     },
     "riesgo": {

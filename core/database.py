@@ -1589,6 +1589,42 @@ class BaseDatos:
             for f in filas
         ]
 
+    def foto_liga(self, momento: datetime) -> dict | None:
+        """Cómo iba yo en la última lectura hasta `momento` (informe semanal):
+        posición, puntos, puntos del líder, valor del equipo y saldo. None sin
+        clasificación leída."""
+        ts = _iso(momento)
+        fecha = self._con.execute(
+            "SELECT MAX(fecha) AS f FROM clasificacion_snapshot WHERE leido_en <= ?",
+            (ts,),
+        ).fetchone()["f"]
+        if fecha is None:
+            return None
+        filas = self._con.execute(
+            "SELECT c.posicion, c.puntos_totales, c.valor_equipo, m.es_yo "
+            "FROM clasificacion_snapshot c JOIN managers m ON m.id = c.manager_id "
+            "WHERE c.fecha = ? AND m.activo = 1",
+            (fecha,),
+        ).fetchall()
+        yo = next((f for f in filas if f["es_yo"]), None)
+        if yo is None:
+            return None
+        saldo = self._con.execute(
+            "SELECT s.saldo FROM saldo_snapshot s "
+            "JOIN managers m ON m.id = s.manager_id "
+            "WHERE m.es_yo = 1 AND s.leido_en <= ? "
+            "ORDER BY s.leido_en DESC LIMIT 1",
+            (ts,),
+        ).fetchone()
+        return {
+            "fecha": date.fromisoformat(fecha),
+            "posicion": yo["posicion"],
+            "puntos": yo["puntos_totales"],
+            "lider": max(f["puntos_totales"] for f in filas),
+            "valor_equipo": yo["valor_equipo"],
+            "saldo": saldo["saldo"] if saldo else None,
+        }
+
     # --- Lecturas de la liga y los rivales (M5, logic/rivals.py) ------------------
 
     def managers_activos(self) -> list[dict]:

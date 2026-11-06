@@ -118,4 +118,14 @@ def test_los_tipos_estan_todos():
         "vigilar",
         "prejornada",
         "prejornada_cambios",
+        "semanal",
     }
+
+
+def test_el_semanal_es_los_lunes_a_las_9_y_sirve_una_semana():
+    # Del miércoles 28-oct al miércoles 4-nov: un solo lunes, el 2-nov (CET).
+    tareas = tareas_entre(utc(2026, 10, 28), utc(2026, 11, 4), [], CONFIG)
+    (semanal,) = de_tipo(tareas, "semanal")
+    assert semanal.clave == "semanal:2026-11-02"
+    assert semanal.momento == utc(2026, 11, 2, 8)
+    assert semanal.caduca == utc(2026, 11, 9, 8)

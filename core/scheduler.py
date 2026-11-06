@@ -11,6 +11,8 @@ equipo estuviera apagado a esa hora, mientras no haya caducado:
   mercado antes del primer partido de cada jornada; sirve hasta que empieza.
 - `prejornada_cambios`: `horarios.prejornada_horas_antes` horas antes del primer
   partido; sirve hasta que empieza.
+- `semanal`: el día `horarios.informe_semanal_dia` (0 = lunes) a
+  `horarios.informe_semanal_hora`; sirve hasta el de la semana siguiente.
 
 Si hay varias del mismo tipo pendientes, solo se hace la última: dos informes
 seguidos no aportan nada.
@@ -23,7 +25,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from core.tiempo import MADRID, dia_madrid
 
-TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios")
+TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios", "semanal")
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +71,17 @@ def _diarias(desde: datetime, hasta: datetime, config: dict) -> list[Tarea]:
                 _en_madrid(dia + timedelta(days=1), informe),
             )
         )
+    semanal = time.fromisoformat(horarios["informe_semanal_hora"])
+    for dia in dias:
+        if dia.weekday() == horarios["informe_semanal_dia"]:
+            tareas.append(
+                Tarea(
+                    f"semanal:{dia.isoformat()}",
+                    "semanal",
+                    _en_madrid(dia, semanal),
+                    _en_madrid(dia + timedelta(days=7), semanal),
+                )
+            )
     vigilar = [_en_madrid(dia, h) for dia in dias for h in _horas(horarios["vigilar"])]
     for momento, siguiente in zip(vigilar, vigilar[1:], strict=False):
         tareas.append(

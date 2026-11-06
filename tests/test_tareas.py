@@ -389,3 +389,12 @@ def test_el_informe_evalua_y_un_fallo_al_evaluar_no_lo_para(mundo, monkeypatch):
 
     monkeypatch.setattr(tareas, "evaluar_recomendaciones", rota)
     assert ejecutar(INFORME, mundo.e) == "enviado"
+
+
+def test_el_semanal_manda_el_resumen_sin_sonido(mundo, monkeypatch):
+    monkeypatch.setattr(tareas, "evaluar_recomendaciones", lambda bd, ahora: None)
+    semanal = Tarea("semanal:x", "semanal", AHORA, AHORA + timedelta(days=7))
+    assert ejecutar(semanal, mundo.e) == "enviado"
+    ((texto, urgente),) = mundo.notifier.enviados
+    assert texto.startswith("📈 <b>SEMANA") and urgente is False
+    assert mundo.recogidas == []  # no pide nada a Mister

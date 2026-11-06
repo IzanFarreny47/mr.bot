@@ -230,6 +230,9 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   informe_reintento_min: 30           # si Mister aún no ha actualizado los valores de hoy, se reintenta...
   informe_reintentos: 4               # ...hasta estas veces; después se manda con los de ayer
   vigilar: ["13:00", "17:15", "21:00"]  # recogida ligera; solo avisa si hay algo urgente nuevo (17:15: tras el mercado)
+  informe_semanal_dia: 0              # 📈 resumen de la semana: 0 = lunes ... 6 = domingo
+  informe_semanal_hora: "09:00"
+  informe_semanal_dias_evaluacion: 14 # recomendaciones que resume (las de 7 días aún no tienen el valor a 7 días)
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
   reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva

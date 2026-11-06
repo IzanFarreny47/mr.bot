@@ -11,6 +11,8 @@ analiza y se avisa por Telegram.
   nuevo.
 - `prejornada`: recogida ligera e informe ⏱️ PREJORNADA (siempre); guarda su firma
   (once, capitán y avisos urgentes).
+- `semanal`: 📈 cómo voy en la liga y cómo les ha ido a las recomendaciones de las
+  últimas semanas (sin pedir nada a Mister: los datos son los del informe diario).
 - `prejornada_cambios`: lo mismo, pero solo se manda (🔄 CAMBIOS, con sonido) si la
   firma ha cambiado desde la prejornada. Espera a que la prejornada esté hecha: sin
   ella no hay con qué comparar y se mandaría dos veces lo mismo.
@@ -42,7 +44,9 @@ from core.evaluacion import evaluar_recomendaciones
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
+from core.tiempo import dia_madrid
 from logic import mensajes
+from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
 from logic.recommender import ResultadoMotor, ejecutar_motor
 
@@ -270,11 +274,30 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
     return "enviado"
 
 
+def _semanal(tarea: Tarea, e: Entorno) -> str:
+    ahora = e.ahora()
+    evaluar_recomendaciones(e.bd, ahora)
+    dias = e.config["horarios"]["informe_semanal_dias_evaluacion"]
+    evaluacion = resumen_evaluacion(
+        e.bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
+    )
+    texto = mensajes.semanal(
+        e.bd.foto_liga(ahora),
+        e.bd.foto_liga(ahora - timedelta(days=7)),
+        evaluacion,
+        ahora,
+        dias,
+    )
+    e.notifier.enviar(texto, urgente=False)
+    return "enviado"
+
+
 _TAREAS: dict[str, Callable[[Tarea, Entorno], str]] = {
     "informe": _informe,
     "vigilar": _vigilar,
     "prejornada": _prejornada,
     "prejornada_cambios": _prejornada_cambios,
+    "semanal": _semanal,
 }
 
 
