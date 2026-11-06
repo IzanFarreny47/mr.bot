@@ -50,16 +50,23 @@ def hacer_copia(bd: BaseDatos, carpeta: Path, dia: date) -> Path:
     temporal = destino.with_suffix(".db.tmp")
     temporal.unlink(missing_ok=True)
     bd.copiar_a(temporal)
-    con = sqlite3.connect(temporal)
     try:
-        resultado = con.execute("PRAGMA quick_check").fetchone()[0]
-    finally:
-        con.close()
+        resultado = _comprobar(temporal)
+    except sqlite3.DatabaseError as e:
+        resultado = f"{type(e).__name__}: {e}"
     if resultado != "ok":
         temporal.unlink(missing_ok=True)
         raise CopiaDefectuosa(f"la copia no pasa la comprobación: {resultado}")
     temporal.replace(destino)  # solo se sustituye la anterior si la nueva está bien
     return destino
+
+
+def _comprobar(ruta: Path) -> str:
+    con = sqlite3.connect(ruta)
+    try:
+        return con.execute("PRAGMA quick_check").fetchone()[0]
+    finally:
+        con.close()
 
 
 def a_conservar(dias: list[date], diarias: int, semanales: int) -> set[date]:
