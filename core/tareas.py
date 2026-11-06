@@ -12,10 +12,14 @@ analiza y se avisa por Telegram.
 - `prejornada`: recogida ligera e informe ⏱️ PREJORNADA (siempre); guarda su firma
   (once, capitán y avisos urgentes).
 - `prejornada_cambios`: lo mismo, pero solo se manda (🔄 CAMBIOS, con sonido) si la
-  firma ha cambiado desde la prejornada.
+  firma ha cambiado desde la prejornada. Espera a que la prejornada esté hecha: sin
+  ella no hay con qué comparar y se mandaría dos veces lo mismo.
 
 Un fallo de red o de Telegram se reintenta (`horarios.reintento_error_min`) mientras
-la tarea no caduque; un error del bot se avisa y la tarea se da por hecha.
+la tarea no caduque. Si Mister responde algo inesperado (`ContratoRoto`), se avisa una
+vez y se reintenta más despacio (`horarios.reintento_contrato_min`): puede ser algo
+pasajero, pero no hay que pedirle a Mister lo mismo cada pocos minutos. Un error del
+bot se avisa y la tarea se da por hecha.
 """
 
 from __future__ import annotations
@@ -31,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from core import scheduler
-from core.api_client import MisterError, TokenCaducado
+from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
@@ -249,7 +253,8 @@ _TAREAS: dict[str, Callable[[Tarea, Entorno], str]] = {
 
 def ejecutar(tarea: Tarea, e: Entorno) -> str:
     """Hace la tarea y devuelve su estado; `Reintentar` si hay que volver a probar."""
-    reintento = timedelta(minutes=e.config["horarios"]["reintento_error_min"])
+    horarios = e.config["horarios"]
+    reintento = timedelta(minutes=horarios["reintento_error_min"])
     try:
         estado = _TAREAS[tarea.tipo](tarea, e)
     except TokenCaducado:
@@ -257,6 +262,12 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
         # vez (el aviso no se repite) y se sigue intentando por si ya lo ha cambiado.
         avisar_error(e.notifier, e.bd, tarea.tipo, MENSAJE_TOKEN_CADUCADO)
         raise Reintentar(MENSAJE_TOKEN_CADUCADO, reintento) from None
+    except ContratoRoto as ex:
+        texto = f"{type(ex).__name__}: {ex}"
+        avisar_error(e.notifier, e.bd, tarea.tipo, texto)
+        raise Reintentar(
+            texto, timedelta(minutes=horarios["reintento_contrato_min"])
+        ) from None
     except (MisterError, ErrorTelegram) as ex:
         raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
     avisar_error(e.notifier, e.bd, tarea.tipo, None)
@@ -288,6 +299,11 @@ def hacer_pendientes(
     for tarea in tareas:
         if no_antes.get(tarea.clave, ahora) > ahora:
             continue
+        if (
+            tarea.tipo == "prejornada_cambios"
+            and f"prejornada:{tarea.jornada_id}" not in hechas
+        ):
+            continue  # sin la prejornada no hay con qué comparar: a la próxima vuelta
         if tarea.tipo == "vigilar" and informe_hecho:
             estado = "cubierta"  # el informe recién mandado ya lo dice todo
         else:
@@ -309,6 +325,7 @@ def hacer_pendientes(
         )
         no_antes.pop(tarea.clave, None)
         e.bd.marcar_tarea(tarea.clave, tarea.tipo, tarea.momento, e.ahora(), estado)
+        hechas.add(tarea.clave)
         log.info("%s: %s", tarea.clave, estado)
         resultado.append((tarea, estado))
     return resultado

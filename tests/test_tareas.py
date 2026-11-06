@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import core.tareas as tareas
-from core.api_client import MisterNoDisponible, TokenCaducado
+from core.api_client import ContratoRoto, MisterNoDisponible, TokenCaducado
 from core.notifier import Aviso, Notifier
 from core.scheduler import Tarea
 from core.tareas import (
@@ -182,6 +182,38 @@ def test_con_el_token_caducado_se_avisa_una_vez_y_se_reintenta(mundo):
             ejecutar(vigilar(), mundo.e)
     (aviso,) = mundo.titulos()
     assert "caducado" in aviso
+
+
+def test_si_mister_responde_algo_inesperado_se_avisa_y_se_reintenta_despacio(mundo):
+    mundo.fallo = ContratoRoto("listado de jugadores", "TypeError: avg")
+    for _ in range(2):
+        with pytest.raises(Reintentar) as r:
+            ejecutar(vigilar(), mundo.e)
+        assert r.value.en == timedelta(minutes=60)
+    (aviso,) = mundo.titulos()  # una vez, no en cada reintento
+    assert "listado de jugadores" in aviso
+
+
+def test_el_repaso_espera_a_que_la_prejornada_este_hecha(mundo, monkeypatch):
+    monkeypatch.setattr(
+        tareas.scheduler,
+        "pendientes",
+        lambda ahora, jornadas, hechas, config: [
+            t for t in (pre("prejornada"), pre("prejornada_cambios"))
+            if t.clave not in hechas
+        ],
+    )
+    mundo.fallo = MisterNoDisponible("feed", "ConnectionError")
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [("prejornada", "reintentar")]
+    # Vuelve la red: primero la prejornada y el repaso ya no repite lo mismo.
+    mundo.fallo = None
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [
+        ("prejornada", "enviado"),
+        ("prejornada_cambios", "sin_cambios"),
+    ]
+    assert mundo.titulos() == ["⏱️ PREJORNADA"]
 
 
 def test_pendientes_hace_marca_y_no_repite(mundo):

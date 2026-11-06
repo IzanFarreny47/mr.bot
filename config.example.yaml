@@ -204,6 +204,7 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
   reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva
+  reintento_contrato_min: 60          # Mister responde algo inesperado: se avisa y se reintenta más despacio
   despertar_max_min: 15               # el servicio comprueba al menos cada tanto (suspensión, cambio de hora, jornadas nuevas)
 
 notificaciones:

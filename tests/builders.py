@@ -140,6 +140,7 @@ CONFIG_MODELOS = {
         "prejornada_tras_mercado_min": 15,
         "prejornada_horas_antes": 2,
         "reintento_error_min": 15,
+        "reintento_contrato_min": 60,
         "despertar_max_min": 15,
     },
     "riesgo": {
