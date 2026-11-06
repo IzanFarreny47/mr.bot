@@ -86,6 +86,13 @@ def a_bool(texto: str) -> bool:
     raise ValueError("no es s/n")
 
 
+def a_jornada_o_ninguna(texto: str) -> int | None:
+    """Una jornada (1 o más), o "ninguna" (también "no" o "-") para None."""
+    if texto.strip().lower() in ("ninguna", "ninguno", "no", "n", "-"):
+        return None
+    return entero_positivo(texto)
+
+
 def a_lista(texto: str) -> list[str]:
     elementos = [e.strip().strip("\"'") for e in re.split(r"[,;\s]+", texto)]
     elementos = [e for e in elementos if e]
@@ -288,6 +295,12 @@ PREGUNTAS_LIGA = (
         entero_no_negativo,
     ),
     ("saldo_negativo_sin_puntos", "Saldo negativo = 0 puntos (s/n)", a_bool),
+    (
+        "fin_ciclo",
+        "Última jornada antes de que la liga se reinicie ('ninguna': la temporada "
+        "entera)",
+        a_jornada_o_ninguna,
+    ),
 )
 
 

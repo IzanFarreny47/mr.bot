@@ -209,3 +209,13 @@ def test_actualizar_env():
     texto = "# c\nA=1\nB=2\n"
     nuevo = actualizar_env(texto, {"B": "9", "C": "x"})
     assert nuevo == "# c\nA=1\nB=9\nC=x\n"
+
+
+def test_fin_ciclo_acepta_una_jornada_o_ninguna():
+    from core.setup import a_jornada_o_ninguna
+
+    assert a_jornada_o_ninguna("15") == 15
+    assert a_jornada_o_ninguna("ninguna") is None
+    assert a_jornada_o_ninguna("-") is None
+    with pytest.raises(ValueError):
+        a_jornada_o_ninguna("0")

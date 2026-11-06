@@ -129,6 +129,12 @@ def _hash(firma: Any) -> str:
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
 
 
+def dar_por_avisado(bd: BaseDatos, aviso: Aviso, momento: datetime) -> None:
+    """Anota `aviso` como enviado sin mandarlo (sin un Notifier: p. ej. desde una
+    orden que no tiene Telegram)."""
+    bd.guardar_aviso(aviso.clave, _hash(aviso.firma), momento)
+
+
 class Notifier:
     """Manda mensajes al chat de `TELEGRAM_CHAT_ID`. Los urgentes suenan siempre; los
     informes, en la ventana de silencio nocturno, llegan sin sonido."""

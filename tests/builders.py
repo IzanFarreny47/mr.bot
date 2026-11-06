@@ -101,7 +101,7 @@ CONFIG_MODELOS = {
         "clausula_coste_paso": 0.2,
         "clausula_minima": 1_000_000,
         "jornadas_temporada": 38,
-        "reinicio_jornada": 16,
+        "fin_ciclo": 15,
         "plantilla_max": 25,
         "formaciones": ["4-4-2", "4-5-1", "4-3-3", "3-4-3", "3-5-2", "5-4-1", "5-3-2"],
         "capitan": [
@@ -139,6 +139,7 @@ CONFIG_MODELOS = {
         "mejora_minima": 0.05,
         "cambio_brusco": 3.0,
     },
+    "epocas": {"fraccion_reinicio": 0.5, "dias_aviso": 7},
     "horarios": {
         "mercados": ["05:00", "17:00"],
         "informe_diario": "08:00",

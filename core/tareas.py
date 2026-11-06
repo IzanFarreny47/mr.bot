@@ -39,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core import copias, recalibracion, scheduler
+from core import copias, epocas, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
@@ -196,6 +196,8 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
         raise
     finally:
         e.bd.terminar_ejecucion(inicio, e.ahora(), estado, cliente.peticiones, error)
+        # Aunque la recogida falle después de verlo: el reinicio ya está anotado.
+        epocas.avisar_epoca(e.notifier, e.bd, e.ahora(), e.config)
 
 
 def firma_prejornada(resultado: ResultadoMotor) -> dict:
@@ -291,9 +293,13 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     except Exception:
         log.exception("No se ha podido revisar la calibración de los modelos")
         revisiones = None
+    hace_una_semana = ahora - timedelta(days=7)
+    inicio = e.bd.inicio_epoca(ahora)
+    # Con un reinicio en medio, comparar con la semana pasada no tiene sentido.
+    reiniciada = inicio is not None and inicio > hace_una_semana
     texto = mensajes.semanal(
         e.bd.foto_liga(ahora),
-        e.bd.foto_liga(ahora - timedelta(days=7)),
+        None if reiniciada else e.bd.foto_liga(hace_una_semana),
         evaluacion,
         ahora,
         dias,

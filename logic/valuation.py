@@ -1,8 +1,9 @@
 """Valoración (plan C.3): cuánto vale un punto para mí y cuánto vale un jugador para mí.
 
-Pura (sin BD ni red). Reinicio de la liga: hacia `liga.reinicio_jornada` se pierde todo
-(dinero, valor del equipo, plantilla) y la temporada también acaba con su premio, así
-que en las últimas jornadas de cada mitad el dinero sobrante vale menos que los puntos.
+Pura (sin BD ni red). Al acabar cada ciclo (`liga.fin_ciclo`: un reinicio que decidan
+los managers, o el final de la temporada) se pierde todo (dinero, valor del equipo,
+plantilla) y se reparte el premio, así que en las últimas jornadas del ciclo el dinero
+sobrante vale menos que los puntos.
 """
 
 from __future__ import annotations
@@ -54,12 +55,19 @@ class Valoracion:
     factores: tuple[Factor, ...]  # aportes en euros
 
 
-def _fin_de_mitad(config: dict, jornada_proxima: int) -> int:
+def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:
+    """Última jornada del ciclo en curso: `liga.fin_ciclo` mientras no se haya pasado
+    (null o pasado: la última de la temporada). El ciclo lo deciden los managers de
+    cada liga (p. ej. reiniciar a mitad de temporada), no Mister."""
     liga = config["liga"]
-    reinicio = liga.get("reinicio_jornada")
-    if reinicio is not None and jornada_proxima < reinicio:
-        return reinicio - 1
+    fin = liga.get("fin_ciclo")
+    if fin is not None and jornada_proxima <= fin:
+        return fin
     return liga["jornadas_temporada"]
+
+
+def _reinicio_antes_del_final(config: dict, jornada_proxima: int) -> bool:
+    return fin_de_ciclo(config, jornada_proxima) < config["liga"]["jornadas_temporada"]
 
 
 def precio_punto(
@@ -69,7 +77,7 @@ def precio_punto(
     y el dinero pierde valor linealmente en las últimas jornadas de cada mitad."""
     cfg = config["precio_punto"]
     liga = config["liga"]
-    restantes = max(0, _fin_de_mitad(config, jornada_proxima) - jornada_proxima)
+    restantes = max(0, fin_de_ciclo(config, jornada_proxima) - jornada_proxima)
     rampa = cfg["rampa_jornadas"]
     if rampa <= 0 or restantes >= rampa:
         valor_dinero = 1.0
@@ -93,8 +101,7 @@ def precio_punto(
         )
         factores.append(Factor(f"{quien}: cada punto vale más", con_lider - base))
     if valor_dinero < 1:
-        reinicio = liga.get("reinicio_jornada")
-        if reinicio is not None and jornada_proxima < reinicio:
+        if _reinicio_antes_del_final(config, jornada_proxima):
             antes_de, para = "del reinicio", "el reinicio"
         else:
             antes_de, para = "del final de la temporada", "el final de la temporada"

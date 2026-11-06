@@ -29,6 +29,7 @@ AHORA = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
 CONFIG = {
     "liga": {"proteccion_clausula_dias": 1},
     "recogida": {"max_fichas": 2, "max_estadisticas": 60},
+    "epocas": {"fraccion_reinicio": 0.5, "dias_aviso": 7},
 }
 
 
@@ -623,3 +624,16 @@ def test_main_recoger_en_otra_liga_avisa_como_las_tareas(monkeypatch, tmp_path, 
     assert "otra liga" in capsys.readouterr().err
     assert [a.clave for a in avisos] == ["error:liga"]
     assert avisos[0].firma is not None
+
+
+def test_recoger_detecta_el_reinicio_de_la_liga(bd):
+    cliente = ClienteFalso()
+    assert recoger(cliente, bd, CONFIG, ahora=lambda: AHORA).reinicio is False
+    a_cero = [
+        dataclasses.replace(m, puntos=0) for m in ClienteFalso().get_clasificacion()
+    ]
+    cliente.get_clasificacion = lambda: a_cero
+    despues = AHORA.replace(day=28)
+    assert recoger(cliente, bd, CONFIG, ahora=lambda: despues).reinicio is True
+    assert bd.inicio_epoca() == despues
+    assert recoger(cliente, bd, CONFIG, ahora=lambda: despues).reinicio is False

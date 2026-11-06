@@ -406,6 +406,18 @@ CREATE TABLE liga (
 )
 """
 
+# Épocas (Fase 7): cuándo empieza cada ciclo de la liga (un reinicio que decidan los
+# managers, o una temporada nueva). No se borra nada: lo que es de la liga (la
+# clasificación, el patrimonio) se cuenta desde el inicio de la época. `origen`:
+# "detectada" (los puntos de todos bajaron) o "manual" (`python main.py reinicio`).
+_MIGRACION_11 = """
+CREATE TABLE epocas (
+    inicio TEXT PRIMARY KEY,
+    origen TEXT NOT NULL,
+    anotada_en TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -417,6 +429,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_8,
     _MIGRACION_9,
     _MIGRACION_10,
+    _MIGRACION_11,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1794,6 +1807,60 @@ class BaseDatos:
                 "UPDATE managers SET es_yo = 0 WHERE es_yo = 1 AND id != ?",
                 (manager_id,),
             )
+
+    # --- Épocas (core/epocas.py) ---------------------------------------------------
+
+    def puntos_clasificacion(self) -> dict[int, int]:
+        """Puntos totales de cada manager activo en la última clasificación leída."""
+        filas = self._con.execute(
+            "SELECT c.manager_id, c.puntos_totales FROM clasificacion_snapshot c "
+            "JOIN managers m ON m.id = c.manager_id "
+            "WHERE m.activo = 1 AND c.fecha = "
+            "(SELECT MAX(fecha) FROM clasificacion_snapshot)"
+        ).fetchall()
+        return {f["manager_id"]: f["puntos_totales"] for f in filas}
+
+    def anotar_epoca(self, inicio: datetime, origen: str, anotada_en: datetime) -> None:
+        with self._con:
+            self._con.execute(
+                "INSERT OR IGNORE INTO epocas (inicio, origen, anotada_en) "
+                "VALUES (?, ?, ?)",
+                (_iso(inicio), origen, _iso(anotada_en)),
+            )
+
+    def borrar_ultima_epoca(self) -> datetime | None:
+        """Quita la última época anotada (un reinicio que no lo era); la devuelve."""
+        ultima = self.inicio_epoca()
+        if ultima is not None:
+            with self._con:
+                self._con.execute(
+                    "DELETE FROM epocas WHERE inicio = ?", (_iso(ultima),)
+                )
+        return ultima
+
+    def ultima_epoca(self) -> dict | None:
+        """La última época (`inicio`, `origen`, `anotada_en`); None si no hay."""
+        f = self._con.execute(
+            "SELECT inicio, origen, anotada_en FROM epocas ORDER BY inicio DESC LIMIT 1"
+        ).fetchone()
+        if f is None:
+            return None
+        return {
+            "inicio": datetime.fromisoformat(f["inicio"]),
+            "origen": f["origen"],
+            "anotada_en": datetime.fromisoformat(f["anotada_en"]),
+        }
+
+    def inicio_epoca(self, hasta: datetime | None = None) -> datetime | None:
+        """Inicio de la época en curso en `hasta` (la última si es None); None si no
+        se ha anotado ninguna (todo es de la misma época)."""
+        consulta = "SELECT MAX(inicio) AS i FROM epocas"
+        params: tuple = ()
+        if hasta is not None:
+            consulta += " WHERE inicio <= ?"
+            params = (_iso(hasta),)
+        inicio = self._con.execute(consulta, params).fetchone()["i"]
+        return None if inicio is None else datetime.fromisoformat(inicio)
 
     # --- Tareas programadas -----------------------------------------------------
 

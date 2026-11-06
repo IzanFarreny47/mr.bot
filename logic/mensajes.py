@@ -334,6 +334,17 @@ def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
     )
 
 
+def reinicio() -> str:
+    """🔄 La liga se ha reiniciado: empieza una época nueva (`core/epocas.py`)."""
+    return (
+        "🔄 <b>Reinicio de la liga</b>\n"
+        "Empieza una época nueva. No se borra nada: los valores y puntos de los "
+        "jugadores y cómo puja cada rival siguen valiendo; el cambio de puntos y de "
+        "patrimonio del informe semanal cuenta desde ahora.\n"
+        "Si no ha sido un reinicio: <code>python main.py reinicio --deshacer</code>"
+    )
+
+
 def semanal(
     hoy: dict | None,
     hace_una_semana: dict | None,
