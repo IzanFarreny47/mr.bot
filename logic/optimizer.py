@@ -12,7 +12,7 @@ from heapq import nsmallest
 from operator import itemgetter
 
 from logic.formato import mult
-from logic.market_trend import PrediccionValor
+from logic.market_trend import PrediccionValor, pct_en_dias
 from logic.tipos import Factor
 
 _ORDEN_POSICIONES = ("POR", "DEF", "MED", "DEL")
@@ -54,13 +54,9 @@ def multiplicador_capitan(valor_inicio: int, config: dict) -> float:
 def valor_inicio_estimado(
     valor: int, pred_valor: PrediccionValor, dias_hasta_inicio: int, config: dict
 ) -> int:
-    """Valor al empezar la jornada: se proyecta `pct_1d` con la amortiguación de M3
-    (las rachas se frenan) durante los días que faltan. 0 días = el valor actual."""
-    amortiguacion = config["tendencia_valor"]["amortiguacion"]
-    proyectado = float(valor)
-    for k in range(max(0, dias_hasta_inicio)):
-        proyectado *= 1 + pred_valor.pct_1d * amortiguacion**k
-    return round(proyectado)
+    """Valor al empezar la jornada con el cambio que prevé M3 para los días que
+    faltan (`market_trend.pct_en_dias`). 0 días = el valor actual."""
+    return round(valor * (1 + pct_en_dias(pred_valor, dias_hasta_inicio)))
 
 
 def cambia_multiplicador(valor_hoy: int, valor_inicio: int, config: dict) -> bool:

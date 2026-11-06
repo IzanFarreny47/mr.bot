@@ -68,6 +68,7 @@ class Compra:
     riesgo: float = 0.0
     recorte_riesgo: float = 0.0
     texto_riesgo: str | None = None
+    cambio_7d: float = 0.0  # M3: cambio de valor esperado en 7 días (fracción)
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,16 +194,20 @@ def _factores(
                 extra * precio.euros_por_punto,
             )
         )
-    if (
-        perfil.valor > 0
-        and perfil.delta_7d / perfil.valor >= config["mercado"]["umbral_revalorizacion"]
-    ):
+    cambio = perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0
+    bajada = None
+    if cambio >= config["mercado"]["umbral_revalorizacion"]:
         factores.append(
             Factor(
-                f"Se espera que suba un {pct(perfil.delta_7d / perfil.valor)} "
-                "esta semana",
+                f"Se espera que suba un {pct(cambio)} esta semana",
                 perfil.delta_7d * precio.valor_dinero,
             )
+        )
+    elif cambio <= -config["mercado"]["umbral_revalorizacion"]:
+        # Va aparte: recomendar comprar a uno en rojo sin decirlo despista.
+        bajada = Factor(
+            f"Ojo: se espera que baje un {pct(-cambio)} esta semana",
+            perfil.delta_7d * precio.valor_dinero,
         )
     salida = oferta["precio_salida"]
     if 0 < salida < valoracion.valor_justo:
@@ -221,7 +226,9 @@ def _factores(
                 -recorte,
             )
         )
-    return principales(factores)
+    if bajada is None:
+        return principales(factores)
+    return (*principales(factores, 3), bajada)
 
 
 def _factores_rivales(
@@ -385,6 +392,7 @@ def evaluar_oferta(
         riesgo=riesgo.total if riesgo else 0.0,
         recorte_riesgo=recorte_riesgo,
         texto_riesgo=texto_riesgo,
+        cambio_7d=perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0,
     )
 
 
@@ -452,6 +460,7 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "riesgo": compra.riesgo,
             "recorte_riesgo": compra.recorte_riesgo,
             "texto_riesgo": compra.texto_riesgo,
+            "cambio_7d": compra.cambio_7d,
         },
     )
 

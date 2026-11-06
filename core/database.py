@@ -1722,6 +1722,15 @@ class BaseDatos:
 
     # --- Evaluación de las recomendaciones (Fase 7) -----------------------------
 
+    def valores_todos(self) -> list[tuple[int, date, int]]:
+        """Todo el histórico de valores (jugador, día, valor), para calibrar M3."""
+        filas = self._con.execute(
+            "SELECT jugador_id, fecha, valor FROM valores_historicos"
+        )
+        return [
+            (f["jugador_id"], date.fromisoformat(f["fecha"]), f["valor"]) for f in filas
+        ]
+
     def recomendaciones_desde(self, desde: date) -> list[dict]:
         """Recomendaciones del día `desde` en adelante, con su `fecha_corte` (la
         guardan sus inputs)."""

@@ -1,9 +1,14 @@
-"""M3: predicción de la variación de valor (plan C.2). Versión heurística; pura.
+"""M3: predicción de la variación de valor (plan C.2). Pura.
 
-`predecir` es la interfaz estable: un modelo entrenado (LightGBM, v1.0) la
-reemplazará sin tocar a quien la llama. Sin término de popularidad: no hay datos.
-Los pesos de `config["tendencia_valor"]` son provisionales hasta calibrarlos con el
-histórico de valores.
+`predecir` es la interfaz estable: otro modelo la puede reemplazar sin tocar a quien
+la llama. Sin término de popularidad: no hay datos.
+
+La inercia es un modelo lineal (Fase 7) con pesos propios a 1 y a 7 días
+(`tendencia_valor.pesos_1d` y `pesos_7d`), calibrados con el histórico de valores por
+`python main.py calibrar` (`core/backtest_valor.py`), que usa estas mismas
+`variables_valor` e `inercia`. En Mister el valor tiene mucha inercia, y más al bajar
+que al subir. Encima se suman la sorpresa de la última jornada y los cambios de rol y
+las bajas nuevas, que el histórico de valores solo no ve.
 """
 
 from __future__ import annotations
@@ -18,6 +23,19 @@ from logic.tipos import Factor, principales
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
 _DIAS_SEMANA = 7
+# Variables del modelo lineal de la inercia (más "constante" en los pesos). La racha
+# se acota a ±`_RACHA_MAX` días y se pasa a fracción.
+VARIABLES = (
+    "d1",  # cambio de ayer a hoy (fracción)
+    "d3",  # cambio en 3 días
+    "d7",  # cambio en 7 días
+    "d1_sube",  # d1 si sube, 0 si baja: subir y bajar no pesan igual
+    "racha",  # días seguidos en la misma dirección / _RACHA_MAX
+    "volatilidad",  # desviación típica de la variación diaria (14 días)
+    "dist_max",  # fracción por debajo del máximo del año
+    "dist_min",  # fracción por encima del mínimo del año
+)
+_RACHA_MAX = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +51,47 @@ class PrediccionValor:
     suelo_probable: bool
     confianza: float  # 0-1
     factores: tuple[Factor, ...]  # aportes en fracción de valor
+
+
+def variables_valor(
+    d1: float | None,
+    d3: float | None,
+    d7: float | None,
+    racha: int | None,
+    volatilidad: float | None,
+    dist_max: float | None,
+    valor: int | None,
+    valor_min: int | None,
+) -> dict[str, float]:
+    """Las `VARIABLES` de un jugador; lo que falta (pocos días de historial) cuenta
+    como 0. Las mismas en producción y en el backtesting."""
+    d1 = d1 or 0.0
+    return {
+        "d1": d1,
+        "d3": d3 or 0.0,
+        "d7": d7 or 0.0,
+        "d1_sube": max(d1, 0.0),
+        "racha": max(-_RACHA_MAX, min(_RACHA_MAX, racha or 0)) / _RACHA_MAX,
+        "volatilidad": volatilidad or 0.0,
+        "dist_max": dist_max or 0.0,
+        "dist_min": valor / valor_min - 1 if valor and valor_min else 0.0,
+    }
+
+
+def inercia(x: dict[str, float], pesos: dict[str, float]) -> float:
+    """Cambio de valor (fracción) que da la inercia con unos pesos."""
+    return pesos.get("constante", 0.0) + sum(pesos[v] * x[v] for v in VARIABLES)
+
+
+def pct_en_dias(pred: PrediccionValor, dias: int) -> float:
+    """Cambio de valor previsto en `dias` días: entre el de 1 y el de 7, en línea
+    recta; más allá de 7, el de 7 (la predicción no llega más lejos)."""
+    if dias <= 0:
+        return 0.0
+    if dias == 1:
+        return pred.pct_1d
+    tramo = min(dias, _DIAS_SEMANA) - 1
+    return pred.pct_1d + (pred.pct_7d - pred.pct_1d) * tramo / (_DIAS_SEMANA - 1)
 
 
 def _tendencia(pct_1d: float, umbrales: dict) -> str:
@@ -83,15 +142,31 @@ def predecir(
             factores.append(Factor(descripcion, aporte))
         return aporte
 
-    ayer = j.delta_pct_1d or 0.0
-    media_3d = (j.delta_pct_3d or 0.0) / 3
-    inercia = sumar(
-        f"Inercia: {'subió' if ayer >= 0 else 'bajó'} un {pct(abs(ayer), 1)} ayer",
-        cfg["peso_ayer"] * ayer,
+    x = variables_valor(
+        j.delta_pct_1d,
+        j.delta_pct_3d,
+        j.delta_pct_7d,
+        j.racha,
+        j.volatilidad,
+        j.dist_max,
+        j.valor,
+        j.valor_min_365,
     )
-    inercia += sumar(
-        f"Inercia de los últimos 3 días ({coma(media_3d * 100, signo=True)} % al día)",
-        cfg["peso_media_3d"] * media_3d,
+    media_3d = x["d3"] / 3
+    inercia_1d = inercia(x, cfg["pesos_1d"])
+    inercia_7d = inercia(x, cfg["pesos_7d"])
+    # Los factores, con su aporte a los 7 días: la tendencia y la volatilidad.
+    pesos = cfg["pesos_7d"]
+    tendencia = sum(pesos[v] * x[v] for v in ("d1", "d3", "d7", "d1_sube", "racha"))
+    color = "en verde" if x["d1"] > 0 else "en rojo" if x["d1"] < 0 else "estable"
+    sumar(
+        f"Tendencia: {color} hoy ({coma(x['d1'] * 100, signo=True)} %) y "
+        f"{coma(x['d7'] * 100, signo=True)} % en 7 días",
+        tendencia,
+    )
+    sumar(
+        f"Volatilidad del {pct(x['volatilidad'], 1)} al día",
+        pesos["volatilidad"] * x["volatilidad"],
     )
 
     # Sorpresa por día de la semana: decae y se acaba a los `dias_efecto_jornada`.
@@ -126,12 +201,9 @@ def predecir(
         puntual += sumar(nombre, -cfg["peso_lesion"])
 
     tope = cfg["max_pct_dia"]
-    pct_1d = max(-tope, min(tope, inercia + sorpresa_dias[0] + puntual))
-    pct_7d = (
-        sum(inercia * cfg["amortiguacion"] ** k for k in range(_DIAS_SEMANA))
-        + sum(sorpresa_dias)
-        + puntual
-    )
+    pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_dias[0] + puntual))
+    tope_7d = cfg["max_pct_7d"]
+    pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sum(sorpresa_dias) + puntual))
 
     techo = (
         j.dist_max is not None

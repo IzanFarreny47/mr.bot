@@ -7,6 +7,7 @@
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
+- `calibrar`: backtesting de M3 con el histórico y pesos nuevos propuestos (sin red).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
 - `servicio`: se queda corriendo y hace cada tarea a su hora."""
@@ -441,6 +442,45 @@ def texto_evaluacion(resumen: dict) -> str:
     return "\n".join(lineas)
 
 
+def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
+    import pandas as pd
+
+    from core.backtest_valor import calibrar
+
+    valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
+    return calibrar(valores, config)
+
+
+def texto_calibracion(resultado: dict) -> str:
+    """Backtesting de M3 por horizonte y los pesos propuestos, listos para pegar en
+    `config.yaml` (solo si convencen: el cambio es a mano)."""
+
+    def fila(nombre: str, m) -> str:
+        if m is None:
+            return f"  {nombre:28s} sin datos suficientes"
+        return (
+            f"  {nombre:28s} acierta la dirección el {pct(m.acierto_signo, 1)} · "
+            f"error medio {coma(m.error_medio * 100, 2)} pp · R² {coma(m.r2, 3)}"
+        )
+
+    lineas = ["Backtesting de M3 (validación avanzando en el tiempo, mes a mes)"]
+    propuesta = ["", "Pesos propuestos (tendencia_valor en config.yaml):"]
+    for h, r in resultado.items():
+        desde, hasta = r["desde"], r["hasta"]
+        periodo = f"{desde:%d/%m/%Y} – {hasta:%d/%m/%Y}" if desde is not None else "—"
+        lineas += [
+            "",
+            f"A {h} día{'s' if h > 1 else ''} ({periodo}):",
+            fila("Pesos de la configuración", r["actuales"]),
+            fila("Recalibrados cada mes", r["recalibrados"]),
+            fila("Sin cambio (referencia)", r["sin_cambio"]),
+        ]
+        if r["pesos_nuevos"]:
+            propuesta.append(f"  pesos_{h}d:")
+            propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    return "\n".join(lineas + propuesta)
+
+
 def _informe_sin_red(
     calcular: Callable[[dict, BaseDatos, datetime], Any],
     formatear: Callable[[Any], str],
@@ -570,6 +610,7 @@ def main(argv: list[str] | None = None) -> int:
             "vender",
             "rivales",
             "evaluar",
+            "calibrar",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -607,6 +648,8 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(rivales, texto_rivales)
     if args.comando == "evaluar":
         return _informe_sin_red(_evaluar, texto_evaluacion)
+    if args.comando == "calibrar":
+        return _informe_sin_red(_calibrar, texto_calibracion)
     if args.comando == "vender":
         return _informe_sin_red(
             lambda config, bd, ahora: recomendar(

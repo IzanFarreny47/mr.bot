@@ -155,19 +155,25 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
     maximo = config["notificaciones"]["max_pujas"]
     pujas = _de_tipo(resultado, "puja")
     filas = []
+    umbral = config["mercado"]["umbral_revalorizacion"]
     for r in pujas[:maximo]:
         d = r.detalle
         opcional = " · opcional" if d["clasificacion"] != "clara" else ""
+        # Comprar a uno que va a la baja puede tener sentido (puntos, quitárselo a
+        # un rival), pero tiene que verse.
+        baja = d.get("cambio_7d", 0.0) <= -umbral
         filas.append(
             f"<b>{corto(r.importe, exacto=True)}</b> ➜ {_nombre(d['nombre'])} "
-            f"<i>{d['posicion']}</i>{opcional}"
+            f"<i>{d['posicion']}</i>{opcional}{' 🔻' if baja else ''}"
         )
         motivo = _motivo(r)
+        aviso = f". Ojo: se espera que baje un {pct(-d['cambio_7d'])}" if baja else ""
         _porque(
             porques,
             d["nombre"],
             f"sale por {corto(d['precio_salida'])}, la ganas al {pct(d['p_ganar'])}"
-            + (f". {motivo}" if motivo else ""),
+            + (f". {motivo}" if motivo else "")
+            + aviso,
         )
     if len(pujas) > maximo:
         filas.append(f"<i>… y {len(pujas) - maximo} más, menos claras</i>")

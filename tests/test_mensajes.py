@@ -190,3 +190,14 @@ def test_la_venta_para_pagar_las_pujas_va_en_ventas_y_no_suena():
     assert "URGENTE" not in texto
     (saldo,) = [a for a in mensajes.avisos(r) if a.clave == "saldo"]
     assert saldo.firma is None
+
+
+def test_la_puja_por_uno_que_baja_lleva_aviso():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    pujas = [
+        replace(x, detalle={**x.detalle, "cambio_7d": -0.2}) if x.tipo == "puja" else x
+        for x in r.recomendaciones
+    ]
+    texto = mensajes.informe(replace(r, recomendaciones=tuple(pujas)), CONFIG)
+    assert "➜ Fichable <i>DEL</i>" in texto and " 🔻" in texto
+    assert "Ojo: se espera que baje un 20 %" in texto

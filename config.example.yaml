@@ -170,18 +170,39 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
-  # a, b, c y el efecto de la jornada: calibrados el 2026-10-27 con el histórico de valores
-  # (oct 2025 – oct 2026, 138k días-jugador) por mínimos cuadrados. R² = 0,05: el valor diario
-  # es muy ruidoso; M3 sirve para tendencias y señales, no para el céntimo de mañana.
-  peso_ayer: -0.26             # a: el salto de ayer se corrige en parte (calibrado)
-  peso_media_3d: 0.46          # b: la tendencia de 3 días sí continúa (calibrado)
+  # Inercia: modelo lineal con pesos a 1 y a 7 días (logic/market_trend.py, VARIABLES).
+  # Calibrados el 2026-11-06 con `python main.py calibrar` (valores del 3-nov-2025 al
+  # 5-nov-2026, validación mes a mes sin mezclar pasado y futuro). Frente al M3 anterior
+  # (a = -0,26 por el salto de ayer, que esperaba un rebote): a 7 días acierta la dirección
+  # el 82,4 % (antes 78,6 %), error medio 10,4 pp (antes 14,9), R² 0,47 (antes 0,14).
+  # La inercia es fuerte y mayor al bajar (d1 + d1_sube); los volátiles tienden a bajar.
+  pesos_1d:
+    d1: 0.3766
+    d3: 0.1864
+    d7: 0.0453
+    d1_sube: -0.5634
+    racha: 0.0035
+    volatilidad: -0.6017
+    dist_max: 0.0185
+    dist_min: 0.0
+    constante: 0.0038
+  pesos_7d:
+    d1: 0.8147
+    d3: 0.6183
+    d7: 0.2391
+    d1_sube: -0.6833
+    racha: 0.0458
+    volatilidad: -1.7230
+    dist_max: 0.0689
+    dist_min: -0.0001
+    constante: -0.0043
   peso_sorpresa: 0.0022        # c: +0,22 % por punto sobre lo esperado (calibrado)
   peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
   peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
   dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)
   decae_efecto_jornada: 0.9    # el efecto de la sorpresa se multiplica por esto cada día (calibrado)
-  amortiguacion: 0.85          # las rachas se frenan: cada día vale esto × el anterior
   max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
+  max_pct_7d: 0.5              # tope de la variación a 7 días predicha (fracción)
   techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo
   suelo_dist_min: 0.05         # "suelo probable": a menos de esta fracción del mínimo
   volatilidad_ref: 0.02        # volatilidad a la que la confianza baja a la mitad
