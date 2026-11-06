@@ -36,6 +36,7 @@ from dotenv import load_dotenv
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
+from core.epocas import avisar_epoca, deshacer_epoca
 from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
 from core.liga import Estado, LigaDistinta, cambiar_liga
 from core.liga import estado as estado_liga
@@ -693,9 +694,9 @@ def _liga(cliente: MisterClient, cambiar: bool) -> int:
     return 0
 
 
-def _reinicio(bd: BaseDatos, ahora: datetime, deshacer: bool) -> str:
+def _reinicio(bd: BaseDatos, ahora: datetime, config: dict, deshacer: bool) -> str:
     if deshacer:
-        quitada = bd.borrar_ultima_epoca()
+        quitada = deshacer_epoca(bd, ahora, config)
         if quitada is None:
             return "No hay ningún reinicio anotado."
         dia = quitada.astimezone(MADRID).strftime("%d/%m/%Y %H:%M")
@@ -778,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(_evaluar, texto_evaluacion)
     if args.comando == "reinicio":
         return _informe_sin_red(
-            lambda config, bd, ahora: _reinicio(bd, ahora, args.deshacer),
+            lambda config, bd, ahora: _reinicio(bd, ahora, config, args.deshacer),
             lambda texto: texto,
         )
     if args.comando == "copia":
@@ -848,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
                 _avisar_error(notifier, bd, args.comando, error)
             if codigo == 0:
                 _avisar_error(notifier, bd, ORDEN_LIGA, None)
+            avisar_epoca(notifier, bd, datetime.now(UTC), config)
         if codigo == 0:
             print(resumen)
         else:

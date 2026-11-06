@@ -230,7 +230,7 @@ def recoger(
     managers = cliente.get_clasificacion()
     puntos_antes = bd.puntos_clasificacion()
     bd.guardar_clasificacion(managers, mi_id, ahora())
-    reinicio = comprobar_reinicio(bd, puntos_antes, ahora())
+    reinicio = comprobar_reinicio(bd, puntos_antes, ahora(), config)
 
     proteccion = config["liga"]["proteccion_clausula_dias"]
     plantillas = 0

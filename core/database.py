@@ -1838,6 +1838,19 @@ class BaseDatos:
                 )
         return ultima
 
+    def ultima_epoca(self) -> dict | None:
+        """La última época (`inicio`, `origen`, `anotada_en`); None si no hay."""
+        f = self._con.execute(
+            "SELECT inicio, origen, anotada_en FROM epocas ORDER BY inicio DESC LIMIT 1"
+        ).fetchone()
+        if f is None:
+            return None
+        return {
+            "inicio": datetime.fromisoformat(f["inicio"]),
+            "origen": f["origen"],
+            "anotada_en": datetime.fromisoformat(f["anotada_en"]),
+        }
+
     def inicio_epoca(self, hasta: datetime | None = None) -> datetime | None:
         """Inicio de la época en curso en `hasta` (la última si es None); None si no
         se ha anotado ninguna (todo es de la misma época)."""

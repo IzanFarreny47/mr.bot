@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 import yaml
 
 from core.paths import RAIZ
+
+log = logging.getLogger(__name__)
 
 
 def combinar_config(base: dict, propia: dict) -> dict:
@@ -25,5 +29,21 @@ def cargar_config() -> dict:
 
     config = leer("config.example.yaml")
     if (RAIZ / "config.yaml").exists():
-        config = combinar_config(config, leer("config.yaml"))
+        config = combinar_config(config, actualizar_config(leer("config.yaml")))
     return config
+
+
+def actualizar_config(propia: dict) -> dict:
+    """Traduce las claves antiguas de un config.yaml: `liga.reinicio_jornada` (la
+    jornada del reinicio) pasó a ser `liga.fin_ciclo` (la última antes de él)."""
+    liga = propia.get("liga")
+    if isinstance(liga, dict) and "reinicio_jornada" in liga:
+        reinicio = liga.pop("reinicio_jornada")
+        if "fin_ciclo" not in liga:
+            liga["fin_ciclo"] = None if reinicio is None else reinicio - 1
+            log.warning(
+                "config.yaml: liga.reinicio_jornada ya no se usa; se toma "
+                "fin_ciclo = %s (cámbialo en el archivo)",
+                liga["fin_ciclo"],
+            )
+    return propia

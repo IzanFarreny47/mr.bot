@@ -14,6 +14,10 @@ from logic.evaluacion import DatosEvaluacion, ResultadoRecomendacion, evaluar
 DIAS_EVALUACION = 30
 
 
+def _momento(r: dict) -> datetime | None:
+    return r["fecha_corte"]
+
+
 def evaluar_recomendaciones(
     bd: BaseDatos, ahora: datetime
 ) -> list[ResultadoRecomendacion]:
@@ -22,6 +26,13 @@ def evaluar_recomendaciones(
     hoy = dia_madrid(ahora)
     desde = hoy - timedelta(days=DIAS_EVALUACION)
     recomendaciones = bd.recomendaciones_desde(desde)
+    inicio = bd.inicio_epoca(ahora)
+    if inicio is not None:
+        # Las de antes de un reinicio se quedan con el resultado que tenían: la
+        # plantilla de después no dice si se siguieron (se vacía entera).
+        recomendaciones = [
+            r for r in recomendaciones if _momento(r) is None or _momento(r) >= inicio
+        ]
     jugadores = {r["jugador_id"] for r in recomendaciones if r["jugador_id"]}
     datos = DatosEvaluacion(
         mi_id=bd.mi_id(),

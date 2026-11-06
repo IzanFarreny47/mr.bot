@@ -29,6 +29,7 @@ AHORA = datetime(2026, 10, 27, 5, 10, tzinfo=UTC)
 CONFIG = {
     "liga": {"proteccion_clausula_dias": 1},
     "recogida": {"max_fichas": 2, "max_estadisticas": 60},
+    "epocas": {"fraccion_reinicio": 0.5, "dias_aviso": 7},
 }
 
 

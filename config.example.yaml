@@ -52,6 +52,10 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 
+epocas:                        # reinicios de la liga (core/epocas.py)
+  fraccion_reinicio: 0.5       # si la suma de puntos de todos cae por debajo de esta fracción, es un reinicio (una corrección de Mister toca a pocos y en poco)
+  dias_aviso: 7                # se intenta avisar del reinicio durante estos días (por si Telegram falla)
+
 venta:                         # D2 (logic/ventas.py)
   liquidez_permanente: true    # tener siempre prescindibles en el mercado
   factor_precio_juego: 1.0     # el juego puja ≈ el valor del jugador

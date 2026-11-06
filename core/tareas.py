@@ -190,25 +190,14 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
     try:
         resumen = recoger(cliente, e.bd, e.config, ligero=ligero)
         estado = "ok" if resumen.completo else "incompleta"
-        avisar_epoca(e)
         return resumen
     except BaseException as ex:
         error = f"{type(ex).__name__}: {ex}"
         raise
     finally:
         e.bd.terminar_ejecucion(inicio, e.ahora(), estado, cliente.peticiones, error)
-
-
-def avisar_epoca(e: Entorno) -> None:
-    """Avisa (una vez) de una época nueva reciente: un reinicio detectado o anotado a
-    mano. Si Telegram falla, lo intentará la siguiente recogida."""
-    aviso = epocas.aviso_epoca(e.bd, e.ahora())
-    if aviso is None:
-        return
-    try:
-        e.notifier.avisar(e.bd, aviso)
-    except Exception as ex:
-        log.warning("No se pudo avisar del reinicio: %s", ex)
+        # Aunque la recogida falle después de verlo: el reinicio ya está anotado.
+        epocas.avisar_epoca(e.notifier, e.bd, e.ahora(), e.config)
 
 
 def firma_prejornada(resultado: ResultadoMotor) -> dict:
