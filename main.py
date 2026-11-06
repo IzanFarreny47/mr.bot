@@ -442,9 +442,9 @@ def texto_onces(evaluaciones: list) -> str:
         tu = "?" if ev.real is None else str(ev.real)
         capitan = (
             ""
-            if ev.capitan_bot is None
+            if ev.puntos_capitan_bot is None
             else f" · capitán del bot {coma(ev.puntos_capitan_bot)} pts"
-            + (" (el mejor)" if ev.capitan_bot == ev.capitan_mejor else "")
+            + (" (el mejor)" if ev.capitan_acertado else "")
         )
         lineas.append(f"  J{ev.jornada}: {bot} · {tu} · {coma(ev.mejor)}{capitan}")
     r = resumen_onces(evaluaciones)

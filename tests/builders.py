@@ -139,6 +139,7 @@ CONFIG_MODELOS = {
         "mejora_minima": 0.05,
         "cambio_brusco": 3.0,
     },
+    "evaluacion": {"jornadas_once": 8, "cobertura_once": 0.9, "dias_plantilla_once": 7},
     "epocas": {"fraccion_reinicio": 0.5, "dias_aviso": 7},
     "horarios": {
         "mercados": ["05:00", "17:00"],

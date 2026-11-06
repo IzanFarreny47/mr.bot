@@ -416,6 +416,8 @@ def _onces(r: dict | None) -> list[str]:
         partes.append(f"tú {coma(r['real_medio'])}")
     partes.append(f"mejor posible {coma(r['mejor_medio'])}")
     lineas.append(" · ".join(partes) + " pts")
+    if r["perdidos_bot"] is not None:
+        lineas.append(f"El bot deja {coma(r['perdidos_bot'])} pts por jornada")
     if r["capitanes"]:
         lineas.append(
             f"Capitán del bot: el mejor {r['capitan_acertado']}/{r['capitanes']}"

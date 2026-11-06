@@ -66,8 +66,8 @@ def test_evaluar_once_con_y_sin_el_once_guardado():
 
 def test_resumen_de_las_jornadas():
     evs = [
-        EvaluacionOnce(10, 1, 50.0, 7, 4.0, 60.0, 7, 45),
-        EvaluacionOnce(11, 2, None, 8, 1.0, 70.0, 9, None),
+        EvaluacionOnce(10, 1, 50.0, 7, 4.0, 60.0, 7, 45, True),
+        EvaluacionOnce(11, 2, None, 8, 1.0, 70.0, 9, None, False),
     ]
     r = resumen_onces(evs)
     assert r["jornadas"] == 2
@@ -129,6 +129,60 @@ def test_texto_de_la_orden_evaluar():
     import main
 
     assert "aún no hay jornadas" in main.texto_onces([])
-    texto = main.texto_onces([EvaluacionOnce(11, 1, 50.0, 7, 4.0, 60.0, 7, 45)])
+    texto = main.texto_onces([EvaluacionOnce(11, 1, 50.0, 7, 4.0, 60.0, 7, 45, True)])
     assert "J11: 50,0 · 45 · 60,0 · capitán del bot 4,0 pts (el mejor)" in texto
     assert "deja 10,0 pts por jornada" in texto
+
+
+def test_el_once_del_bot_cuenta_con_el_multiplicador_real_y_los_empates():
+    # El bot predijo x3 para el 11, pero al empezar la jornada valía 20M: x1,5.
+    valores = {j: 1_000_000 for j in PLANTILLA} | {11: 20_000_000}
+    titulares = [j for j in PLANTILLA if j != 12]
+    ev = evaluar_once(
+        11,
+        4052,
+        {"capitan_id": 11, "detalle": {"titulares": titulares, "multiplicador": 3.0}},
+        PLANTILLA,
+        PUNTOS,
+        valores,
+        None,
+        CONFIG,
+    )
+    assert ev.bot == sum(PUNTOS[j] for j in titulares) + 0.5 * 10
+    assert ev.bot <= ev.mejor
+    # Empate: dos capitanes con el mismo extra; el del bot también es el mejor.
+    empate = PUNTOS | {12: 10.0}
+    ev = evaluar_once(
+        11,
+        4052,
+        {"capitan_id": 12, "detalle": None},
+        PLANTILLA,
+        empate,
+        {j: 1_000_000 for j in PLANTILLA},
+        None,
+        CONFIG,
+    )
+    assert ev.capitan_acertado is True
+
+
+def test_evaluar_onces_solo_toma_el_once_de_esa_jornada_y_una_plantilla_reciente():
+    ahora = INICIO + timedelta(days=5)
+    corte = INICIO - timedelta(hours=2)
+    otra = [{"fecha_corte": corte, "jornada": 8, "capitan_id": 11, "detalle": None}]
+    assert evaluacion.evaluar_onces(_bd(PUNTOS, otra), CONFIG, ahora) == []
+    esta = [{"fecha_corte": corte, "jornada": 11, "capitan_id": 11, "detalle": None}]
+    assert len(evaluacion.evaluar_onces(_bd(PUNTOS, esta), CONFIG, ahora)) == 1
+    vieja = _bd(PUNTOS, esta)
+    hace_mucho = INICIO.date() - timedelta(days=20)
+    vieja.mi_plantilla_por_dia = lambda desde: {hace_mucho: dict.fromkeys(PLANTILLA)}
+    assert evaluacion.evaluar_onces(vieja, CONFIG, ahora) == []
+
+
+def test_el_valor_al_empezar_es_el_ultimo_conocido():
+    d = INICIO.date()
+    valores = {
+        (1, d - timedelta(days=2)): 5,
+        (1, d - timedelta(days=1)): 6,
+        (1, d + timedelta(days=1)): 9,
+    }
+    assert evaluacion._valor_al_empezar(valores, {1, 2}, d) == {1: 6}

@@ -3,7 +3,7 @@ con `logic.evaluacion`, que es pura)."""
 
 from __future__ import annotations
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
 from core.database import BaseDatos
 from core.tiempo import MADRID, dia_madrid
@@ -48,69 +48,88 @@ def evaluar_recomendaciones(
     return resultados
 
 
-# Jornadas que se evalúan hacia atrás y cuántas de las fichas de mi plantilla tienen
-# que estar ya releídas para medirla (sin ellas, quien no jugó no tiene fila).
-JORNADAS_ONCE = 8
-COBERTURA_ONCE = 0.9
-
-
 def evaluar_onces(bd: BaseDatos, config: dict, ahora: datetime) -> list[EvaluacionOnce]:
     """El once del bot frente al mejor posible y al mío, en las últimas jornadas
     acabadas (`logic/evaluacion_once.py`). Las de antes del último reinicio no: la
-    plantilla de después no es la de entonces."""
+    plantilla de después no es la de entonces. Ajustes en `evaluacion`."""
+    cfg = config["evaluacion"]
     inicio_epoca = bd.inicio_epoca(ahora)
-    jornadas = [
-        j
-        for j in bd.jornadas_todas()
-        if j["inicio"] is not None
-        and j["fin"] is not None
-        and j["fin"] <= ahora
-        and (inicio_epoca is None or j["inicio"] >= inicio_epoca)
-    ]
-    jornadas = sorted(jornadas, key=lambda j: j["inicio"])[-JORNADAS_ONCE:]
+    jornadas = sorted(
+        (
+            j
+            for j in bd.jornadas_todas()
+            if j["inicio"] is not None
+            and j["fin"] is not None
+            and j["fin"] <= ahora
+            and (inicio_epoca is None or j["inicio"] >= inicio_epoca)
+        ),
+        key=lambda j: j["inicio"],
+    )[-cfg["jornadas_once"] :]
     if not jornadas:
         return []
-    desde = dia_madrid(jornadas[0]["inicio"]) - timedelta(days=7)
+    margen = timedelta(days=cfg["dias_plantilla_once"])
+    desde = dia_madrid(jornadas[0]["inicio"]) - margen
     recomendadas = bd.alineaciones_recomendadas(desde)
     plantillas = bd.mi_plantilla_por_dia(desde)
     reales = bd.mis_puntos_jornada()
+    ids = {jid for dia in plantillas.values() for jid in dia}
+    for r in recomendadas:
+        ids |= set((r["detalle"] or {}).get("titulares", []))
+        if r["capitan_id"] is not None:
+            ids.add(r["capitan_id"])
+    puntos_todos = bd.puntos_en_jornadas(ids)
+    posiciones = bd.posiciones(ids)
+    valores_todos = bd.valores_entre(ids, desde, dia_madrid(jornadas[-1]["inicio"]))
     resultado = []
     for j in jornadas:
-        inicio = j["inicio"]
+        inicio, dia = j["inicio"], dia_madrid(j["inicio"])
+        # El último once para esta jornada (no para otra) antes del primer partido.
         antes = [
             r
             for r in recomendadas
             if r["fecha_corte"] is not None
-            and inicio - timedelta(days=7) <= r["fecha_corte"] < inicio
+            and inicio - margen <= r["fecha_corte"] < inicio
+            and r.get("jornada") in (None, j["numero"])
         ]
-        dias = [d for d in plantillas if d <= dia_madrid(inicio)]
+        # Mi plantilla de ese día o de poco antes (una vieja no sirve).
+        dias = [d for d in plantillas if dia - margen <= d <= dia]
         if not antes or not dias:
             continue
         recomendada = antes[-1]
         mios = plantillas[max(dias)]
-        posiciones = bd.posiciones(mios)
         titulares = (recomendada["detalle"] or {}).get("titulares", [])
-        todos = (set(mios) | set(titulares) | {recomendada["capitan_id"]}) - {None}
-        puntos_todos = bd.puntos_en_jornadas(todos)
         puntos = {
             jid: p
             for (jid, jornada), p in puntos_todos.items()
             if jornada == j["jornada_id"]
         }
-        if len([jid for jid in mios if jid in puntos]) < COBERTURA_ONCE * len(mios):
-            continue  # fichas aún sin releer: se medirá cuando estén
-        dia = dia_madrid(inicio)
-        valores = {jid: v for (jid, d), v in bd.valores_entre(mios, dia, dia).items()}
+        # Sin la ficha releída, quien no jugó no tiene fila: se mide cuando estén.
+        necesarios = set(mios) | set(titulares)
+        con_dato = len([jid for jid in necesarios if jid in puntos])
+        if con_dato < cfg["cobertura_once"] * len(necesarios):
+            continue
         evaluacion = evaluar_once(
             j["numero"],
             j["jornada_id"],
             recomendada,
             {jid: posiciones[jid] for jid in mios if jid in posiciones},
             puntos,
-            valores,
+            _valor_al_empezar(valores_todos, necesarios, dia),
             reales.get(j["jornada_id"]),
             config,
         )
         if evaluacion is not None:
             resultado.append(evaluacion)
     return resultado
+
+
+def _valor_al_empezar(
+    valores: dict[tuple[int, date], int], jugadores: set[int], dia: date
+) -> dict[int, int]:
+    """El último valor conocido de cada jugador hasta `dia` (si el equipo estaba
+    apagado ese día, el de antes): fija el multiplicador del capitán."""
+    ultimo: dict[int, tuple[date, int]] = {}
+    for (jid, d), v in valores.items():
+        if jid in jugadores and d <= dia and (jid not in ultimo or d > ultimo[jid][0]):
+            ultimo[jid] = (d, v)
+    return {jid: v for jid, (_, v) in ultimo.items()}

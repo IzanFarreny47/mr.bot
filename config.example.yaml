@@ -52,6 +52,11 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 
+evaluacion:                    # evaluación de la alineación (core/evaluacion.py: evaluar_onces)
+  jornadas_once: 8             # jornadas acabadas que se miden hacia atrás
+  cobertura_once: 0.9          # parte de las fichas (mi plantilla y el once del bot) ya releídas para medir una jornada
+  dias_plantilla_once: 7       # el once recomendado y mi plantilla tienen que ser de estos días antes del primer partido
+
 epocas:                        # reinicios de la liga (core/epocas.py)
   fraccion_reinicio: 0.5       # si la suma de puntos de todos cae por debajo de esta fracción, es un reinicio (una corrección de Mister toca a pocos y en poco)
   dias_aviso: 7                # se intenta avisar del reinicio durante estos días (por si Telegram falla)

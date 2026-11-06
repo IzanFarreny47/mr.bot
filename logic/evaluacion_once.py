@@ -2,9 +2,11 @@
 
 Para cada jornada acabada se compara, con los puntos que hizo de verdad cada jugador:
 
-- **El once del bot:** el último que recomendó antes del primer partido. Sus titulares
-  más el extra del capitán con el multiplicador que tenía. Las recomendaciones de antes
-  de la migración 12 solo guardaban el capitán: de esas solo se mide el capitán.
+- **El once del bot:** el último que recomendó para esa jornada antes del primer
+  partido. Sus titulares más el extra del capitán con el multiplicador **real** (el de
+  su valor al empezar la jornada, como en Mister), no el que predijo. Las
+  recomendaciones de antes de la migración 12 solo guardaban el capitán: de esas solo
+  se mide el capitán.
 - **El mejor posible a toro pasado:** con mi plantilla al empezar la jornada, el mejor
   once y capitán con los puntos reales. Lo calcula el mismo optimizador que usa el bot
   (`optimizer.mejores_onces`), con los puntos reales en vez de los esperados.
@@ -18,7 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from logic.optimizer import CandidatoOnce, mejores_onces
+from logic.optimizer import CandidatoOnce, mejores_onces, multiplicador_capitan
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +33,7 @@ class EvaluacionOnce:
     mejor: float  # el mejor once posible con los puntos reales
     capitan_mejor: int
     real: int | None  # mis puntos en Mister (None si no se han leído)
+    capitan_acertado: bool | None = None  # su extra iguala al del mejor (empates)
 
 
 def puntos_once(
@@ -84,29 +87,40 @@ def evaluar_once(
         return None
     detalle = recomendada.get("detalle")
     capitan = recomendada.get("capitan_id")
-    bot = None
-    if detalle:
-        bot = puntos_once(
-            detalle["titulares"], capitan, detalle["multiplicador"], puntos
+    multiplicador = None
+    if capitan is not None:
+        valor = valores.get(capitan)
+        multiplicador = (
+            multiplicador_capitan(valor, config)
+            if valor
+            else (detalle or {}).get("multiplicador")
         )
+    bot = acertado = None
+    if detalle and multiplicador is not None:
+        bot = puntos_once(detalle["titulares"], capitan, multiplicador, puntos)
+    if capitan is not None and capitan in puntos and multiplicador is not None:
+        extra_bot = (multiplicador - 1) * puntos[capitan]
+        extra_mejor = (mejor.multiplicador - 1) * puntos.get(mejor.capitan_id, 0.0)
+        acertado = extra_bot >= extra_mejor - 1e-9
     return EvaluacionOnce(
         jornada=jornada,
         jornada_id=jornada_id,
         bot=bot,
         capitan_bot=capitan,
-        puntos_capitan_bot=None if capitan is None else puntos.get(capitan, 0.0),
+        puntos_capitan_bot=puntos.get(capitan) if capitan is not None else None,
         mejor=mejor.ep_total,
         capitan_mejor=mejor.capitan_id,
         real=real,
+        capitan_acertado=acertado,
     )
 
 
 def resumen_onces(evaluaciones: list[EvaluacionOnce]) -> dict:
     """Medias por jornada: puntos del bot, míos y del mejor posible, lo que deja el
-    bot por el camino y cuántas veces acertó el capitán."""
+    bot por el camino y cuántas veces acertó el capitán (empates incluidos)."""
     con_bot = [e for e in evaluaciones if e.bot is not None]
     con_real = [e for e in evaluaciones if e.real is not None]
-    con_capitan = [e for e in evaluaciones if e.capitan_bot is not None]
+    con_capitan = [e for e in evaluaciones if e.capitan_acertado is not None]
 
     def media(valores: list[float]) -> float | None:
         return sum(valores) / len(valores) if valores else None
@@ -117,7 +131,6 @@ def resumen_onces(evaluaciones: list[EvaluacionOnce]) -> dict:
         "real_medio": media([e.real for e in con_real]),
         "mejor_medio": media([e.mejor for e in evaluaciones]),
         "perdidos_bot": media([e.mejor - e.bot for e in con_bot]),
-        "perdidos_real": media([e.mejor - e.real for e in con_real]),
-        "capitan_acertado": sum(e.capitan_bot == e.capitan_mejor for e in con_capitan),
+        "capitan_acertado": sum(bool(e.capitan_acertado) for e in con_capitan),
         "capitanes": len(con_capitan),
     }

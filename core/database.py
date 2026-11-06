@@ -2012,12 +2012,14 @@ class BaseDatos:
         return dias
 
     def alineaciones_recomendadas(self, desde: date) -> list[dict]:
-        """Los onces recomendados desde `desde`, por orden: `fecha_corte`, `capitan_id`
-        y `detalle` (formación, titulares, multiplicador...; None si es de antes de la
-        migración 12, que solo dejaba el capitán)."""
+        """Los onces recomendados desde `desde`, por orden: `fecha_corte`, `jornada`
+        (el número para el que se recomendó), `capitan_id` y `detalle` (formación,
+        titulares, multiplicador...; None si es de antes de la migración 12, que solo
+        dejaba el capitán)."""
         filas = self._con.execute(
             "SELECT id, jugador_id, detalle_json, "
-            "json_extract(inputs_json, '$.fecha_corte') AS corte "
+            "json_extract(inputs_json, '$.fecha_corte') AS corte, "
+            "json_extract(inputs_json, '$.jornada') AS jornada "
             "FROM recomendaciones WHERE tipo = 'alineacion' AND fecha >= ? "
             "ORDER BY id",
             (desde.isoformat(),),
@@ -2027,6 +2029,7 @@ class BaseDatos:
                 "id": f["id"],
                 "fecha_corte": _fecha_o_none(f["corte"]),
                 "capitan_id": f["jugador_id"],
+                "jornada": f["jornada"],
                 "detalle": json.loads(f["detalle_json"]) if f["detalle_json"] else None,
             }
             for f in filas
@@ -2166,8 +2169,9 @@ class BaseDatos:
                             ensure_ascii=False,
                         ),
                         inputs_json,
-                        json.dumps(r.detalle, ensure_ascii=False, default=str)
-                        if r.detalle
+                        # Solo el once: es lo único que se evalúa con su detalle.
+                        json.dumps(r.detalle, ensure_ascii=False)
+                        if r.tipo == "alineacion" and r.detalle
                         else None,
                     )
                     for r in recomendaciones
