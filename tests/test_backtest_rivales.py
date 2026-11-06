@@ -47,13 +47,16 @@ def test_una_compra_cuenta_si_llega_antes_del_cierre():
 def test_calibrar_encuentra_el_q_que_reproduce_lo_observado():
     # 30 baratas, 3 compradas: el 10 %.
     ofertas = [{**oferta(j), "comprada": j < 3} for j in range(30)]
-    (franja,) = calibrar(ofertas, modelo(), CONFIG)
+    franja, *vacias = calibrar(ofertas, modelo(), CONFIG)
+    # Una por franja, también las vacías: el q_base propuesto se alinea con ellas.
+    assert len(vacias) == len(CONFIG["rivales"]["franjas_valor"])
+    assert all(v.ofertas == 0 and v.q_base_nuevo == franja.q_base_nuevo for v in vacias)
     assert franja.ofertas == 30
     assert franja.compradas == pytest.approx(0.1)
     assert franja.predichas > franja.compradas  # el q_base de prueba es mayor
     # Con 3 rivales iguales: 1 − (1 − q × factor)³ = 0,1.
     nuevo = {**CONFIG, "rivales": {**CONFIG["rivales"], "q_base": franja.q_base_nuevo}}
-    (otra,) = calibrar(ofertas, modelo(), nuevo)
+    otra, *_ = calibrar(ofertas, modelo(), nuevo)
     assert otra.predichas == pytest.approx(0.1, abs=1e-3)
 
 

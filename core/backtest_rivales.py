@@ -80,7 +80,8 @@ def _q_para(ofertas: list[dict], objetivo: float, modelo, config: dict) -> float
     bajo, alto = 0.0, 1.0
     for _ in range(_ITERACIONES):
         medio = (bajo + alto) / 2
-        prediccion = sum(_p_alguien(o, modelo, _con_q(config, medio)) for o in ofertas)
+        con_medio = _con_q(config, medio)
+        prediccion = sum(_p_alguien(o, modelo, con_medio) for o in ofertas)
         if prediccion / len(ofertas) < objetivo:
             bajo = medio
         else:
@@ -91,8 +92,10 @@ def _q_para(ofertas: list[dict], objetivo: float, modelo, config: dict) -> float
 def calibrar(
     ofertas: list[dict], modelo: ModeloRivales, config: dict
 ) -> list[FranjaRivales]:
-    """Por franja de valor: ofertas, proporción comprada observada y predicha, y el
-    `q_base` actual y el que la reproduce."""
+    """Por franja de valor (todas, para que el `q_base` propuesto se alinee con
+    `franjas_valor`): ofertas, proporción comprada observada y predicha, y el
+    `q_base` actual y el que la reproduce. Una franja sin ofertas repite el de la
+    anterior (el de todas juntas si es la primera)."""
     if not ofertas:
         return []
     limites = sorted(config["rivales"]["franjas_valor"])
@@ -102,8 +105,13 @@ def calibrar(
         grupos[bisect_right(limites, o["valor"] or o["precio_salida"])].append(o)
     todas = _q_para(ofertas, _proporcion(ofertas), modelo, config)
     salida = []
-    for nombre, grupo in zip(nombres, grupos, strict=True):
+    anterior = todas
+    for i, (nombre, grupo) in enumerate(zip(nombres, grupos, strict=True)):
+        actual = config["rivales"]["q_base"]
+        if isinstance(actual, list):
+            actual = actual[min(i, len(actual) - 1)]
         if not grupo:
+            salida.append(FranjaRivales(nombre, 0, 0.0, 0.0, actual, anterior))
             continue
         predichas = sum(_p_alguien(o, modelo, config) for o in grupo) / len(grupo)
         observada = _proporcion(grupo)
@@ -112,9 +120,7 @@ def calibrar(
             if len(grupo) >= MIN_OFERTAS
             else todas
         )
-        actual = config["rivales"]["q_base"]
-        if isinstance(actual, list):
-            actual = actual[min(grupos.index(grupo), len(actual) - 1)]
+        anterior = nuevo
         salida.append(
             FranjaRivales(nombre, len(grupo), observada, predichas, actual, nuevo)
         )

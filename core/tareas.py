@@ -276,7 +276,7 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
 
 def _semanal(tarea: Tarea, e: Entorno) -> str:
     ahora = e.ahora()
-    evaluar_recomendaciones(e.bd, ahora)
+    _evaluar(e)
     dias = e.config["horarios"]["informe_semanal_dias_evaluacion"]
     evaluacion = resumen_evaluacion(
         e.bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
@@ -351,7 +351,7 @@ def hacer_pendientes(
     reintentan hasta esa hora (las rellena con las que hay que reintentar)."""
     no_antes = {} if no_antes is None else no_antes
     ahora = e.ahora()
-    hechas = e.bd.tareas_hechas(ahora - timedelta(days=3))
+    hechas = e.bd.tareas_hechas(ahora - scheduler.VENTANA_PENDIENTES)
     tareas = scheduler.pendientes(ahora, jornadas_conocidas(e.bd), hechas, e.config)
     claves = {t.clave for t in tareas}
     resultado: list[tuple[Tarea, str]] = []

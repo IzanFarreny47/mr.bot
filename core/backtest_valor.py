@@ -24,8 +24,7 @@ HORIZONTES = (1, 7)
 VALOR_MINIMO = 200_000
 CAMBIO_MAXIMO = 1.0
 MESES_MINIMOS = 3  # meses con los que se empieza a validar
-DIAS_VOLATILIDAD = 14
-DIAS_AÑO = 365
+DIAS_AÑO = 365  # el máximo y el mínimo del año, como `features._DIAS_VALOR`
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,26 +35,27 @@ class Metricas:
     r2: float
 
 
-def panel(valores: pd.DataFrame) -> pd.DataFrame:
+def panel(valores: pd.DataFrame, dias_volatilidad: int) -> pd.DataFrame:
     """Una fila por jugador y día con las `VARIABLES`, el valor y los cambios reales
-    `y1`, `y7`. `valores`: columnas jugador_id, fecha (día), valor."""
+    `y1`, `y7`. `valores`: columnas jugador_id, fecha (día), valor.
+    `dias_volatilidad`: `features.dias_volatilidad`, el mismo que usa el bot."""
     partes = []
     for jid, g in valores.sort_values("fecha").groupby("jugador_id"):
         serie = g.set_index(pd.to_datetime(g["fecha"]))["valor"].asfreq("D")
-        partes.append(_variables(jid, serie))
+        partes.append(_variables(jid, serie, dias_volatilidad))
     if not partes:
         return pd.DataFrame(columns=["jugador_id", "fecha", "valor", *VARIABLES])
     return pd.concat(partes, ignore_index=True)
 
 
-def _variables(jid: int, serie: pd.Series) -> pd.DataFrame:
+def _variables(jid: int, serie: pd.Series, dias_volatilidad: int) -> pd.DataFrame:
     """Las de `features._valor` día a día: cada delta compara con exactamente k
     días antes (si falta, nulo), la racha se corta si falta un día o no cambia."""
     v = serie.astype(float)
     df = pd.DataFrame({"jugador_id": jid, "fecha": v.index, "valor": v.values})
     deltas = {k: (v / v.shift(k) - 1).values for k in (1, 3, 7)}
     diaria = v / v.shift(1) - 1
-    volatilidad = diaria.rolling(DIAS_VOLATILIDAD, min_periods=2).std().values
+    volatilidad = diaria.rolling(dias_volatilidad, min_periods=2).std().values
     maximo = v.rolling(DIAS_AÑO, min_periods=1).max().values
     minimo = v.rolling(DIAS_AÑO, min_periods=1).min().values
     rachas = _rachas(np.sign((v - v.shift(1)).values))
@@ -155,7 +155,7 @@ def validar(
 def calibrar(valores: pd.DataFrame, config: dict) -> dict:
     """Por horizonte: métricas de los pesos de la config, de los recalibrados cada
     mes y de "no cambia nada", y los pesos nuevos ajustados con todo el histórico."""
-    p = panel(valores)
+    p = panel(valores, config["features"]["dias_volatilidad"])
     cfg = config["tendencia_valor"]
     salida = {}
     for h in HORIZONTES:

@@ -200,7 +200,10 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
     dist_max: 0.0689
     dist_min: -0.0001
     constante: -0.0043
-  peso_sorpresa: 0.0022        # c: +0,22 % por punto sobre lo esperado (calibrado)
+  # Sorpresa de la jornada: a 0 desde el 2026-11-06. Se calibró junto al M3 anterior (que
+  # esperaba un rebote); con la inercia nueva, que ya recoge la subida de después de la
+  # jornada, sumarla la contaría dos veces. Pendiente: calibrarla junto a la inercia.
+  peso_sorpresa: 0.0           # c: fracción por punto sobre lo esperado (antes 0,0022)
   peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
   peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
   dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)

@@ -22,7 +22,7 @@ def test_las_variables_son_las_del_bot_dia_a_dia():
     # Sube, baja, se queda igual y falta un día: todos los casos de rachas y deltas.
     valores = [1_000_000 + 37_000 * ((i * 7) % 5 - 2) * (i % 3) for i in range(30)]
     serie = _serie(valores, falta={12, 20})
-    p = panel(pd.DataFrame(serie, columns=["fecha", "valor"]).assign(jugador_id=1))
+    p = panel(pd.DataFrame(serie, columns=["fecha", "valor"]).assign(jugador_id=1), 14)
     p = p.dropna(subset=["valor"]).set_index("fecha")
     for k in range(1, len(serie)):
         hasta = serie[: k + 1]
@@ -55,7 +55,7 @@ def _sintetico(meses=6, jugadores=40):
 
 
 def test_recalibrar_mejora_a_no_cambiar_nada_y_las_metricas_tienen_sentido():
-    p = panel(_sintetico())
+    p = panel(_sintetico(), 14)
     ceros = {v: 0.0 for v in VARIABLES}
     recalibrado = validar(p, 7)
     nada = validar(p, 7, ceros)
@@ -65,16 +65,17 @@ def test_recalibrar_mejora_a_no_cambiar_nada_y_las_metricas_tienen_sentido():
 
 
 def test_ajustar_devuelve_un_peso_por_variable_y_la_constante():
-    pesos = ajustar(panel(_sintetico(meses=2)).dropna(subset=["y7", *VARIABLES]), 7)
+    pesos = ajustar(panel(_sintetico(meses=2), 14).dropna(subset=["y7", *VARIABLES]), 7)
     assert set(pesos) == {*VARIABLES, "constante"}
 
 
 def test_calibrar_compara_con_la_config():
     config = {
+        "features": {"dias_volatilidad": 14},
         "tendencia_valor": {
             "pesos_1d": {v: 0.0 for v in VARIABLES},
             "pesos_7d": {v: 0.0 for v in VARIABLES},
-        }
+        },
     }
     r = calibrar(_sintetico(meses=5), config)
     assert set(r) == {1, 7}

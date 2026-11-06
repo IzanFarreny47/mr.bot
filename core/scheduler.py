@@ -26,6 +26,9 @@ from datetime import UTC, date, datetime, time, timedelta
 from core.tiempo import MADRID, dia_madrid
 
 TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios", "semanal")
+# Hasta dónde se mira atrás al buscar lo pendiente: lo que más dura es el semanal
+# (una semana); lo caducado se descarta igual.
+VENTANA_PENDIENTES = timedelta(days=8)
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,7 +166,7 @@ def pendientes(
     solo la última. Por orden de momento."""
     candidatas = [
         t
-        for t in tareas_entre(ahora - timedelta(days=2), ahora, jornadas, config)
+        for t in tareas_entre(ahora - VENTANA_PENDIENTES, ahora, jornadas, config)
         if t.caduca > ahora and t.clave not in hechas
     ]
     ultimas = {t.tipo: t for t in candidatas}  # están ordenadas: gana la última

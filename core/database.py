@@ -1593,10 +1593,11 @@ class BaseDatos:
         """Cómo iba yo en la última lectura hasta `momento` (informe semanal):
         posición, puntos, puntos del líder, valor del equipo y saldo. None sin
         clasificación leída."""
-        ts = _iso(momento)
+        # Por día (Madrid): `leido_en` se sobrescribe con cada lectura del día.
+        dia = dia_madrid(momento).isoformat()
         fecha = self._con.execute(
-            "SELECT MAX(fecha) AS f FROM clasificacion_snapshot WHERE leido_en <= ?",
-            (ts,),
+            "SELECT MAX(fecha) AS f FROM clasificacion_snapshot WHERE fecha <= ?",
+            (dia,),
         ).fetchone()["f"]
         if fecha is None:
             return None
@@ -1612,9 +1613,9 @@ class BaseDatos:
         saldo = self._con.execute(
             "SELECT s.saldo FROM saldo_snapshot s "
             "JOIN managers m ON m.id = s.manager_id "
-            "WHERE m.es_yo = 1 AND s.leido_en <= ? "
-            "ORDER BY s.leido_en DESC LIMIT 1",
-            (ts,),
+            "WHERE m.es_yo = 1 AND s.fecha <= ? "
+            "ORDER BY s.fecha DESC LIMIT 1",
+            (dia,),
         ).fetchone()
         return {
             "fecha": date.fromisoformat(fecha),

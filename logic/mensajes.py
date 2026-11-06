@@ -16,6 +16,7 @@ from typing import Any
 
 from core.notifier import Aviso
 from core.tiempo import MADRID
+from logic.evaluacion import NOMBRES
 from logic.formato import coma, corto, mult, pct
 from logic.recommender import ResultadoMotor
 from logic.tipos import Recomendacion
@@ -333,15 +334,6 @@ def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
     )
 
 
-_NOMBRES_TIPO = {
-    "puja": "Pujas",
-    "venta": "Ventas",
-    "oferta_recibida": "Ofertas recibidas",
-    "oferta_rival": "Ofertas a rivales",
-    "clausula": "Blindajes",
-}
-
-
 def semanal(
     hoy: dict | None,
     hace_una_semana: dict | None,
@@ -376,7 +368,7 @@ def semanal(
     if not evaluacion:
         lineas.append("Aún no hay recomendaciones con resultado")
     for tipo, r in evaluacion.items():
-        partes = [f"<b>{_NOMBRES_TIPO.get(tipo, e(tipo))}</b> {r['total']}"]
+        partes = [f"<b>{NOMBRES.get(tipo, e(tipo))}</b> {r['total']}"]
         if r["sabidas_si_seguidas"]:
             partes.append(f"seguiste {r['seguidas']}/{r['sabidas_si_seguidas']}")
         if r["pujas_resueltas"]:

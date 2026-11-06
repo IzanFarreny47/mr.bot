@@ -66,11 +66,28 @@ def evaluar(
 ) -> list[ResultadoRecomendacion]:
     """El resultado, hasta donde se sabe a `ahora`, de cada recomendación con
     jugador (las de alineación, saldo o "no pujar" se evalúan en el backtesting)."""
-    return [
+    resultados = (
         _evaluar(r, datos, ahora)
         for r in recomendaciones
         if r["jugador_id"] is not None and r["tipo"] in TIPOS
-    ]
+    )
+    # Sin ningún dato aún no hay resultado: una fila vacía haría que guardar otra vez
+    # las recomendaciones de hoy no sustituyera a estas (las evaluadas se conservan).
+    return [r for r in resultados if _tiene_datos(r)]
+
+
+def _tiene_datos(r: ResultadoRecomendacion) -> bool:
+    return any(
+        x is not None
+        for x in (
+            r.seguida,
+            r.delta_valor_1d,
+            r.delta_valor_3d,
+            r.delta_valor_7d,
+            r.puntos,
+            r.ganaria,
+        )
+    )
 
 
 def _evaluar(
@@ -170,14 +187,32 @@ def _ganaria(r: dict, datos: DatosEvaluacion, ahora: datetime) -> bool | None:
     return True if ahora > hasta else None
 
 
+# Cómo se agrupan en el resumen y cómo se llaman: las acciones opuestas de un mismo
+# tipo (aceptar y rechazar, blindar y clausular) van aparte, que subir de valor
+# significa cosas contrarias en cada una.
+NOMBRES = {
+    "puja": "Pujas",
+    "venta": "Ventas",
+    "oferta_rival": "Ofertas a rivales",
+    "oferta_recibida:aceptar": "Ofertas aceptadas",
+    "oferta_recibida:rechazar": "Ofertas rechazadas",
+    "clausula:blindar": "Blindajes",
+    "clausula:clausular": "Clausulazos",
+}
+
+
+def clave_grupo(tipo: str, accion: str) -> str:
+    return f"{tipo}:{accion}" if f"{tipo}:{accion}" in NOMBRES else tipo
+
+
 def resumen(filas: list[dict]) -> dict[str, dict]:
-    """Por tipo de recomendación: cuántas hay, cuántas ya tienen resultado, cuántas
-    se siguieron, la media del cambio de valor a 7 días y, en las pujas, cuántas
+    """Por grupo de `NOMBRES`: cuántas hay, cuántas ya tienen resultado, cuántas se
+    siguieron, la media del cambio de valor a 7 días y, en las pujas, cuántas
     habrían ganado. `filas` como las da `BaseDatos.resultados_desde`."""
     por_tipo: dict[str, list[dict]] = {}
     for f in filas:
         if f["jugador_id"] is not None and f["tipo"] in TIPOS:
-            por_tipo.setdefault(f["tipo"], []).append(f)
+            por_tipo.setdefault(clave_grupo(f["tipo"], f["accion"]), []).append(f)
     salida = {}
     for tipo, grupo in sorted(por_tipo.items()):
         seguidas = [f["seguida"] for f in grupo if f["seguida"] is not None]

@@ -1,6 +1,11 @@
 from datetime import UTC, date, datetime, timedelta
 
-from logic.evaluacion import DatosEvaluacion, evaluar, resumen
+from logic.evaluacion import (
+    DatosEvaluacion,
+    ResultadoRecomendacion,
+    evaluar,
+    resumen,
+)
 
 DIA = date(2026, 11, 2)
 CORTE = datetime(2026, 11, 2, 7, tzinfo=UTC)  # 08:00 de Madrid
@@ -46,8 +51,9 @@ def datos(**cambios) -> DatosEvaluacion:
 
 
 def uno(r, d, ahora):
-    (resultado,) = evaluar([r], d, ahora)
-    return resultado
+    """El resultado de `r` (sin ningún dato aún, `evaluar` no lo devuelve)."""
+    resultados = evaluar([r], d, ahora)
+    return resultados[0] if resultados else ResultadoRecomendacion(r["id"])
 
 
 DESPUES = datetime(2026, 11, 20, tzinfo=UTC)  # todo resuelto
@@ -162,3 +168,29 @@ def test_el_resumen_por_tipo():
             "pujas_resueltas": 2,
         }
     }
+
+
+def test_sin_ningun_dato_no_hay_resultado_que_guardar():
+    # Una fila vacía impediría sustituir las recomendaciones de hoy al guardarlas otra
+    # vez (las que tienen resultado se conservan).
+    assert evaluar([rec()], datos(), CORTE + timedelta(hours=1)) == []
+
+
+def test_el_resumen_separa_las_acciones_opuestas():
+    filas = [
+        {
+            **rec("oferta_recibida", "aceptar"),
+            "seguida": True,
+            "delta_valor_7d": -100,
+            "ganaria": None,
+        },
+        {
+            **rec("oferta_recibida", "rechazar", rid=2),
+            "seguida": True,
+            "delta_valor_7d": 100,
+            "ganaria": None,
+        },
+    ]
+    r = resumen(filas)
+    assert set(r) == {"oferta_recibida:aceptar", "oferta_recibida:rechazar"}
+    assert r["oferta_recibida:aceptar"]["delta_7d_medio"] == -100

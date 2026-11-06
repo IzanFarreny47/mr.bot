@@ -105,6 +105,14 @@ class Mundo:
 
 @pytest.fixture
 def mundo(monkeypatch, bd):
+    # El semanal del lunes anterior, ya hecho: los tests van de las demás tareas.
+    bd.marcar_tarea(
+        "semanal:2026-10-26",
+        "semanal",
+        datetime(2026, 10, 26, 8, tzinfo=UTC),
+        datetime(2026, 10, 26, 8, tzinfo=UTC),
+        "enviado",
+    )
     return Mundo(monkeypatch, bd)
 
 

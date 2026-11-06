@@ -51,6 +51,7 @@ from core.tareas import (
 )
 from core.tareas import avisar_error as _avisar_error
 from core.tiempo import dia_madrid
+from logic.evaluacion import NOMBRES as NOMBRES_EVALUACION
 from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
@@ -403,15 +404,6 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
     return construir_modelo(datos, situacion, config, ahora)
 
 
-_NOMBRES_EVALUACION = {
-    "puja": "Pujas",
-    "venta": "Ventas",
-    "oferta_recibida": "Ofertas recibidas",
-    "oferta_rival": "Ofertas a rivales",
-    "clausula": "Cláusulas",
-}
-
-
 def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     evaluar_recomendaciones(bd, ahora)
     desde = dia_madrid(ahora) - timedelta(days=DIAS_EVALUACION)
@@ -424,7 +416,7 @@ def texto_evaluacion(resumen: dict) -> str:
         return "Aún no hay recomendaciones que evaluar"
     lineas = [f"Recomendaciones de los últimos {DIAS_EVALUACION} días:"]
     for tipo, r in resumen.items():
-        lineas.append(f"\n{_NOMBRES_EVALUACION.get(tipo, tipo)}: {r['total']}")
+        lineas.append(f"\n{NOMBRES_EVALUACION.get(tipo, tipo)}: {r['total']}")
         if r["sabidas_si_seguidas"]:
             lineas.append(
                 f"  Seguidas: {r['seguidas']} de {r['sabidas_si_seguidas']} "
@@ -512,6 +504,9 @@ def texto_calibracion(resultado: dict) -> str:
             f"  {f.nombre:8s} {f.ofertas:4d} ofertas · compradas {pct(f.compradas, 1)}"
             f" · el modelo dice {pct(f.predichas, 1)} · q_base"
             f" {coma(f.q_base_actual, 3)} → {coma(f.q_base_nuevo, 3)}"
+            if f.ofertas
+            else f"  {f.nombre:8s}    0 ofertas · q_base {coma(f.q_base_actual, 3)}"
+            f" → {coma(f.q_base_nuevo, 3)} (la de la franja anterior)"
             for f in franjas
         ]
         propuesta += [
