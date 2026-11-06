@@ -237,11 +237,6 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     activos = [m for m in bd.clasificacion_hasta(fecha_corte) if m["activo"]]
     mis_puntos = next((m["puntos_totales"] for m in activos if m["es_yo"]), None)
     jornadas = bd.jornadas_todas()
-    futuras = [
-        j
-        for j in jornadas
-        if j["fin"] is not None and j["fin"] > fecha_corte and j["numero"] is not None
-    ]
     proxima = proxima_jornada(jornadas, fecha_corte)
     lecturas = [m["leido_en"] for m in mercado]
     if plantilla is not None:
@@ -261,11 +256,14 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         )
         if proxima
         else None,
+        # Solo las que aún no han empezado: un aplazado no cuela un inicio pasado.
         inicios_jornadas=tuple(
-            j["inicio"]
-            for j in sorted(
-                (j for j in futuras if j["inicio"] is not None),
-                key=lambda j: j["inicio"],
+            sorted(
+                j["inicio"]
+                for j in jornadas
+                if j["numero"] is not None
+                and j["inicio"] is not None
+                and j["inicio"] > fecha_corte
             )
         ),
         # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
@@ -686,22 +684,25 @@ def proxima_jornada(jornadas: list[dict], fecha_corte: datetime) -> dict | None:
     """La jornada para la que se decide: la última que ha empezado si aún no ha
     acabado; si no, la siguiente en empezar. Un partido aplazado alarga el `fin` de
     su jornada semanas (la 8 acaba en diciembre), así que no basta con "la primera
-    que no ha acabado": esa sería una jornada vieja."""
+    que no ha acabado": esa sería una jornada vieja. Si la siguiente aún no tiene
+    fecha de inicio, la de número más bajo tras la última empezada."""
     con_fechas = [
         j for j in jornadas if j["numero"] is not None and j["inicio"] is not None
     ]
     empezadas = [j for j in con_fechas if j["inicio"] <= fecha_corte]
-    if empezadas:
-        ultima = max(empezadas, key=lambda j: j["inicio"])
-        if ultima["fin"] is None or ultima["fin"] > fecha_corte:
-            return ultima
-    if con_fechas:
-        siguientes = [j for j in con_fechas if j["inicio"] > fecha_corte]
-        return min(siguientes, key=lambda j: j["inicio"], default=None)
-    # Sin fechas de inicio: la primera que no ha acabado.
-    sin_acabar = [
+    ultima = max(empezadas, key=lambda j: j["inicio"], default=None)
+    if ultima is not None and (ultima["fin"] is None or ultima["fin"] > fecha_corte):
+        return ultima
+    siguientes = [j for j in con_fechas if j["inicio"] > fecha_corte]
+    if siguientes:
+        return min(siguientes, key=lambda j: j["inicio"])
+    desde = ultima["numero"] if ultima is not None else 0
+    sin_fecha = [
         j
         for j in jornadas
-        if j["numero"] is not None and j["fin"] is not None and j["fin"] > fecha_corte
+        if j["numero"] is not None
+        and j["inicio"] is None
+        and j["numero"] > desde
+        and (j["fin"] is None or j["fin"] > fecha_corte)
     ]
-    return min(sin_acabar, key=lambda j: j["jornada_id"], default=None)
+    return min(sin_fecha, key=lambda j: j["numero"], default=None)
