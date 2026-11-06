@@ -434,3 +434,27 @@ def test_en_otra_liga_se_avisa_una_vez_y_se_reintenta(mundo):
     with pytest.raises(Reintentar):
         ejecutar(vigilar(), mundo.e)
     assert len([t for t in mundo.titulos() if "otra liga" in t]) == 2
+
+
+def test_tras_un_reinicio_el_semanal_no_compara_con_la_semana_anterior(
+    mundo, monkeypatch
+):
+    monkeypatch.setattr(tareas, "evaluar_recomendaciones", lambda bd, ahora: None)
+    pedidas = []
+    monkeypatch.setattr(
+        mundo.e.bd, "foto_liga", lambda momento: pedidas.append(momento)
+    )
+    semanal = Tarea("semanal:x", "semanal", AHORA, AHORA + timedelta(days=7))
+    ejecutar(semanal, mundo.e)
+    assert len(pedidas) == 2
+    mundo.e.bd.anotar_epoca(AHORA - timedelta(days=2), "detectada", AHORA)
+    pedidas.clear()
+    ejecutar(semanal, mundo.e)
+    assert pedidas == [AHORA]  # solo la de hoy
+
+
+def test_el_reinicio_se_avisa_una_vez_tras_recoger(mundo):
+    mundo.e.bd.anotar_epoca(AHORA - timedelta(hours=1), "detectada", AHORA)
+    for _ in range(2):
+        ejecutar(vigilar(), mundo.e)
+    assert sum("Reinicio" in t for t in mundo.titulos()) == 1

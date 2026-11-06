@@ -13,6 +13,7 @@ from pathlib import Path
 
 from core.api_client import ContratoRoto, LimitePeticiones, MisterNoDisponible
 from core.database import BaseDatos
+from core.epocas import comprobar_reinicio
 from core.liga import comprobar_liga
 from core.models import JugadorCatalogo
 from core.paths import RAIZ
@@ -67,6 +68,7 @@ class ResumenRecogida:
     sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
     fuentes_caidas: tuple[str, ...] = ()
     ofertas: int = 0  # ofertas recibidas leídas
+    reinicio: bool = False  # los puntos de todos han bajado: época nueva (core/epocas)
 
 
 def _guardar_catalogo(
@@ -226,7 +228,9 @@ def recoger(
 
     mi_id = cliente.manager_id
     managers = cliente.get_clasificacion()
+    puntos_antes = bd.puntos_clasificacion()
     bd.guardar_clasificacion(managers, mi_id, ahora())
+    reinicio = comprobar_reinicio(bd, puntos_antes, ahora())
 
     proteccion = config["liga"]["proteccion_clausula_dias"]
     plantillas = 0
@@ -286,6 +290,7 @@ def recoger(
         estadisticas=estadisticas,
         estadisticas_pendientes=len(pares) - estadisticas,
         ofertas=ofertas_recibidas,
+        reinicio=reinicio,
         **externo,
     )
 

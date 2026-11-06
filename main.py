@@ -8,6 +8,8 @@
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
 - `liga [--cambiar]`: en qué liga está la sesión y si es la de los datos; con
   --cambiar, la de la sesión pasa a ser la del bot (a propósito).
+- `reinicio [--deshacer]`: anota que la liga se ha reiniciado ahora (el bot lo
+  detecta solo si bajan los puntos de todos); --deshacer quita el último.
 - `copia`: copia de seguridad de la BD ahora (también se hace sola cada día).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
 - `calibrar`: backtesting de M1-M2 (juega, puntos), M3 (valor) y M5 (pujas rivales)
@@ -691,6 +693,20 @@ def _liga(cliente: MisterClient, cambiar: bool) -> int:
     return 0
 
 
+def _reinicio(bd: BaseDatos, ahora: datetime, deshacer: bool) -> str:
+    if deshacer:
+        quitada = bd.borrar_ultima_epoca()
+        if quitada is None:
+            return "No hay ningún reinicio anotado."
+        dia = quitada.astimezone(MADRID).strftime("%d/%m/%Y %H:%M")
+        return f"Quitado el reinicio del {dia}: vuelve a contar como la misma época."
+    bd.anotar_epoca(ahora, "manual", ahora)
+    return (
+        "Reinicio anotado: empieza una época nueva desde ahora (no se borra nada). "
+        "Para quitarlo: python main.py reinicio --deshacer"
+    )
+
+
 ORDENES_TAREAS = ("informe", "vigilar", "prejornada", "pendientes", "servicio")
 
 
@@ -708,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
             "calibrar",
             "copia",
             "liga",
+            "reinicio",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -725,9 +742,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="liga: la liga en que está ahora la sesión pasa a ser la del bot",
     )
+    parser.add_argument(
+        "--deshacer",
+        action="store_true",
+        help="reinicio: quita el último reinicio anotado (no lo era)",
+    )
     args = parser.parse_args(argv)
     if args.cambiar and args.comando != "liga":
         parser.error("--cambiar solo sirve con liga")
+    if args.deshacer and args.comando != "reinicio":
+        parser.error("--deshacer solo sirve con reinicio")
     if args.comando == "vender" and (args.importe is None or args.importe <= 0):
         parser.error("vender necesita un importe en euros, p. ej. vender 5000000")
     if args.comando == "setup":
@@ -752,6 +776,11 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(rivales, texto_rivales)
     if args.comando == "evaluar":
         return _informe_sin_red(_evaluar, texto_evaluacion)
+    if args.comando == "reinicio":
+        return _informe_sin_red(
+            lambda config, bd, ahora: _reinicio(bd, ahora, args.deshacer),
+            lambda texto: texto,
+        )
     if args.comando == "copia":
         return _informe_sin_red(_copia, lambda ruta: f"Copia hecha: {ruta}")
     if args.comando == "calibrar":

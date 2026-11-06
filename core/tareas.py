@@ -39,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core import copias, recalibracion, scheduler
+from core import copias, epocas, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
@@ -190,12 +190,25 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
     try:
         resumen = recoger(cliente, e.bd, e.config, ligero=ligero)
         estado = "ok" if resumen.completo else "incompleta"
+        avisar_epoca(e)
         return resumen
     except BaseException as ex:
         error = f"{type(ex).__name__}: {ex}"
         raise
     finally:
         e.bd.terminar_ejecucion(inicio, e.ahora(), estado, cliente.peticiones, error)
+
+
+def avisar_epoca(e: Entorno) -> None:
+    """Avisa (una vez) de una época nueva reciente: un reinicio detectado o anotado a
+    mano. Si Telegram falla, lo intentará la siguiente recogida."""
+    aviso = epocas.aviso_epoca(e.bd, e.ahora())
+    if aviso is None:
+        return
+    try:
+        e.notifier.avisar(e.bd, aviso)
+    except Exception as ex:
+        log.warning("No se pudo avisar del reinicio: %s", ex)
 
 
 def firma_prejornada(resultado: ResultadoMotor) -> dict:
@@ -291,9 +304,13 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     except Exception:
         log.exception("No se ha podido revisar la calibración de los modelos")
         revisiones = None
+    hace_una_semana = ahora - timedelta(days=7)
+    inicio = e.bd.inicio_epoca(ahora)
+    # Con un reinicio en medio, comparar con la semana pasada no tiene sentido.
+    reiniciada = inicio is not None and inicio > hace_una_semana
     texto = mensajes.semanal(
         e.bd.foto_liga(ahora),
-        e.bd.foto_liga(ahora - timedelta(days=7)),
+        None if reiniciada else e.bd.foto_liga(hace_una_semana),
         evaluacion,
         ahora,
         dias,

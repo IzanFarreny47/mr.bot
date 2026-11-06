@@ -48,7 +48,7 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   clausula_reembolso_bajada: 0.5  # bajar la cláusula devuelve la mitad del coste del paso (confirmado)
   saldo_negativo_sin_puntos: true
   jornadas_temporada: 38         # jornadas de la temporada de LaLiga
-  reinicio_jornada: 16           # aproximada (por decidir): se reinicia todo (puntos, dinero, equipos); null si no hay
+  fin_ciclo: null                # última jornada del ciclo si la liga reinicia antes del final (lo deciden los managers: p. ej. 15 si se reinicia en la 16); null = la última de la temporada. Pasada, vale la de la temporada
   minimos_posicion: {POR: 1, DEF: 5, MED: 5, DEL: 3}            # duros (formaciones)
   minimos_recomendados: {POR: 2, DEF: 6, MED: 6, DEL: 4}        # blandos (lesiones)
 
@@ -88,7 +88,7 @@ features:                      # variables del motor (logic/features.py)
 
 precio_punto:                  # € que vale 1 punto esperado para mí (plan C.3)
   valor_competitivo: 150000    # + liga.dinero_por_punto (100.000) = 250.000 €/punto (acordado)
-  rampa_jornadas: 3            # jornadas antes del reinicio y del final en que el dinero pierde valor
+  rampa_jornadas: 3            # jornadas antes del fin del ciclo (liga.fin_ciclo) en que el dinero pierde valor
   valor_dinero_final: 0.1      # en la última jornada de cada mitad, 1 € sobrante vale 0,1 €
   multiplicador_si_cerca_lider: 1.5
   distancia_cerca_lider: 30    # puntos (o menos) por detrás del líder

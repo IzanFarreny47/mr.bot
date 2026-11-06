@@ -96,7 +96,7 @@ def test_cerca_del_lider_y_rampa_se_combinan():
 
 def test_sin_reinicio_la_unica_rampa_es_la_del_final():
     sin_reinicio = deepcopy(CONFIG)
-    sin_reinicio["liga"]["reinicio_jornada"] = None
+    sin_reinicio["liga"]["fin_ciclo"] = None
     assert precio(14, config=sin_reinicio).valor_dinero == 1.0
     assert precio(36, config=sin_reinicio).valor_dinero == pytest.approx(0.7)
 
