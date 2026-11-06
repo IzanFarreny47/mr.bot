@@ -13,6 +13,8 @@ equipo estuviera apagado a esa hora, mientras no haya caducado:
   partido; sirve hasta que empieza.
 - `semanal`: el día `horarios.informe_semanal_dia` (0 = lunes) a
   `horarios.informe_semanal_hora`; sirve hasta el de la semana siguiente.
+- `copia`: copia de seguridad de la BD cada día a `horarios.copia_diaria`; sirve
+  hasta la del día siguiente.
 
 Si hay varias del mismo tipo pendientes, solo se hace la última: dos informes
 seguidos no aportan nada.
@@ -25,7 +27,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from core.tiempo import MADRID, dia_madrid
 
-TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios", "semanal")
+TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios", "semanal", "copia")
 # Hasta dónde se mira atrás al buscar lo pendiente: lo que más dura es el semanal
 # (una semana); lo caducado se descarta igual.
 VENTANA_PENDIENTES = timedelta(days=8)
@@ -72,6 +74,16 @@ def _diarias(desde: datetime, hasta: datetime, config: dict) -> list[Tarea]:
                 "informe",
                 momento,
                 _en_madrid(dia + timedelta(days=1), informe),
+            )
+        )
+    copia = time.fromisoformat(horarios["copia_diaria"])
+    for dia in dias:
+        tareas.append(
+            Tarea(
+                f"copia:{dia.isoformat()}",
+                "copia",
+                _en_madrid(dia, copia),
+                _en_madrid(dia + timedelta(days=1), copia),
             )
         )
     semanal = time.fromisoformat(horarios["informe_semanal_hora"])
