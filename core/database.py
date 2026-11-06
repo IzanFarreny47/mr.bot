@@ -1789,10 +1789,10 @@ class BaseDatos:
         }
 
     def mi_plantilla_por_dia(self, desde: date) -> dict[date, dict[int, dict]]:
-        """Mi plantilla de cada día desde `desde`: jugador → cláusula y si estaba a
-        la venta."""
+        """Mi plantilla de cada día desde `desde`: jugador → cláusula, pasos subidos
+        (`clausula_paso`, nulo en lecturas antiguas) y si estaba a la venta."""
         filas = self._con.execute(
-            "SELECT p.fecha, p.jugador_id, p.clausula, p.en_venta "
+            "SELECT p.fecha, p.jugador_id, p.clausula, p.clausula_paso, p.en_venta "
             "FROM plantillas_snapshot p JOIN managers m ON m.id = p.manager_id "
             "WHERE m.es_yo = 1 AND p.fecha >= ?",
             (desde.isoformat(),),
@@ -1801,6 +1801,7 @@ class BaseDatos:
         for f in filas:
             dias.setdefault(date.fromisoformat(f["fecha"]), {})[f["jugador_id"]] = {
                 "clausula": f["clausula"],
+                "paso": f["clausula_paso"],
                 "en_venta": bool(f["en_venta"]),
             }
         return dias

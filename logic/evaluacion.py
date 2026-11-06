@@ -139,13 +139,14 @@ def _seguida(r: dict, datos: DatosEvaluacion, ahora: datetime) -> bool | None:
             return False
         return True if dias and hoy > dia + timedelta(days=DIAS_OFERTA) else None
     if clave == ("clausula", "blindar"):
+        # La cláusula sube sola con el valor: blindar es subir pasos.
         antes = datos.plantilla.get(dia, {}).get(jid)
         dias = _dias_tras(datos, dia, DIAS_BLINDAJE)
-        if antes is None or not dias or antes["clausula"] is None:
+        if antes is None or not dias or antes.get("paso") is None:
             return None
         despues = [datos.plantilla[d].get(jid) for d in dias]
         return any(
-            j is not None and (j["clausula"] or 0) > antes["clausula"] for j in despues
+            j is not None and (j.get("paso") or 0) > antes["paso"] for j in despues
         )
     return None
 

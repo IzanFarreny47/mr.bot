@@ -25,12 +25,16 @@ def rec(tipo="puja", accion="pujar", jid=7, importe=1_000_000, rid=1, dia=DIA):
     }
 
 
-def plantilla(dias: dict[int, set[int]], en_venta=(), clausulas=None):
+def plantilla(dias: dict[int, set[int]], en_venta=(), clausulas=None, pasos=None):
     """Mi plantilla por día (días tras DIA → jugadores)."""
-    clausulas = clausulas or {}
+    clausulas, pasos = clausulas or {}, pasos or {}
     return {
         DIA + timedelta(days=k): {
-            j: {"clausula": clausulas.get((k, j)), "en_venta": j in en_venta}
+            j: {
+                "clausula": clausulas.get((k, j)),
+                "paso": pasos.get((k, j), 0),
+                "en_venta": j in en_venta,
+            }
             for j in js
         }
         for k, js in dias.items()
@@ -119,16 +123,15 @@ def test_rechazar_una_oferta_es_quedarse_al_jugador():
     assert uno(rechazar, se_va, DESPUES).seguida is False
 
 
-def test_blindar_seguido_si_sube_la_clausula():
+def test_blindar_seguido_solo_si_sube_el_paso():
     blindar = rec("clausula", "blindar")
-    sube = datos(
-        plantilla=plantilla({0: {7}, 1: {7}}, clausulas={(0, 7): 5, (1, 7): 6})
-    )
+    sube = datos(plantilla=plantilla({0: {7}, 1: {7}}, pasos={(0, 7): 0, (1, 7): 2}))
     assert uno(blindar, sube, DESPUES).seguida is True
-    igual = datos(
-        plantilla=plantilla({0: {7}, 1: {7}}, clausulas={(0, 7): 5, (1, 7): 5})
+    # La cláusula crece sola con el valor: eso no es blindar.
+    sola = datos(
+        plantilla=plantilla({0: {7}, 1: {7}}, clausulas={(0, 7): 1_500, (1, 7): 1_557})
     )
-    assert uno(blindar, igual, DESPUES).seguida is False
+    assert uno(blindar, sola, DESPUES).seguida is False
 
 
 def test_los_puntos_de_su_jornada_cuando_ya_ha_acabado():
