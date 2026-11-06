@@ -391,6 +391,31 @@ def test_fichas_pendientes_primero_nunca_leidas_y_despues_las_mas_antiguas(bd):
     ]
 
 
+def test_tras_una_jornada_se_releen_los_relevantes_aunque_no_cambien_de_puntos(bd):
+    # Quien no juega no cambia de puntos: sin releerlo no quedaría que no jugó.
+    catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    bd.guardar_jugadores(catalogo, T0)
+    for j in catalogo:
+        bd.guardar_ficha(
+            dataclasses.replace(ficha, jugador_id=j.jugador_id, puntos=j.puntos), T0
+        )
+    relevantes = {catalogo[0].jugador_id, catalogo[1].jugador_id}
+    # Sin jornada acabada después de leerlas, nada.
+    assert bd.fichas_pendientes(catalogo, relevantes, T0 - timedelta(hours=1)) == []
+    # Acabó una jornada: solo las de los relevantes (no la del tercero).
+    pendientes = bd.fichas_pendientes(catalogo, relevantes, T0 + timedelta(hours=1))
+    assert set(pendientes) == relevantes
+    # Las que cambiaron de puntos van antes.
+    subido = dataclasses.replace(catalogo[2], puntos=catalogo[2].puntos + 1)
+    assert (
+        bd.fichas_pendientes(
+            [*catalogo[:2], subido], relevantes, T0 + timedelta(hours=1)
+        )[0]
+        == subido.jugador_id
+    )
+
+
 # --- Mercado, clasificación y plantillas --------------------------------------
 
 

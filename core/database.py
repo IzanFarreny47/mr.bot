@@ -1164,24 +1164,42 @@ class BaseDatos:
         maxima = self._con.execute("SELECT MAX(fecha) FROM eventos_liga").fetchone()[0]
         return datetime.fromisoformat(maxima) if maxima else None
 
-    def fichas_pendientes(self, catalogo: Iterable[JugadorCatalogo]) -> list[int]:
+    def fichas_pendientes(
+        self,
+        catalogo: Iterable[JugadorCatalogo],
+        relevantes: Iterable[int] = (),
+        jornada_acabada: datetime | None = None,
+    ) -> list[int]:
         """Ids del catálogo cuya ficha falta (nunca leída) o está desfasada (su total
         de puntos ha cambiado). Primero las nunca leídas y después las más antiguas,
-        para que el tope por ejecución no deje siempre fuera a los mismos."""
+        para que el tope por ejecución no deje siempre fuera a los mismos.
+
+        Quien no juega no cambia de puntos y su ficha no se relee: no quedaría que su
+        equipo jugó y él no, y M1 lo seguiría viendo jugar. Por eso, al final, los
+        `relevantes` (los míos, los de los rivales y los del mercado) leídos antes del
+        fin de la última jornada acabada (`jornada_acabada`)."""
         guardadas = {
             f["id"]: (f["puntos_ficha"], f["ficha_leida_en"])
             for f in self._con.execute(
                 "SELECT id, puntos_ficha, ficha_leida_en FROM jugadores"
             )
         }
-        nunca, desfasadas = [], []
+        relevantes = set(relevantes)
+        limite = _iso(jornada_acabada) if jornada_acabada is not None else None
+        nunca, desfasadas, tras_jornada = [], [], []
         for j in catalogo:
             puntos, leida = guardadas.get(j.jugador_id, (None, None))
             if leida is None:
                 nunca.append(j.jugador_id)
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
-        return nunca + [i for _, i in sorted(desfasadas, key=lambda d: d[0])]
+            elif limite is not None and j.jugador_id in relevantes and leida < limite:
+                tras_jornada.append((leida, j.jugador_id))
+        return (
+            nunca
+            + [i for _, i in sorted(desfasadas)]
+            + [i for _, i in sorted(tras_jornada)]
+        )
 
     def estadisticas_pendientes(
         self, limite: int | None = None
