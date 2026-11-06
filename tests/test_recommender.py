@@ -218,6 +218,75 @@ def test_con_saldo_negativo_no_puja():
     assert r.recomendaciones[-1].accion == "no_pujar"
 
 
+# --- Pujas pagadas vendiendo (D1 + D6) ----------------------------------------------
+
+
+def _config_financiar(**financiar):
+    config = deepcopy(CONFIG_MOTOR)
+    config["mercado"]["reserva_minima"] = 0
+    config["mercado"]["financiar"] |= {"activo": True, **financiar}
+    return config
+
+
+def _pujas(r):
+    return [x for x in r.recomendaciones if x.tipo == "puja"]
+
+
+def test_sin_financiar_no_llega_al_fichable():
+    sit = con_mercado(oferta_fichable(), saldo=1_000_000)
+    config = _config_financiar(activo=False)
+    assert not _pujas(motor(liga_con_fichable(), sit, config))
+
+
+def test_puja_pagandola_con_una_venta_si_queda_un_mercado_antes_de_la_jornada():
+    sit = con_mercado(oferta_fichable(), saldo=1_000_000)
+    r = motor(liga_con_fichable(), sit, _config_financiar())
+    (puja,) = _pujas(r)
+    assert puja.jugador_id == 16
+    financiacion = r.inputs["mercado"]["financiacion"]
+    assert financiacion["financiado"] == puja.importe - 1_000_000
+    assert financiacion["ganancia_extra"] >= 400_000
+    (saldo,) = [x for x in r.recomendaciones if x.tipo == "saldo"]
+    assert saldo.accion == "vender_para_pujar"
+    assert saldo.detalle["urgente"] is False
+    plan = saldo.detalle["plan"]
+    # Al 90 % de su precio esperado, la venta cubre lo que falta.
+    assert plan["suficiente"] and plan["ingreso"] * 0.9 >= puja.importe - 1_000_000
+    assert 16 not in plan["jugadores"]
+    json.dumps(r.inputs)
+
+
+def test_sin_mercados_antes_de_la_jornada_no_se_financia():
+    # La jornada empieza antes del próximo mercado: no da tiempo a vender.
+    jornada = JornadaProxima(108, 8, CORTE + timedelta(hours=1))
+    sit = con_mercado(oferta_fichable(), saldo=1_000_000, proxima_jornada=jornada)
+    r = motor(liga_con_fichable(), sit, _config_financiar())
+    assert not _pujas(r)
+    assert r.inputs["mercado"]["financiacion"] is None
+
+
+def test_no_manda_vender_por_poca_ganancia():
+    sit = con_mercado(oferta_fichable(), saldo=1_000_000)
+    r = motor(liga_con_fichable(), sit, _config_financiar(beneficio_minimo=50_000_000))
+    assert not _pujas(r)
+    assert not [x for x in r.recomendaciones if x.tipo == "saldo"]
+
+
+def test_sin_saldo_conocido_no_se_financia():
+    sit = con_mercado(oferta_fichable(), saldo=None)
+    r = motor(liga_con_fichable(), sit, _config_financiar())
+    assert not _pujas(r)
+    assert r.inputs["mercado"]["financiacion"] is None
+    assert not any("guardarraíles" in a for a in r.alertas)
+
+
+def test_si_cabe_en_el_saldo_no_se_vende_nada():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()), _config_financiar())
+    assert _pujas(r)
+    assert r.inputs["mercado"]["financiacion"] is None
+    assert not [x for x in r.recomendaciones if x.accion == "vender_para_pujar"]
+
+
 # --- Ventas (D2) y saldo (D6) -------------------------------------------------------
 
 

@@ -115,6 +115,10 @@ mercado:
   dispersion_pujas_rivales: 0.10   # σ (log) de la puja rival sin datos (previo de M5 y modelo provisional)
   p_sin_pujas: 0.25                # prob. de que ningún rival puje (solo el modelo provisional, sin rivales conocidos)
   paso_puja: 10000                 # pujas en múltiplos de 10.000 €
+  financiar:                       # pujas que se pagan vendiendo antes de la jornada
+    activo: true
+    margen_venta: 0.10             # de cada venta se cuenta su precio esperado menos esto
+    beneficio_minimo: 400000       # lo que tiene que ganar de más (ya descontado lo que se pierde al vender)
   umbral_compra_clara: 300000      # beneficio esperado (€) para 🟢
   umbral_interesante: 50000        # beneficio esperado (€) para 🟡
   umbral_confianza: 0.5            # por debajo, se recorta la puja máxima
