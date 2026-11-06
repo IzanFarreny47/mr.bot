@@ -7,7 +7,8 @@
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
-- `calibrar`: backtesting de M3 con el histórico y pesos nuevos propuestos (sin red).
+- `calibrar`: backtesting de M3 (valor) y M5 (pujas rivales) con lo guardado y los
+  parámetros que propone (sin red; cambiarlos es a mano).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
 - `servicio`: se queda corriendo y hace cada tarea a su hora."""
@@ -445,10 +446,15 @@ def texto_evaluacion(resumen: dict) -> str:
 def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     import pandas as pd
 
+    from core import backtest_rivales
     from core.backtest_valor import calibrar
 
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
-    return calibrar(valores, config)
+    modelo = rivales(config, bd, ahora)
+    return {
+        "valor": calibrar(valores, config),
+        "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
+    }
 
 
 def texto_calibracion(resultado: dict) -> str:
@@ -465,7 +471,7 @@ def texto_calibracion(resultado: dict) -> str:
 
     lineas = ["Backtesting de M3 (validación avanzando en el tiempo, mes a mes)"]
     propuesta = ["", "Pesos propuestos (tendencia_valor en config.yaml):"]
-    for h, r in resultado.items():
+    for h, r in resultado["valor"].items():
         desde, hasta = r["desde"], r["hasta"]
         periodo = f"{desde:%d/%m/%Y} – {hasta:%d/%m/%Y}" if desde is not None else "—"
         lineas += [
@@ -478,6 +484,21 @@ def texto_calibracion(resultado: dict) -> str:
         if r["pesos_nuevos"]:
             propuesta.append(f"  pesos_{h}d:")
             propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    franjas = resultado["rivales"]
+    if franjas:
+        lineas += ["", "M5: ofertas del mercado compradas por algún rival, por franja:"]
+        lineas += [
+            f"  {f.nombre:8s} {f.ofertas:4d} ofertas · compradas {pct(f.compradas, 1)}"
+            f" · el modelo dice {pct(f.predichas, 1)} · q_base"
+            f" {coma(f.q_base_actual, 3)} → {coma(f.q_base_nuevo, 3)}"
+            for f in franjas
+        ]
+        propuesta += [
+            "",
+            "q_base propuesto (rivales en config.yaml; una franja sin ofertas repite"
+            " la anterior):",
+            f"  q_base: [{', '.join(f'{f.q_base_nuevo:.3f}' for f in franjas)}]",
+        ]
     return "\n".join(lineas + propuesta)
 
 

@@ -1722,6 +1722,21 @@ class BaseDatos:
 
     # --- Evaluación de las recomendaciones (Fase 7) -----------------------------
 
+    def ofertas_cerradas(self, hasta: datetime) -> list[dict]:
+        """Las ofertas del mercado vistas que caducaban antes de `hasta`, con la
+        posición del jugador (para calibrar M5)."""
+        filas = self._con.execute(
+            "SELECT m.jugador_id, m.fecha_cierre, m.precio_salida, m.valor, "
+            "m.vendedor_id, j.posicion FROM mercado_snapshot m "
+            "JOIN jugadores j ON j.id = m.jugador_id WHERE m.fecha_cierre < ? "
+            "ORDER BY m.fecha_cierre",
+            (_iso(hasta),),
+        )
+        return [
+            {**dict(f), "fecha_cierre": datetime.fromisoformat(f["fecha_cierre"])}
+            for f in filas
+        ]
+
     def valores_todos(self) -> list[tuple[int, date, int]]:
         """Todo el histórico de valores (jugador, día, valor), para calibrar M3."""
         filas = self._con.execute(
