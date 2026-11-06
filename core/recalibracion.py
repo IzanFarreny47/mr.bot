@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 import pandas as pd
 
 from core import backtest_puntos, backtest_rivales, backtest_valor
+from core.tiempo import dia_madrid
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, pct
 from logic.rivals import ModeloRivales, construir_modelo
@@ -100,7 +101,9 @@ def revisar_rivales(
     """M5: lo comprado frente a lo que predice el modelo, en las ofertas nuevas."""
     cfg, umbral = config["rivales"], config["recalibracion"]
     desde = _fecha(cfg.get("calibrado_hasta"))
-    nuevas = [o for o in ofertas if desde is None or o["fecha_cierre"].date() > desde]
+    nuevas = [
+        o for o in ofertas if desde is None or dia_madrid(o["fecha_cierre"]) > desde
+    ]
     if len(nuevas) < umbral["ofertas_nuevas"]:
         return Revision(
             "M5",
@@ -160,7 +163,7 @@ def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
     modelo = construir_modelo(
         cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
     )
-    hoy = ahora.date()
+    hoy = dia_madrid(ahora)
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
     ofertas = bd.ofertas_cerradas(
         ahora - timedelta(hours=backtest_rivales.HORAS_MARGEN)
