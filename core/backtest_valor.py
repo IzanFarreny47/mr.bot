@@ -152,6 +152,34 @@ def validar(
     return metricas(np.concatenate(ys), np.concatenate(fs))
 
 
+def validar_desde(
+    p: pd.DataFrame, h: int, pesos: dict[str, float], desde: pd.Timestamp
+) -> tuple[Metricas, Metricas] | None:
+    """Solo en los días posteriores a `desde` (la última calibración): los `pesos`
+    de la config frente a reajustarlos cada semana con todo lo anterior a esa semana
+    (sin que su objetivo la alcance). Ninguno de los dos ha visto esos días: es la
+    comparación honesta para decidir si recalibrar."""
+    p = filas_validas(p, h)
+    nuevas = p[p["fecha"] > desde]
+    if nuevas.empty:
+        return None
+    ys, actuales, reajustados = [], [], []
+    for semana, prueba in nuevas.groupby(nuevas["fecha"].dt.to_period("W")):
+        antes = p[p["fecha"] + pd.Timedelta(days=h) < semana.start_time]
+        if antes.empty:
+            continue
+        ys.append(prueba[f"y{h}"].to_numpy(float))
+        actuales.append(predecir(prueba, pesos))
+        reajustados.append(predecir(prueba, ajustar(antes, h)))
+    if not ys:
+        return None
+    y = np.concatenate(ys)
+    return (
+        metricas(y, np.concatenate(actuales)),
+        metricas(y, np.concatenate(reajustados)),
+    )
+
+
 def calibrar(valores: pd.DataFrame, config: dict) -> dict:
     """Por horizonte: métricas de los pesos de la config, de los recalibrados cada
     mes y de "no cambia nada", y los pesos nuevos ajustados con todo el histórico."""

@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core import scheduler
+from core import recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
@@ -281,12 +281,18 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     evaluacion = resumen_evaluacion(
         e.bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
     )
+    try:
+        revisiones = recalibracion.revisar(e.bd, e.config, ahora)
+    except Exception:
+        log.exception("No se ha podido revisar la calibración de los modelos")
+        revisiones = None
     texto = mensajes.semanal(
         e.bd.foto_liga(ahora),
         e.bd.foto_liga(ahora - timedelta(days=7)),
         evaluacion,
         ahora,
         dias,
+        revisiones,
     )
     e.notifier.enviar(texto, urgente=False)
     return "enviado"
