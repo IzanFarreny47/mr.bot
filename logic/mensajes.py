@@ -340,10 +340,12 @@ def semanal(
     evaluacion: dict[str, dict],
     ahora: datetime,
     dias_evaluacion: int,
+    revisiones: list | None = None,
 ) -> str:
     """📈 El resumen de la semana (Fase 7): cómo voy en la liga y cómo les ha ido a
     las recomendaciones, se siguieran o no. `hoy` y `hace_una_semana` como los da
-    `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`."""
+    `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`; `revisiones`,
+    las de `core.recalibracion` (None si no se han podido hacer)."""
     momento = ahora.astimezone(MADRID)
     lineas = [f"📈 <b>SEMANA · {_DIAS[momento.weekday()]} {momento:%d/%m}</b>"]
     if hoy is not None:
@@ -379,7 +381,30 @@ def semanal(
                 f"valor a 7 días {'+' if cambio >= 0 else '-'}{corto(abs(cambio))}"
             )
         lineas.append(" · ".join(partes))
+    lineas += _modelos(revisiones)
     return "\n".join(lineas)
+
+
+_ESTADOS_REVISION = {"propuesta": "🔧", "revisar": "⚠️"}
+
+
+def _modelos(revisiones: list | None) -> list[str]:
+    """🔧 Si toca recalibrar algún modelo (nunca se cambia solo)."""
+    if revisiones is None:
+        return []
+    filas = [
+        f"{_ESTADOS_REVISION[r.estado]} <b>{e(r.modelo)}</b>: {e(r.texto)}"
+        for r in revisiones
+        if r.estado in _ESTADOS_REVISION
+    ]
+    if not filas:
+        return ["", "✅ Modelos al día: nada que recalibrar"]
+    return [
+        "",
+        _titulo("🔧", "MODELOS"),
+        *filas,
+        "<i>Propuesta: no se cambia nada sin que lo revises</i>",
+    ]
 
 
 def _patrimonio(foto: dict) -> int | None:

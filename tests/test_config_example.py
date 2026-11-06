@@ -149,6 +149,7 @@ def test_config_example_tiene_los_parametros_de_m5():
         "dias_actividad",
         "necesidad_base",
         "q_base",
+        "calibrado_hasta",
         "q_max",
         "peso_necesidad",
         "distancia_rival_directo",

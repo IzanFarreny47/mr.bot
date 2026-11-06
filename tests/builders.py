@@ -131,6 +131,13 @@ CONFIG_MODELOS = {
         "umbral_sugerir": 1_000_000,
         "max_sugerencias": 3,
     },
+    "recalibracion": {
+        "dias_nuevos_valor": 14,
+        "ofertas_nuevas": 100,
+        "jornadas_externas_m12": 2,
+        "mejora_minima": 0.05,
+        "cambio_brusco": 3.0,
+    },
     "horarios": {
         "mercados": ["05:00", "17:00"],
         "informe_diario": "08:00",

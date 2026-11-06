@@ -30,6 +30,7 @@ TRAMOS_P_JUEGA = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0001)
 
 @dataclass(frozen=True, slots=True)
 class Comparacion:
+    jornadas: int
     casos: int
     error_bot: float  # error absoluto medio en puntos (M2)
     error_media: float
@@ -76,6 +77,7 @@ def comparar(
         "con datos externos": [],
         "sin datos externos": [],
     }
+    jornadas_de: dict[str, set[int]] = {nombre: set() for nombre in grupos}
     for j in jornadas:
         corte = j["inicio"] - timedelta(hours=HORAS_ANTES)
         hoy = calcular_features(cargar(corte), config, corte)
@@ -100,10 +102,14 @@ def comparar(
                     float(real[1]),
                 )
             )
-    return {nombre: _comparacion(filas) for nombre, filas in grupos.items()}
+            jornadas_de[grupo].add(j["jornada_id"])
+    return {
+        nombre: _comparacion(filas, len(jornadas_de[nombre]))
+        for nombre, filas in grupos.items()
+    }
 
 
-def _comparacion(filas: list[tuple]) -> Comparacion | None:
+def _comparacion(filas: list[tuple], jornadas: int) -> Comparacion | None:
     if len(filas) < 2:
         return None
     ep, media, real, p_juega, frecuencia, jugo = map(np.array, zip(*filas, strict=True))
@@ -120,6 +126,7 @@ def _comparacion(filas: list[tuple]) -> Comparacion | None:
                 )
             )
     return Comparacion(
+        jornadas=jornadas,
         casos=len(filas),
         error_bot=float(np.abs(ep - real).mean()),
         error_media=float(np.abs(media - real).mean()),

@@ -138,6 +138,7 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   # casi nadie puja por los baratos (compran el 4 % de los de < 1M, el 18 % de 1-5M y el
   # 34 % de 5-15M; el 0,35 anterior predecía el 85 %). Sin ofertas ≥ 15M aún: la de 5-15M.
   q_base: [0.008, 0.043, 0.093, 0.093]
+  calibrado_hasta: "2026-11-04"  # último día de las ofertas con que se calibró q_base
   q_max: 0.9
   peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
   distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
@@ -180,6 +181,7 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
   # (a = -0,26 por el salto de ayer, que esperaba un rebote): a 7 días acierta la dirección
   # el 82,4 % (antes 78,6 %), error medio 10,4 pp (antes 14,9), R² 0,47 (antes 0,14).
   # La inercia es fuerte y mayor al bajar (d1 + d1_sube); los volátiles tienden a bajar.
+  calibrado_hasta: "2026-11-05"  # último día de los datos con que se calibraron los pesos
   pesos_1d:
     d1: 0.3766
     d3: 0.1864
@@ -226,6 +228,13 @@ clausulas:                     # D4 (logic/clausulas.py)
   umbral_beneficio_defensa: 400000  # ganancia (€) mínima para recomendar blindar: el riesgo es una estimación
   prior_dias: 15               # días ficticios con la media de la liga para el ritmo de clausulazos de cada rival
   multiplicador_rival_directo: 1.5  # un rival directo tiene más motivo para quitarte un jugador (la necesidad usa rivales.peso_necesidad)
+
+recalibracion:                 # cada semana, con el informe semanal (core/recalibracion.py): solo propone
+  dias_nuevos_valor: 14        # M3: días nuevos (con su resultado a 7 días) para plantearse recalibrar
+  ofertas_nuevas: 100          # M5: ofertas del mercado nuevas
+  jornadas_externas_m12: 2     # M1-M2: jornadas con alineaciones de futbolfantasy para revisarlos
+  mejora_minima: 0.05          # el error tiene que bajar al menos esto (fracción) en los datos nuevos
+  cambio_brusco: 3.0           # un parámetro que se multiplica o divide por más que esto: a revisar
 
 horarios:                      # hora de Madrid; los usan `servicio` y `pendientes` (core/scheduler.py)
   mercados: ["05:00", "17:00"]        # dos mercados al día
