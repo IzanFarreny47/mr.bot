@@ -361,6 +361,12 @@ def _euros(valor: Any) -> int:
     return round(float(valor))
 
 
+def _media(valor: Any) -> float:
+    """Media de puntos; Mister la manda vacía (null) a algunos jugadores al empezar
+    la jornada."""
+    return 0.0 if valor is None else float(valor)
+
+
 def _euros_texto(texto: str) -> int:
     """'€ 8.760.000' → 8760000."""
     digitos = re.sub(r"\D", "", texto)
@@ -507,7 +513,7 @@ def _parsear_jugador_plantilla(p: dict) -> JugadorPlantilla:
         valor=_euros(p["value"]),
         valor_anterior=_euros(p["prev_value"]),
         puntos=int(p["points"]),
-        media=float(p["avg"]),
+        media=_media(p["avg"]),
         estado=p["status"],
         fecha_compra=_fecha_mister(p["created"]),
         clausula=_euros(p["clause"]["value"]),
@@ -587,7 +593,7 @@ def _parsear_jugador(datos: dict) -> JugadorDetalle:
         valor=_euros(p["value"]),
         valor_anterior=_euros(p["previousValue"]),
         puntos=int(p["points"]),
-        media=float(p["avg"]),
+        media=_media(p["avg"]),
         estado=p["status"],
         lesion=lesion,
         dueno_id=_id_o_none(p["owner"]["id"]),
@@ -682,7 +688,7 @@ def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
                 valor=_euros(p["value"]),
                 valor_anterior=_euros(p["prev_value"]),
                 puntos=int(p["points"]),
-                media=float(p["avg"]),
+                media=_media(p["avg"]),
                 estado=p["status"],
                 dueno_id=dueno,
                 # En el listado, `clause` de un libre es su valor, no una cláusula.
