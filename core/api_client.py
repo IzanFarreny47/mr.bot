@@ -133,6 +133,14 @@ class MisterClient:
         """`id_uc` del usuario en la liga (sale de `_FG_cfg`)."""
         return int(self._sesion()["user"]["id_uc"])
 
+    @property
+    def liga_id(self) -> int:
+        """`id_community` de la liga en que está la sesión (sale de `_FG_cfg`)."""
+        liga = self._sesion()["user"].get("id_community")
+        if not liga:
+            raise ContratoRoto("_FG_cfg", "falta user.id_community")
+        return int(liga)
+
     def _sesion(self) -> dict[str, Any]:
         """Descarga una pantalla la primera vez para sacar `X-Auth` y los IDs."""
         if self._cfg is None:

@@ -43,6 +43,7 @@ from core import copias, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_recomendaciones
+from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
@@ -61,6 +62,8 @@ MENSAJE_TOKEN_CADUCADO = (
 # Clave de los avisos de error de Mister (token caducado, API cambiada): uno para
 # todas las tareas, no uno por tipo.
 ORDEN_MISTER = "mister"
+ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
+SIN_MISTER = {"semanal", "copia"}  # tareas que no piden nada a Mister
 # El candado solo se tiene mientras dura una vuelta (pocos minutos): uno más viejo es
 # de un proceso que murió (corte de luz, apagado a mitad).
 _CANDADO_CADUCA = timedelta(minutes=30)
@@ -328,6 +331,13 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
         # Un solo aviso para todas las tareas: es Mister, no la tarea.
         avisar_error(e.notifier, e.bd, ORDEN_MISTER, MENSAJE_TOKEN_CADUCADO)
         raise Reintentar(MENSAJE_TOKEN_CADUCADO, reintento) from None
+    except LigaDistinta as ex:
+        # Hasta que el usuario vuelva a su liga en la web: un aviso (no se repite
+        # mientras siga en la misma liga equivocada) y se mira cada hora.
+        avisar_error(e.notifier, e.bd, ORDEN_LIGA, str(ex), firma=ex.sesion)
+        raise Reintentar(
+            str(ex), timedelta(minutes=horarios["reintento_liga_min"])
+        ) from None
     except ContratoRoto as ex:
         texto = f"{type(ex).__name__}: {ex}"
         # La firma es el endpoint: el detalle puede cambiar entre reintentos.
@@ -344,7 +354,11 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
     except MisterError as ex:
         raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
     avisar_error(e.notifier, e.bd, tarea.tipo, None)
-    avisar_error(e.notifier, e.bd, ORDEN_MISTER, None)
+    if tarea.tipo not in SIN_MISTER:
+        # Solo una tarea que ha hablado con Mister sabe que ya va bien: si no, el
+        # aviso se olvidaría y se mandaría otra vez en el siguiente intento.
+        avisar_error(e.notifier, e.bd, ORDEN_MISTER, None)
+        avisar_error(e.notifier, e.bd, ORDEN_LIGA, None)
     return estado
 
 

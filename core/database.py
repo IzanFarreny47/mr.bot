@@ -394,6 +394,18 @@ ALTER TABLE resultado_recomendaciones ADD COLUMN ganaria INTEGER;
 ALTER TABLE resultado_recomendaciones ADD COLUMN evaluado_en TEXT
 """
 
+# Protección de liga (Fase 7): la liga (`id_community`) de la que son los datos y mi
+# `id_uc` en ella. Una sola fila; se fija la primera vez y se cambia solo a propósito
+# (`python main.py liga --cambiar`).
+_MIGRACION_10 = """
+CREATE TABLE liga (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    id_community INTEGER NOT NULL,
+    manager_id INTEGER NOT NULL,
+    desde TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -404,6 +416,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_7,
     _MIGRACION_8,
     _MIGRACION_9,
+    _MIGRACION_10,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1486,8 +1499,12 @@ class BaseDatos:
     # --- Lecturas de mi situación (logic/features.py: cargar_situacion) -----------
 
     def mi_id(self) -> int | None:
-        """ID del manager marcado como yo (`es_yo`); None si aún no se ha leído."""
-        fila = self._con.execute("SELECT id FROM managers WHERE es_yo = 1").fetchone()
+        """ID del manager marcado como yo (`es_yo`; el último leído si hubiera más de
+        uno); None si aún no se ha leído."""
+        fila = self._con.execute(
+            "SELECT id FROM managers WHERE es_yo = 1 "
+            "ORDER BY actualizado_en DESC LIMIT 1"
+        ).fetchone()
         return fila["id"] if fila else None
 
     def plantilla_hasta(self, manager_id: int, fecha_corte: datetime) -> dict | None:
@@ -1742,6 +1759,41 @@ class BaseDatos:
         """Ya no se da lo que motivó el aviso: si vuelve, se avisa otra vez."""
         with self._con:
             self._con.execute("DELETE FROM avisos_enviados WHERE clave = ?", (clave,))
+
+    # --- Liga (protección de liga, core/liga.py) ---------------------------------
+
+    def liga(self) -> dict | None:
+        """La liga de la que son los datos (`id_community`, `manager_id`, `desde`), o
+        None si aún no se ha fijado."""
+        f = self._con.execute(
+            "SELECT id_community, manager_id, desde FROM liga WHERE id = 1"
+        ).fetchone()
+        if f is None:
+            return None
+        return {
+            "id_community": f["id_community"],
+            "manager_id": f["manager_id"],
+            "desde": datetime.fromisoformat(f["desde"]),
+        }
+
+    def fijar_liga(self, id_community: int, manager_id: int, desde: datetime) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO liga (id, id_community, manager_id, desde)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    id_community = excluded.id_community,
+                    manager_id = excluded.manager_id, desde = excluded.desde
+                """,
+                (id_community, manager_id, _iso(desde)),
+            )
+            # Los managers de otra liga dejan de ser "yo" (si no, `mi_id` podría
+            # dar el de la liga anterior).
+            self._con.execute(
+                "UPDATE managers SET es_yo = 0 WHERE es_yo = 1 AND id != ?",
+                (manager_id,),
+            )
 
     # --- Tareas programadas -----------------------------------------------------
 

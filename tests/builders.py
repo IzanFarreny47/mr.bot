@@ -149,6 +149,7 @@ CONFIG_MODELOS = {
         "prejornada_horas_antes": 2,
         "reintento_error_min": 15,
         "reintento_contrato_min": 60,
+        "reintento_liga_min": 15,
         "copia_diaria": "03:00",
         "informe_semanal_dia": 0,
         "informe_semanal_hora": "09:00",

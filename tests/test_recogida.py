@@ -18,8 +18,9 @@ from core.api_client import (
     _parsear_plantilla,
 )
 from core.database import BaseDatos
+from core.liga import LigaDistinta
 from core.models import AlineacionExterna, EquipoLaLiga, EstadoExterno, Saldo
-from core.recogida import backfill, recoger
+from core.recogida import backfill, recoger, recoger_valores
 from core.sources import futbolfantasy
 from core.sources.base import FuenteNoDisponible
 from tests.util import contar, datos, texto
@@ -36,6 +37,7 @@ class ClienteFalso:
 
     def __init__(self, fichas_maximas: int | None = None) -> None:
         self.manager_id = 900008
+        self.liga_id = 800001
         self._peticiones = 0
         self.fichas_maximas = fichas_maximas
         self.fichas_pedidas: list[int] = []
@@ -586,3 +588,38 @@ def test_con_la_fuente_desactivada_no_se_llama(bd, monkeypatch, ruta_manual):
     assert resumen.fuentes_caidas == ()
     assert (resumen.estados_externos, resumen.sin_emparejar) == (0, 0)
     assert contar(bd, "mapeo_equipos") == 0
+
+
+def test_recoger_en_otra_liga_no_guarda_nada(bd):
+    recoger(ClienteFalso(), bd, CONFIG, ahora=lambda: AHORA)
+    antes = contar(bd, "mercado_snapshot"), contar(bd, "valores_historicos")
+    otra = ClienteFalso()
+    otra.liga_id = 800002
+    with pytest.raises(LigaDistinta):
+        recoger(otra, bd, CONFIG, ahora=lambda: AHORA)
+    with pytest.raises(LigaDistinta):
+        backfill(otra, bd, ahora=lambda: AHORA)
+    with pytest.raises(LigaDistinta):
+        recoger_valores(otra, bd, ahora=lambda: AHORA)
+    assert (contar(bd, "mercado_snapshot"), contar(bd, "valores_historicos")) == antes
+    assert otra.fichas_pedidas == [] and otra.desde_feed == []
+
+
+def test_main_recoger_en_otra_liga_avisa_como_las_tareas(monkeypatch, tmp_path, capsys):
+    ruta = tmp_path / "mister.db"
+    with BaseDatos(ruta) as bd:
+        bd.fijar_liga(800001, 900008, AHORA)
+    avisos = []
+    notifier = type("N", (), {"avisar": lambda self, bd, a: avisos.append(a)})()
+    otra = ClienteFalso()
+    otra.liga_id = 800002
+    otra.peticiones = 1
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("MISTER_REFRESH_TOKEN", "x")
+    monkeypatch.setattr(main, "ruta_bd", lambda: ruta)
+    monkeypatch.setattr(main, "_crear_cliente", lambda *a: otra)
+    monkeypatch.setattr(main.Notifier, "desde_entorno", lambda c: notifier)
+    assert main.main(["recoger"]) == 3
+    assert "otra liga" in capsys.readouterr().err
+    assert [a.clave for a in avisos] == ["error:liga"]
+    assert avisos[0].firma is not None

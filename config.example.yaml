@@ -255,6 +255,7 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
   reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva
   reintento_contrato_min: 60          # Mister responde algo inesperado: se avisa y se reintenta más despacio
+  reintento_liga_min: 15              # la sesión de Mister está en otra liga: se avisa una vez y se mira cada tanto si has vuelto (poco: la prejornada no espera)
   despertar_max_min: 15               # el servicio comprueba al menos cada tanto (suspensión, cambio de hora, jornadas nuevas)
 
 notificaciones:
