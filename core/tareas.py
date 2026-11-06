@@ -438,7 +438,7 @@ def cargar_reintentos(ruta: Path) -> dict[str, datetime]:
     try:
         datos = json.loads(ruta.read_text(encoding="utf-8"))
         return {clave: datetime.fromisoformat(m) for clave, m in datos.items()}
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, TypeError):
         return {}
 
 

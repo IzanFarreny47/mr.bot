@@ -1700,9 +1700,11 @@ class BaseDatos:
         fila = self._con.execute(
             "SELECT COUNT(*) AS n FROM valores_historicos hoy "
             "JOIN valores_historicos antes ON antes.jugador_id = hoy.jugador_id "
+            "AND antes.fuente = 'catalogo' "
             "AND antes.fecha = (SELECT MAX(fecha) FROM valores_historicos "
             "WHERE fuente = 'catalogo' AND fecha < ?) "
-            "WHERE hoy.fecha = ? AND hoy.valor != antes.valor",
+            "WHERE hoy.fuente = 'catalogo' AND hoy.fecha = ? "
+            "AND hoy.valor != antes.valor",
             (dia.isoformat(), dia.isoformat()),
         ).fetchone()
         return fila["n"]

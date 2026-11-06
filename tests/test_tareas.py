@@ -372,3 +372,5 @@ def test_los_reintentos_se_guardan_entre_vueltas(tmp_path):
     assert tareas.cargar_reintentos(ruta) == no_antes
     ruta.write_text("no es json", encoding="utf-8")
     assert tareas.cargar_reintentos(ruta) == {}
+    ruta.write_text('{"vigilar:x": null}', encoding="utf-8")
+    assert tareas.cargar_reintentos(ruta) == {}
