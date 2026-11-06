@@ -42,7 +42,7 @@ from typing import Any
 from core import copias, epocas, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
-from core.evaluacion import evaluar_recomendaciones
+from core.evaluacion import evaluar_onces, evaluar_recomendaciones
 from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
@@ -50,6 +50,7 @@ from core.scheduler import Tarea
 from core.tiempo import dia_madrid
 from logic import mensajes
 from logic.evaluacion import resumen as resumen_evaluacion
+from logic.evaluacion_once import resumen_onces
 from logic.features import cargar_datos, cargar_situacion
 from logic.recommender import ResultadoMotor, ejecutar_motor
 
@@ -304,9 +305,18 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
         ahora,
         dias,
         revisiones,
+        _resumen_onces(e, ahora),
     )
     e.notifier.enviar(texto, urgente=False)
     return "enviado"
+
+
+def _resumen_onces(e: Entorno, ahora: datetime) -> dict | None:
+    try:
+        return resumen_onces(evaluar_onces(e.bd, e.config, ahora))
+    except Exception:
+        log.exception("No se ha podido evaluar la alineación")
+        return None
 
 
 def _copia(tarea: Tarea, e: Entorno) -> str:

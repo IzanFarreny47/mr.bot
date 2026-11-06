@@ -234,3 +234,26 @@ def test_el_semanal_dice_como_voy_y_como_han_ido_las_recomendaciones():
     # Sin datos de hace una semana ni recomendaciones, no se rompe.
     vacio = mensajes.semanal(hoy, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
     assert "Aún no hay recomendaciones con resultado" in vacio
+
+
+def test_el_semanal_compara_el_once_del_bot_con_el_mejor_posible():
+    from datetime import UTC
+    from datetime import datetime as dt
+
+    onces = {
+        "jornadas": 2,
+        "bot_medio": 52.0,
+        "real_medio": 47.5,
+        "mejor_medio": 63.0,
+        "perdidos_bot": 11.0,
+        "perdidos_real": 15.5,
+        "capitan_acertado": 1,
+        "capitanes": 2,
+    }
+    texto = mensajes.semanal(
+        None, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14, onces=onces
+    )
+    assert "bot 52,0 · tú 47,5 · mejor posible 63,0 pts" in texto
+    assert "Capitán del bot: el mejor 1/2" in texto
+    sin = mensajes.semanal(None, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
+    assert "ONCE" not in sin

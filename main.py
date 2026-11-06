@@ -37,7 +37,7 @@ from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
 from core.epocas import avisar_epoca, deshacer_epoca
-from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
+from core.evaluacion import DIAS_EVALUACION, evaluar_onces, evaluar_recomendaciones
 from core.liga import Estado, LigaDistinta, cambiar_liga
 from core.liga import estado as estado_liga
 from core.notifier import ErrorTelegram, Notifier
@@ -63,6 +63,7 @@ from core.tareas import avisar_error as _avisar_error
 from core.tiempo import MADRID, dia_madrid
 from logic.evaluacion import NOMBRES as NOMBRES_EVALUACION
 from logic.evaluacion import resumen as resumen_evaluacion
+from logic.evaluacion_once import resumen_onces
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
 from logic.recommender import ResultadoMotor
@@ -420,10 +421,39 @@ def _copia(config: dict, bd: BaseDatos, ahora: datetime) -> Path:
     return copia_ahora(bd, config, ahora)
 
 
-def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
+def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> tuple[dict, list]:
     evaluar_recomendaciones(bd, ahora)
     desde = dia_madrid(ahora) - timedelta(days=DIAS_EVALUACION)
-    return resumen_evaluacion(bd.resultados_desde(desde))
+    return resumen_evaluacion(bd.resultados_desde(desde)), evaluar_onces(
+        bd, config, ahora
+    )
+
+
+def texto_onces(evaluaciones: list) -> str:
+    """El once del bot frente al mejor posible a toro pasado y a lo que hice yo."""
+    if not evaluaciones:
+        return (
+            "Once: aún no hay jornadas que medir (hace falta el once recomendado "
+            "antes de la jornada y las fichas releídas después)"
+        )
+    lineas = ["Once, con los puntos reales (bot · tú · mejor posible):"]
+    for ev in evaluaciones:
+        bot = "?" if ev.bot is None else coma(ev.bot)
+        tu = "?" if ev.real is None else str(ev.real)
+        capitan = (
+            ""
+            if ev.puntos_capitan_bot is None
+            else f" · capitán del bot {coma(ev.puntos_capitan_bot)} pts"
+            + (" (el mejor)" if ev.capitan_acertado else "")
+        )
+        lineas.append(f"  J{ev.jornada}: {bot} · {tu} · {coma(ev.mejor)}{capitan}")
+    r = resumen_onces(evaluaciones)
+    if r["perdidos_bot"] is not None:
+        lineas.append(
+            f"  El bot deja {coma(r['perdidos_bot'])} pts por jornada respecto al "
+            "mejor posible"
+        )
+    return "\n".join(lineas)
 
 
 def texto_evaluacion(resumen: dict) -> str:
@@ -776,7 +806,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.comando == "rivales":
         return _informe_sin_red(rivales, texto_rivales)
     if args.comando == "evaluar":
-        return _informe_sin_red(_evaluar, texto_evaluacion)
+        return _informe_sin_red(
+            _evaluar,
+            lambda r: texto_evaluacion(r[0]) + "\n\n" + texto_onces(r[1]),
+        )
     if args.comando == "reinicio":
         return _informe_sin_red(
             lambda config, bd, ahora: _reinicio(bd, ahora, config, args.deshacer),

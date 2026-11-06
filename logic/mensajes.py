@@ -352,11 +352,13 @@ def semanal(
     ahora: datetime,
     dias_evaluacion: int,
     revisiones: list | None = None,
+    onces: dict | None = None,
 ) -> str:
     """📈 El resumen de la semana (Fase 7): cómo voy en la liga y cómo les ha ido a
     las recomendaciones, se siguieran o no. `hoy` y `hace_una_semana` como los da
     `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`; `revisiones`,
-    las de `core.recalibracion` (None si no se han podido hacer)."""
+    las de `core.recalibracion` (None si no se han podido hacer); `onces`, el de
+    `logic.evaluacion_once.resumen_onces`."""
     momento = ahora.astimezone(MADRID)
     lineas = [f"📈 <b>SEMANA · {_DIAS[momento.weekday()]} {momento:%d/%m}</b>"]
     if hoy is not None:
@@ -392,8 +394,35 @@ def semanal(
                 f"valor a 7 días {'+' if cambio >= 0 else '-'}{corto(abs(cambio))}"
             )
         lineas.append(" · ".join(partes))
+    lineas += _onces(onces)
     lineas += _modelos(revisiones)
     return "\n".join(lineas)
+
+
+def _onces(r: dict | None) -> list[str]:
+    """🧩 El once del bot frente al mejor posible a toro pasado y al tuyo."""
+    if not r or not r["jornadas"]:
+        return []
+    n = r["jornadas"]
+    lineas = [
+        "",
+        _titulo("🧩", "ONCE"),
+        f"<i>Media de {n} jornada{'s' if n != 1 else ''}, con los puntos reales</i>",
+    ]
+    partes = []
+    if r["bot_medio"] is not None:
+        partes.append(f"bot {coma(r['bot_medio'])}")
+    if r["real_medio"] is not None:
+        partes.append(f"tú {coma(r['real_medio'])}")
+    partes.append(f"mejor posible {coma(r['mejor_medio'])}")
+    lineas.append(" · ".join(partes) + " pts")
+    if r["perdidos_bot"] is not None:
+        lineas.append(f"El bot deja {coma(r['perdidos_bot'])} pts por jornada")
+    if r["capitanes"]:
+        lineas.append(
+            f"Capitán del bot: el mejor {r['capitan_acertado']}/{r['capitanes']}"
+        )
+    return lineas
 
 
 _ESTADOS_REVISION = {"propuesta": "🔧", "revisar": "⚠️"}
