@@ -23,6 +23,7 @@ from core.sources.mapeo import (
     emparejar_jugadores,
     nombre_de_slug,
 )
+from core.tiempo import dia_madrid
 
 log = logging.getLogger(__name__)
 
@@ -75,6 +76,16 @@ def _guardar_catalogo(
     bd.guardar_jugadores(catalogo, momento)
     bd.guardar_valores_catalogo(catalogo, momento)
     return catalogo
+
+
+def recoger_valores(
+    cliente, bd: BaseDatos, *, ahora: Callable[[], datetime] = _ahora
+) -> int:
+    """Solo el catálogo (una petición): guarda los valores de hoy y devuelve cuántos
+    han cambiado desde ayer. 0 = Mister aún no ha hecho la actualización diaria."""
+    momento = ahora()
+    _guardar_catalogo(cliente, bd, lambda: momento)
+    return bd.valores_cambiados(dia_madrid(momento))
 
 
 def backfill(
@@ -197,7 +208,11 @@ def recoger(
     *,
     ahora: Callable[[], datetime] = _ahora,
     ruta_mapeo_manual: Path = RUTA_MAPEO_MANUAL,
+    ligero: bool = False,
 ) -> ResumenRecogida:
+    """La pasada diaria. `ligero` (vigilar y prejornada, varias veces al día) se salta
+    el calendario, las fichas y las estadísticas por jornada: lo que cambia poco y
+    cuesta muchas peticiones."""
     bd.guardar_equipos(cliente.get_equipos(), ahora())
     catalogo = _guardar_catalogo(cliente, bd, ahora)
 
@@ -226,17 +241,23 @@ def recoger(
     eventos = cliente.get_feed(bd.ultima_fecha_evento())
     bd.guardar_eventos(eventos)
 
-    # El calendario y las fichas comparten el tope de fichas por ejecución.
-    max_fichas = config["recogida"]["max_fichas"]
-    de_calendario, completo = _descargar_calendario(cliente, bd, ahora, max_fichas)
-    por_actualizar = bd.fichas_pendientes(catalogo)
-    lote = por_actualizar[: max(0, max_fichas - de_calendario)]
-    fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)
+    de_calendario = fichas = estadisticas = 0
+    completo = limpio = True
+    por_actualizar: list[int] = []
+    pares: list = []
+    if not ligero:
+        # El calendario y las fichas comparten el tope de fichas por ejecución.
+        max_fichas = config["recogida"]["max_fichas"]
+        de_calendario, completo = _descargar_calendario(cliente, bd, ahora, max_fichas)
+        por_actualizar = bd.fichas_pendientes(catalogo)
+        lote = por_actualizar[: max(0, max_fichas - de_calendario)]
+        fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)
 
     _asegurar_jornadas(cliente, bd, ahora)
-    pares = bd.estadisticas_pendientes()
-    lote_estadisticas = pares[: config["recogida"]["max_estadisticas"]]
-    estadisticas, _ = _descargar_estadisticas(cliente, bd, lote_estadisticas, ahora)
+    if not ligero:
+        pares = bd.estadisticas_pendientes()
+        lote_estadisticas = pares[: config["recogida"]["max_estadisticas"]]
+        estadisticas, _ = _descargar_estadisticas(cliente, bd, lote_estadisticas, ahora)
 
     externo = _recoger_fuentes_externas(bd, config, ahora, ruta_mapeo_manual)
     return ResumenRecogida(

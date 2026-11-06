@@ -1,0 +1,4 @@
+# Alternativa sencilla con cron. Instala con `crontab -e` y pega la línea
+# (cambia /home/usuario/mister_bot por tu ruta). `pendientes` usa un archivo de
+# bloqueo, así que dos ejecuciones a la vez no se pisan.
+*/15 * * * * cd /home/usuario/mister_bot && .venv/bin/python main.py pendientes

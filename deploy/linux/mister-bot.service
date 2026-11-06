@@ -1,0 +1,14 @@
+# Ejecuta las tareas pendientes una vez y termina; lo lanza mister-bot.timer.
+# Instalación (como tu usuario, sin root):
+#   mkdir -p ~/.config/systemd/user
+#   cp mister-bot.service mister-bot.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mister-bot.timer
+# %h es tu carpeta personal: ajusta la ruta si el proyecto está en otro sitio.
+[Unit]
+Description=Mister Bot: tareas pendientes
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/mister_bot
+ExecStart=%h/mister_bot/.venv/bin/python main.py pendientes

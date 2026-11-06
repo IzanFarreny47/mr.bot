@@ -1,9 +1,14 @@
-"""Línea de órdenes del bot: `python main.py backfill` (fichas y estadísticas por
-jornada; se reanuda si se corta), `python main.py recoger` y `python main.py recomendar`
-(motor de recomendaciones sobre lo ya guardado; no usa la red; con --telegram manda
-el informe, la alineación y los avisos por Telegram) y
-`python main.py vender <importe>` (plan de venta para llegar a un saldo) y
-`python main.py rivales` (ficha de cada rival: sobreprecio, actividad y necesidades)."""
+"""Línea de órdenes del bot.
+
+- `setup`: asistente de configuración (claves, Telegram y reglas de la liga).
+- `backfill`: fichas y estadísticas por jornada (se reanuda si se corta).
+- `recoger`: la pasada diaria de datos.
+- `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
+- `vender <importe>`: plan de venta para llegar a un saldo.
+- `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
+- `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
+- `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
+- `servicio`: se queda corriendo y hace cada tarea a su hora."""
 
 from __future__ import annotations
 
@@ -11,8 +16,10 @@ import argparse
 import logging
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from logging.handlers import RotatingFileHandler
 from typing import Any
 
 from dotenv import load_dotenv
@@ -20,13 +27,28 @@ from dotenv import load_dotenv
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
-from core.notifier import Aviso, ErrorTelegram, Notifier
-from core.paths import RAIZ, ruta_bd
+from core.notifier import ErrorTelegram, Notifier
+from core.paths import RAIZ, data_dir, ruta_bd
 from core.recogida import backfill, recoger
-from logic import mensajes
+from core.scheduler import Tarea
+from core.tareas import (
+    MENSAJE_TOKEN_CADUCADO,
+    Entorno,
+    Reintentar,
+    candado,
+    cargar_reintentos,
+    ejecutar,
+    enviar_telegram,
+    guardar_reintentos,
+    hacer_pendientes,
+    jornadas_conocidas,
+    recomendar,
+    servicio,
+)
+from core.tareas import avisar_error as _avisar_error
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
-from logic.recommender import ResultadoMotor, ejecutar_motor
+from logic.recommender import ResultadoMotor
 from logic.rivals import ModeloRivales, construir_modelo
 from logic.tipos import Recomendacion
 
@@ -36,10 +58,6 @@ MENSAJE_SIN_TOKEN = (
 MENSAJE_SIN_TELEGRAM = (
     "Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID en .env "
     "(python scripts/configurar_telegram.py)"
-)
-MENSAJE_TOKEN_CADUCADO = (
-    "La sesión de Mister ha caducado: copia otra vez la cookie refresh-token "
-    "en MISTER_REFRESH_TOKEN (.env)"
 )
 
 
@@ -379,26 +397,6 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
     return construir_modelo(datos, situacion, config, ahora)
 
 
-def recomendar(
-    config: dict,
-    bd: BaseDatos,
-    ahora: datetime,
-    objetivo_venta: int | None = None,
-    guardar: bool = True,
-) -> ResultadoMotor:
-    """Calcula las recomendaciones con lo que hay en la BD y las guarda. Con
-    `objetivo_venta` calcula también el plan de venta para llegar a ese saldo."""
-    datos = cargar_datos(bd, ahora)
-    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1))
-    situacion = cargar_situacion(bd, ahora)
-    resultado = ejecutar_motor(
-        datos, datos_ayer, situacion, config, ahora, objetivo_venta
-    )
-    if guardar and resultado.recomendaciones:
-        bd.guardar_recomendaciones(resultado.recomendaciones, ahora, resultado.inputs)
-    return resultado
-
-
 def _informe_sin_red(
     calcular: Callable[[dict, BaseDatos, datetime], Any],
     formatear: Callable[[Any], str],
@@ -411,29 +409,6 @@ def _informe_sin_red(
         sys.stdout.reconfigure(errors="replace")
     print(formatear(resultado))
     return 0
-
-
-def enviar_telegram(
-    resultado: ResultadoMotor, config: dict, bd: BaseDatos, notifier: Notifier
-) -> None:
-    """El informe en un solo mensaje, que ya incluye los avisos: suena (aunque sea de
-    noche) si trae alguno urgente nuevo, y los deja anotados para no repetirlos."""
-    avisos = mensajes.avisos(resultado)
-    urgente = any(a.urgente and notifier.es_nuevo(bd, a) for a in avisos)
-    try:
-        notifier.enviar(mensajes.informe(resultado, config), urgente=urgente)
-    except ErrorTelegram as e:
-        if not e.enviados:
-            raise
-        # El principio del informe (lo urgente va arriba) ya ha llegado.
-        _anotar(notifier, bd, avisos)
-        raise
-    _anotar(notifier, bd, avisos)
-
-
-def _anotar(notifier: Notifier, bd: BaseDatos, avisos: list[Aviso]) -> None:
-    for aviso in avisos:
-        notifier.anotar(bd, aviso)
 
 
 def _recomendar_telegram(config: dict, notifier: Notifier) -> int:
@@ -455,24 +430,104 @@ def _recomendar_telegram(config: dict, notifier: Notifier) -> int:
     return 0
 
 
-def _avisar_error(
-    notifier: Notifier | None, bd: BaseDatos, orden: str, error: str | None
-) -> None:
-    """Avisa por Telegram si la orden ha fallado y olvida el aviso si ha ido bien.
-    Un fallo al avisar (Telegram, la BD) no tapa el de la orden: solo se anota."""
-    if notifier is None:
+def _configurar_log() -> None:
+    """A la consola y a `DATA_DIR/logs/bot.log` (rotativo: 5 archivos de 1 MB). Los
+    secretos nunca llegan al log: ni el cliente de Mister ni el notifier los
+    escriben. Si ya hay dónde escribir (p. ej. pytest), no se toca nada."""
+    if logging.getLogger().handlers:
         return
-    aviso = mensajes.error_bot(orden, error) if error else Aviso(f"error:{orden}")
-    try:
-        notifier.avisar(bd, aviso)
-    except Exception as e:
-        logging.getLogger(__name__).warning("No se pudo avisar del error: %s", e)
+    carpeta = data_dir() / "logs"
+    carpeta.mkdir(exist_ok=True)
+    archivo = RotatingFileHandler(
+        carpeta / "bot.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"
+    )
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.StreamHandler(), archivo],
+    )
+
+
+@contextmanager
+def _entorno(token: str, notifier: Notifier) -> Iterator[Entorno]:
+    """Config y BD frescas para una vuelta de tareas programadas."""
+    config = cargar_config()
+    with BaseDatos(ruta_bd()) as bd:
+        yield Entorno(
+            config, bd, notifier, lambda: _crear_cliente(config, token, "tareas")
+        )
+
+
+def _tarea_ahora(tipo: str, bd: BaseDatos, ahora: datetime) -> Tarea | None:
+    """La tarea `tipo` para hacerla ya, a mano (sin marcarla como hecha). Su momento
+    es de ayer: el informe no espera a que Mister actualice los valores."""
+    jornada_id = None
+    if tipo.startswith("prejornada"):
+        # La siguiente en empezar (no la de id más bajo: un aplazado la desordena).
+        futuras = [
+            (inicio, j) for j, inicio in jornadas_conocidas(bd) if inicio > ahora
+        ]
+        if not futuras:
+            return None
+        jornada_id = min(futuras)[1]
+    ayer = ahora - timedelta(days=1)
+    return Tarea(f"manual:{tipo}", tipo, ayer, ahora + timedelta(days=1), jornada_id)
+
+
+def _tareas(comando: str, token: str, notifier: Notifier) -> int:
+    """`informe`, `vigilar` y `prejornada` (una tarea, ya), `pendientes` (lo que toque
+    ahora) y `servicio` (se queda corriendo)."""
+    candado_ruta = data_dir() / "tareas.lock"
+    if comando == "servicio":
+        print("Servicio en marcha (Ctrl+C para pararlo). Log: DATA_DIR/logs/bot.log")
+        try:
+            servicio(lambda: _entorno(token, notifier), candado_ruta)
+        except KeyboardInterrupt:
+            print("Servicio parado")
+        return 0
+    with _entorno(token, notifier) as e, candado(candado_ruta) as mio:
+        if not mio:
+            # Para `pendientes` no es un fallo: el servicio u otra vuelta ya se ocupa.
+            print("Otro proceso del bot está haciendo las tareas", file=sys.stderr)
+            return 0 if comando == "pendientes" else 1
+        if comando == "pendientes":
+            ruta_reintentos = data_dir() / "reintentos.json"
+            no_antes = cargar_reintentos(ruta_reintentos)
+            hechas = hacer_pendientes(e, no_antes)
+            guardar_reintentos(ruta_reintentos, no_antes)
+            for tarea, estado in hechas:
+                print(f"{tarea.clave}: {estado}")
+            if not hechas:
+                print("Nada pendiente")
+            return 0
+        tarea = _tarea_ahora(comando, e.bd, e.ahora())
+        if tarea is None:
+            print("No hay ninguna jornada próxima en la BD", file=sys.stderr)
+            return 1
+        try:
+            print(f"{comando}: {ejecutar(tarea, e)}")
+        except Reintentar as r:
+            print(f"{comando}: no se ha podido ({r})", file=sys.stderr)
+            return 1
+        return 0
+
+
+ORDENES_TAREAS = ("informe", "vigilar", "prejornada", "pendientes", "servicio")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="main.py", description=__doc__)
     parser.add_argument(
-        "comando", choices=["backfill", "recoger", "recomendar", "vender", "rivales"]
+        "comando",
+        choices=[
+            "backfill",
+            "recoger",
+            "recomendar",
+            "vender",
+            "rivales",
+            *ORDENES_TAREAS,
+            "setup",
+        ],
     )
     parser.add_argument(
         "importe", nargs="?", type=int, help="saldo a conseguir (€), solo para vender"
@@ -485,11 +540,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.comando == "vender" and (args.importe is None or args.importe <= 0):
         parser.error("vender necesita un importe en euros, p. ej. vender 5000000")
+    if args.comando == "setup":
+        from core.setup import asistente
 
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
+        return asistente()
+
     load_dotenv(RAIZ / ".env")  # DATA_DIR y, para las demás órdenes, el token
+    _configurar_log()
     if args.telegram:
         if args.comando != "recomendar":
             parser.error("--telegram solo sirve con recomendar")
@@ -517,6 +574,11 @@ def main(argv: list[str] | None = None) -> int:
 
     config = cargar_config()
     notifier = Notifier.desde_entorno(config)
+    if args.comando in ORDENES_TAREAS:
+        if notifier is None:
+            print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
+            return 1
+        return _tareas(args.comando, token, notifier)
     cliente = _crear_cliente(config, token, args.comando)
     with BaseDatos(ruta_bd()) as bd:
         ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))

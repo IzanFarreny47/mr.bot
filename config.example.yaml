@@ -199,13 +199,17 @@ clausulas:                     # D4 (logic/clausulas.py)
   prior_dias: 15               # días ficticios con la media de la liga para el ritmo de clausulazos de cada rival
   multiplicador_rival_directo: 1.5  # un rival directo tiene más motivo para quitarte un jugador (la necesidad usa rivales.peso_necesidad)
 
-horarios:
+horarios:                      # hora de Madrid; los usan `servicio` y `pendientes` (core/scheduler.py)
   mercados: ["05:00", "17:00"]        # dos mercados al día
-  actualizacion_valores: "05:00"      # supuesto; la hora real la detecta el bot (Fases 3 y 5)
-  informe_diario: "08:00"             # informe completo del mercado de las 05:00 y de los nuevos valores
-  resumen_mercado_tarde: "17:15"      # solo se envía si hay algo importante en el mercado de las 17:00
-  vigilar: ["13:00", "21:00"]         # lesiones, cláusulas en riesgo, ofertas recibidas
-  prejornada_horas_antes: [24, 2]
+  informe_diario: "08:00"             # recogida completa e informe del día
+  informe_reintento_min: 30           # si Mister aún no ha actualizado los valores de hoy, se reintenta...
+  informe_reintentos: 4               # ...hasta estas veces; después se manda con los de ayer
+  vigilar: ["13:00", "17:15", "21:00"]  # recogida ligera; solo avisa si hay algo urgente nuevo (17:15: tras el mercado)
+  prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
+  prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
+  reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva
+  reintento_contrato_min: 60          # Mister responde algo inesperado: se avisa y se reintenta más despacio
+  despertar_max_min: 15               # el servicio comprueba al menos cada tanto (suspensión, cambio de hora, jornadas nuevas)
 
 notificaciones:
   silencio_nocturno: ["00:00", "08:00"]   # los informes llegan sin sonido; los urgentes, siempre con sonido

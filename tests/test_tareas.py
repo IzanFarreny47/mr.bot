@@ -1,0 +1,376 @@
+import os
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+import core.tareas as tareas
+from core.api_client import ContratoRoto, MisterNoDisponible, TokenCaducado
+from core.notifier import Aviso, ErrorTelegram, Notifier
+from core.scheduler import Tarea
+from core.tareas import (
+    Entorno,
+    Reintentar,
+    candado,
+    ejecutar,
+    espera_hasta_siguiente,
+    hacer_pendientes,
+    servicio,
+)
+from tests.builders import CONFIG_MODELOS as CONFIG
+
+AHORA = datetime(2026, 10, 28, 13, tzinfo=UTC)  # 14:00 en Madrid
+INFORME = Tarea(
+    "informe:2026-10-28",
+    "informe",
+    datetime(2026, 10, 28, 7, tzinfo=UTC),
+    datetime(2026, 10, 29, 7, tzinfo=UTC),
+)
+
+
+class NotifierFalso:
+    def __init__(self):
+        self.enviados: list[tuple[str, bool]] = []
+
+    def enviar(self, texto, *, urgente=False):
+        self.enviados.append((texto, urgente))
+        return 1
+
+    def avisar(self, bd, aviso):
+        if aviso.firma is None or not Notifier.es_nuevo(bd, aviso):
+            Notifier.anotar(self, bd, aviso)
+            return False
+        self.enviar(aviso.texto, urgente=aviso.urgente)
+        Notifier.anotar(self, bd, aviso)
+        return True
+
+    es_nuevo = staticmethod(Notifier.es_nuevo)
+
+    def anotar(self, bd, aviso):
+        Notifier.anotar(self, bd, aviso)
+
+    def _ahora(self):
+        return AHORA
+
+
+class Mundo:
+    """Sustituye la recogida, el motor y el formato: las tareas se prueban solas."""
+
+    def __init__(self, monkeypatch, bd, *, valores=500):
+        self.valores = valores
+        self.avisos: list[Aviso] = []
+        self.once = SimpleNamespace(titulares=(1, 2, 3), capitan_id=2)
+        self.recogidas: list[bool] = []  # ligero de cada recogida
+        self.guardados = 0
+        self.fallo: BaseException | None = None
+        self.notifier = NotifierFalso()
+        self.reloj = AHORA
+        self.e = Entorno(
+            CONFIG,
+            bd,
+            self.notifier,
+            lambda: SimpleNamespace(peticiones=0),
+            lambda: self.reloj,
+        )
+        monkeypatch.setattr(tareas, "recoger_valores", lambda *a, **k: self.valores)
+        monkeypatch.setattr(tareas, "recoger", self._recoger)
+        monkeypatch.setattr(tareas, "ejecutar_motor", self._motor)
+        monkeypatch.setattr(tareas, "cargar_datos", lambda *a: None)
+        monkeypatch.setattr(tareas, "cargar_situacion", lambda *a: None)
+        monkeypatch.setattr(tareas.mensajes, "avisos", lambda r: list(self.avisos))
+        monkeypatch.setattr(
+            tareas.mensajes, "informe", lambda r, c, titulo="⚽ MISTER": titulo
+        )
+        monkeypatch.setattr(
+            bd, "guardar_recomendaciones", lambda *a: setattr(self, "guardados", 1)
+        )
+
+    def _recoger(self, cliente, bd, config, *, ligero):
+        if self.fallo is not None:
+            raise self.fallo
+        self.recogidas.append(ligero)
+        return SimpleNamespace(completo=True)
+
+    def _motor(self, *a):
+        return SimpleNamespace(
+            fecha_corte=self.reloj,
+            once=self.once,
+            recomendaciones=("algo",),
+            inputs={},
+        )
+
+    def titulos(self):
+        return [t for t, _ in self.notifier.enviados]
+
+
+@pytest.fixture
+def mundo(monkeypatch, bd):
+    return Mundo(monkeypatch, bd)
+
+
+def test_el_informe_espera_a_que_mister_actualice_los_valores(mundo):
+    mundo.valores = 0
+    mundo.reloj = INFORME.momento + timedelta(minutes=10)
+    with pytest.raises(Reintentar) as r:
+        ejecutar(INFORME, mundo.e)
+    assert r.value.en == timedelta(minutes=30)
+    assert mundo.recogidas == [] and mundo.titulos() == []
+    # Pasados los reintentos (4 × 30 min desde las 08:00), se manda igual.
+    mundo.reloj = INFORME.momento + timedelta(hours=2, minutes=1)
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert mundo.recogidas == [False]  # recogida completa
+    assert mundo.titulos() == ["⚽ MISTER"]
+
+
+def test_el_informe_con_valores_nuevos_se_manda_y_guarda(mundo):
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert mundo.titulos() == ["⚽ MISTER"]
+    assert mundo.guardados == 1
+
+
+def vigilar() -> Tarea:
+    return Tarea("vigilar:x", "vigilar", AHORA, AHORA + timedelta(hours=4))
+
+
+def test_vigilar_sin_nada_urgente_nuevo_no_manda_ni_guarda(mundo):
+    mundo.avisos = [Aviso("bajas"), Aviso("clausulazos", firma=[5], urgente=False)]
+    assert ejecutar(vigilar(), mundo.e) == "sin_novedad"
+    assert mundo.recogidas == [True]  # ligera
+    assert mundo.titulos() == [] and mundo.guardados == 0
+    # Lo no urgente no se ha anotado: el informe lo contará.
+    assert mundo.e.bd.firma_aviso("clausulazos") is None
+
+
+def test_vigilar_avisa_una_vez_de_lo_urgente_nuevo(mundo):
+    mundo.avisos = [Aviso("bajas", firma=[[7, "lesionado"]])]
+    assert ejecutar(vigilar(), mundo.e) == "enviado"
+    assert mundo.notifier.enviados == [("🔔 AVISO", True)]
+    assert mundo.guardados == 1
+    assert ejecutar(vigilar(), mundo.e) == "sin_novedad"  # ya avisado
+
+
+def pre(tipo: str) -> Tarea:
+    return Tarea(f"{tipo}:4052", tipo, AHORA, AHORA + timedelta(hours=3), 4052)
+
+
+def test_el_repaso_antes_del_partido_solo_si_algo_cambia(mundo):
+    assert ejecutar(pre("prejornada"), mundo.e) == "enviado"
+    assert mundo.titulos() == ["⏱️ PREJORNADA"]
+    assert ejecutar(pre("prejornada_cambios"), mundo.e) == "sin_cambios"
+    assert len(mundo.titulos()) == 1
+    mundo.once = SimpleNamespace(titulares=(1, 2, 4), capitan_id=2)  # cae un titular
+    assert ejecutar(pre("prejornada_cambios"), mundo.e) == "enviado"
+    assert mundo.notifier.enviados[-1] == ("🔄 CAMBIOS ANTES DE LA JORNADA", True)
+
+
+def test_sin_prejornada_el_repaso_se_manda(mundo):
+    assert ejecutar(pre("prejornada_cambios"), mundo.e) == "enviado"
+
+
+def test_sin_red_o_con_mister_caido_se_reintenta(mundo):
+    mundo.fallo = MisterNoDisponible("mercado", "HTTP 503")
+    with pytest.raises(Reintentar) as r:
+        ejecutar(vigilar(), mundo.e)
+    assert r.value.en == timedelta(minutes=15)
+    assert mundo.titulos() == []  # no se avisa de un corte pasajero
+
+
+def test_con_el_token_caducado_se_avisa_una_vez_y_se_reintenta(mundo):
+    mundo.fallo = TokenCaducado("token", "401")
+    for _ in range(2):
+        with pytest.raises(Reintentar):
+            ejecutar(vigilar(), mundo.e)
+    (aviso,) = mundo.titulos()
+    assert "caducado" in aviso
+
+
+def test_si_mister_responde_algo_inesperado_se_avisa_y_se_reintenta_despacio(mundo):
+    mundo.fallo = ContratoRoto("listado de jugadores", "TypeError: avg")
+    for _ in range(2):
+        with pytest.raises(Reintentar) as r:
+            ejecutar(vigilar(), mundo.e)
+        assert r.value.en == timedelta(minutes=60)
+    (aviso,) = mundo.titulos()  # una vez, no en cada reintento
+    assert "listado de jugadores" in aviso
+
+
+def test_el_repaso_espera_a_que_la_prejornada_este_hecha(mundo, monkeypatch):
+    monkeypatch.setattr(
+        tareas.scheduler,
+        "pendientes",
+        lambda ahora, jornadas, hechas, config: [
+            t
+            for t in (pre("prejornada"), pre("prejornada_cambios"))
+            if t.clave not in hechas
+        ],
+    )
+    mundo.fallo = MisterNoDisponible("feed", "ConnectionError")
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [("prejornada", "reintentar")]
+    # Vuelve la red: primero la prejornada y el repaso ya no repite lo mismo.
+    mundo.fallo = None
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [
+        ("prejornada", "enviado"),
+        ("prejornada_cambios", "sin_cambios"),
+    ]
+    assert mundo.titulos() == ["⏱️ PREJORNADA"]
+
+
+def test_pendientes_hace_marca_y_no_repite(mundo):
+    hechas = hacer_pendientes(mundo.e)
+    # A las 14:00 tocan el informe (08:00) y la vigilancia de las 13:00, que el
+    # informe recién mandado ya cubre.
+    assert [(t.tipo, estado) for t, estado in hechas] == [
+        ("informe", "enviado"),
+        ("vigilar", "cubierta"),
+    ]
+    assert mundo.titulos() == ["⚽ MISTER"]
+    assert hacer_pendientes(mundo.e) == []
+
+
+def test_lo_que_hay_que_reintentar_no_se_marca_y_espera_su_hora(mundo):
+    mundo.valores = 0
+    mundo.reloj = INFORME.momento + timedelta(minutes=10)
+    no_antes: dict = {}
+    hechas = hacer_pendientes(mundo.e, no_antes)
+    assert ("informe", "reintentar") in [(t.tipo, e) for t, e in hechas]
+    assert no_antes["informe:2026-10-28"] == mundo.reloj + timedelta(minutes=30)
+    # Antes de su hora no se vuelve a intentar.
+    assert [t.tipo for t, _ in hacer_pendientes(mundo.e, no_antes)] == []
+    mundo.reloj += timedelta(minutes=31)
+    mundo.valores = 500
+    hechas = hacer_pendientes(mundo.e, no_antes)
+    assert [(t.tipo, e) for t, e in hechas] == [("informe", "enviado")]
+
+
+def test_un_fallo_del_bot_se_avisa_y_se_da_por_hecha(mundo):
+    mundo.fallo = KeyError("value")
+    hechas = hacer_pendientes(mundo.e)
+    assert {e for _, e in hechas} == {"error"}
+    assert any("Error del bot" in t for t in mundo.titulos())
+    assert hacer_pendientes(mundo.e) == []
+
+
+def test_el_candado_no_deja_entrar_a_dos(tmp_path):
+    ruta = tmp_path / "tareas.lock"
+    with candado(ruta) as primero:
+        assert primero
+        with candado(ruta) as segundo:
+            assert not segundo
+        assert ruta.exists()
+    assert not ruta.exists()
+
+
+def test_un_candado_abandonado_se_quita(tmp_path):
+    ruta = tmp_path / "tareas.lock"
+    ruta.write_text("123", encoding="utf-8")
+    viejo = (datetime.now(UTC) - timedelta(hours=3)).timestamp()
+    os.utime(ruta, (viejo, viejo))
+    with candado(ruta) as mio:
+        assert mio
+
+
+def test_la_espera_va_hasta_la_siguiente_tarea_con_tope():
+    # 08:30 de Madrid: la siguiente es vigilar a las 13:00, pero el tope es 15 min.
+    ahora = datetime(2026, 10, 28, 7, 30, tzinfo=UTC)
+    assert espera_hasta_siguiente(ahora, [], {}, CONFIG) == 15 * 60
+    # Un reintento antes del tope manda.
+    no_antes = {"informe:x": ahora + timedelta(minutes=5)}
+    assert espera_hasta_siguiente(ahora, [], no_antes, CONFIG) == 5 * 60
+    # Nunca menos de un segundo.
+    no_antes = {"informe:x": ahora + timedelta(milliseconds=10)}
+    assert espera_hasta_siguiente(ahora, [], no_antes, CONFIG) == 1.0
+
+
+def test_el_servicio_hace_lo_pendiente_y_duerme(mundo, tmp_path):
+    from contextlib import nullcontext
+
+    vueltas = iter([True, True, False])
+    esperas: list[float] = []
+    servicio(
+        lambda: nullcontext(mundo.e),
+        tmp_path / "tareas.lock",
+        dormir=esperas.append,
+        seguir=lambda: next(vueltas),
+    )
+    assert mundo.titulos() == ["⚽ MISTER"]  # la segunda vuelta no repite
+    assert len(esperas) == 2 and all(0 < s <= 15 * 60 for s in esperas)
+
+
+# --- Lo que encontró la revisión de la fase -----------------------------------------
+
+
+def test_sin_prejornada_en_el_calendario_el_repaso_se_hace(mundo, monkeypatch):
+    # El primer partido 10 min después del mercado: no hay prejornada, solo repaso.
+    monkeypatch.setattr(
+        tareas.scheduler,
+        "pendientes",
+        lambda ahora, jornadas, hechas, config: [
+            t for t in (pre("prejornada_cambios"),) if t.clave not in hechas
+        ],
+    )
+    hechas = hacer_pendientes(mundo.e)
+    assert [(t.tipo, e) for t, e in hechas] == [("prejornada_cambios", "enviado")]
+
+
+def test_el_error_de_mister_se_avisa_una_vez_para_todas_las_tareas(mundo):
+    mundo.fallo = TokenCaducado("token", "401")
+    for tarea in (vigilar(), pre("prejornada"), INFORME):
+        with pytest.raises(Reintentar):
+            ejecutar(tarea, mundo.e)
+    assert len(mundo.titulos()) == 1
+
+
+def test_el_contrato_roto_no_se_repite_aunque_cambie_el_detalle(mundo):
+    for detalle in ("TypeError: avg", "KeyError: value"):
+        mundo.fallo = ContratoRoto("listado de jugadores", detalle)
+        with pytest.raises(Reintentar):
+            ejecutar(vigilar(), mundo.e)
+    assert len(mundo.titulos()) == 1
+    # Vuelve a ir bien: se olvida, y si vuelve a fallar se avisa otra vez.
+    mundo.fallo = None
+    mundo.avisos = []
+    ejecutar(vigilar(), mundo.e)
+    mundo.fallo = ContratoRoto("listado de jugadores", "TypeError: avg")
+    with pytest.raises(Reintentar):
+        ejecutar(vigilar(), mundo.e)
+    assert len(mundo.titulos()) == 2
+
+
+def test_telegram_a_medias_no_repite_el_mensaje(mundo, monkeypatch):
+    def corta(*a, **k):
+        error = ErrorTelegram("HTTP 500")
+        error.enviados = 1
+        raise error
+
+    monkeypatch.setattr(tareas, "enviar_telegram", corta)
+    assert ejecutar(INFORME, mundo.e) == "parcial"
+
+
+def test_el_servicio_sigue_si_una_vuelta_falla(tmp_path):
+    vueltas = iter([True, True, False])
+    esperas: list[float] = []
+
+    def roto():
+        raise OSError("config.yaml ilegible")
+
+    servicio(
+        roto,
+        tmp_path / "tareas.lock",
+        dormir=esperas.append,
+        seguir=lambda: next(vueltas),
+    )
+    assert esperas == [15 * 60, 15 * 60]
+
+
+def test_los_reintentos_se_guardan_entre_vueltas(tmp_path):
+    ruta = tmp_path / "reintentos.json"
+    assert tareas.cargar_reintentos(ruta) == {}
+    no_antes = {"vigilar:x": AHORA + timedelta(minutes=60)}
+    tareas.guardar_reintentos(ruta, no_antes)
+    assert tareas.cargar_reintentos(ruta) == no_antes
+    ruta.write_text("no es json", encoding="utf-8")
+    assert tareas.cargar_reintentos(ruta) == {}
+    ruta.write_text('{"vigilar:x": null}', encoding="utf-8")
+    assert tareas.cargar_reintentos(ruta) == {}

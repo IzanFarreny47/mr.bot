@@ -131,7 +131,18 @@ CONFIG_MODELOS = {
         "umbral_sugerir": 1_000_000,
         "max_sugerencias": 3,
     },
-    "horarios": {"mercados": ["05:00", "17:00"]},
+    "horarios": {
+        "mercados": ["05:00", "17:00"],
+        "informe_diario": "08:00",
+        "informe_reintento_min": 30,
+        "informe_reintentos": 4,
+        "vigilar": ["13:00", "17:15", "21:00"],
+        "prejornada_tras_mercado_min": 15,
+        "prejornada_horas_antes": 2,
+        "reintento_error_min": 15,
+        "reintento_contrato_min": 60,
+        "despertar_max_min": 15,
+    },
     "riesgo": {
         "lambda": 0.3,
         "pesos": {

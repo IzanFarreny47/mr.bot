@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 from html import escape
+from typing import Any
 
 from core.notifier import Aviso
 from core.tiempo import MADRID
@@ -51,10 +52,12 @@ def _nombre(nombre: str) -> str:
 # --- Informe diario ---------------------------------------------------------------
 
 
-def informe(resultado: ResultadoMotor, config: dict) -> str:
-    """⚽ El informe del día (HU-01, HU-04) en un solo mensaje."""
+def informe(resultado: ResultadoMotor, config: dict, titulo: str = "⚽ MISTER") -> str:
+    """⚽ El informe del día (HU-01, HU-04) en un solo mensaje. Los de las tareas
+    programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA..."""
     ahora = resultado.fecha_corte.astimezone(MADRID)
-    cabecera = f"⚽ <b>MISTER · {_DIAS[ahora.weekday()]} {ahora:%d/%m}"
+    emoji, _, nombre = titulo.partition(" ")
+    cabecera = f"{emoji} <b>{nombre} · {_DIAS[ahora.weekday()]} {ahora:%d/%m}"
     jornada = resultado.inputs.get("jornada")
     if jornada is not None:
         cabecera += f" · JORNADA {jornada}"
@@ -312,13 +315,14 @@ def avisos(resultado: ResultadoMotor) -> list[Aviso]:
     ]
 
 
-def error_bot(orden: str, texto: str) -> Aviso:
+def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
     """⚠️ La orden ha fallado (token caducado, endpoint roto...). Se repite solo si
-    cambia el error; al volver a ir bien se olvida."""
+    cambia la `firma` (por defecto, el texto del error); al volver a ir bien se
+    olvida."""
     return Aviso(
         f"error:{orden}",
         f"⚠️ <b>Error del bot</b> en <code>{e(orden)}</code>\n{e(texto)}",
-        texto,
+        texto if firma is None else firma,
     )
 
 

@@ -1,0 +1,11 @@
+# Lanza mister-bot.service cada 15 minutos.
+[Unit]
+Description=Mister Bot cada 15 minutos
+
+[Timer]
+OnCalendar=*:0/15
+# Si el equipo estaba apagado, ejecuta al arrancar lo que se perdió.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
