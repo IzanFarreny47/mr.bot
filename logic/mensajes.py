@@ -197,7 +197,18 @@ def _ventas(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
     """Ventas y ofertas recibidas (lo que sale de mi plantilla) y el aviso de quedarse
     por debajo de la reserva."""
     filas = []
+    nombres = resultado.inputs.get("jugadores", {})
     for r in _de_tipo(resultado, "saldo"):
+        if r.accion == "vender_para_pujar":
+            plan = r.detalle["plan"]
+            quienes = [nombres[j]["nombre"] for j in plan["jugadores"]]
+            if quienes:
+                vende = ", ".join(f"<b>{_nombre(n)}</b>" for n in quienes)
+                filas.append(
+                    f"{vende} ➜ a la venta para pagar las pujas "
+                    f"<i>(~{corto(plan['ingreso'])})</i>"
+                )
+            porques.append(f"<b>Pujas</b>: {e(acortar(_motivo(r) or ''))}")
         if r.accion == "reponer_reserva":
             filas.append(
                 f"Reserva ➜ quedarías en {corto(r.detalle['saldo_proyectado'])}"

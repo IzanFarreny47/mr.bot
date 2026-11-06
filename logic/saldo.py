@@ -3,6 +3,8 @@
 Saldo negativo al empezar la jornada = 0 puntos, así que el saldo proyectado cuenta
 todas las pujas recomendadas como ganadas (son ciegas). Si queda negativo, alerta
 urgente con un plan de venta (`ventas.vender_para`); si queda bajo la reserva, aviso.
+Si lo que falta son pujas que D1 ha decidido pagar vendiendo (`plan.financiado`), no
+es una sorpresa: se dice qué poner a la venta, sin alarma.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from logic.features import Features, Situacion
 from logic.formato import euros
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import PerfilJugador, PrecioPunto
-from logic.ventas import PlanVenta, vender_para
+from logic.ventas import PlanVenta, plan_financiacion, vender_para
 
 if TYPE_CHECKING:
     from logic.plan import PlanDia
@@ -100,7 +102,40 @@ def gestionar_saldo(
     alertas: list[str] = []
     recomendaciones: list[Recomendacion] = []
     venta: list[PlanVenta] = []
-    if proyectado < 0:
+    falta = reserva - proyectado
+    # Las mismas ventas que D1 ha contado para pagar las pujas (sin excluir las que
+    # también recomienda D2: es la misma venta). Si algo posterior aumenta lo que
+    # falta, el plan lo cubre entero; si no hay ventas que lleguen, alarma.
+    financiacion = (
+        plan_financiacion(falta, situacion, perfiles, features, precio, config)
+        if plan.financiado > 0 and falta > 0
+        else None
+    )
+    if financiacion is not None and financiacion.suficiente:
+        mejor = financiacion
+        venta = [mejor]
+        texto = (
+            f"Para pagar las pujas, pon a la venta jugadores por {euros(falta)} "
+            "antes de que empiece la jornada"
+        )
+        recomendaciones.append(
+            Recomendacion(
+                tipo="saldo",
+                accion="vender_para_pujar",
+                jugador_id=None,
+                importe=falta,
+                score=float(falta),
+                confianza=1.0,
+                factores=(Factor(texto, float(-falta)), *mejor.factores),
+                detalle={
+                    "urgente": False,
+                    "saldo_proyectado": proyectado,
+                    "mercados_antes_de_jornada": mercados,
+                    "plan": _plan_a_dict(mejor),
+                },
+            )
+        )
+    elif proyectado < 0:
         texto = (
             f"URGENTE: tu saldo al empezar la jornada sería {euros(proyectado)} y "
             "con saldo negativo no puntúas"

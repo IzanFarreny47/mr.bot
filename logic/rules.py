@@ -94,12 +94,17 @@ def plazas_libres(situacion: Situacion, config: dict) -> int:
 
 
 def validar_pujas(
-    pujas: list[Recomendacion], situacion: Situacion, config: dict
+    pujas: list[Recomendacion],
+    situacion: Situacion,
+    config: dict,
+    financiado: int = 0,
 ) -> list[str]:
     """Problemas de las pujas recomendadas (lista vacía = válidas). Cada una: entre el
     precio de salida y su máxima (y bajo el tope de exposición). Todas juntas, contando
     que se ganan todas: caben en el saldo disponible, sin dejar el saldo proyectado
-    negativo, y en las plazas libres."""
+    negativo, y en las plazas libres. `financiado`: euros que se pagan vendiendo antes
+    de la jornada (D1 solo lo propone si queda algún mercado y D6 dice qué vender);
+    solo esa parte puede pasar del saldo."""
     problemas: list[str] = []
     for r in pujas:
         d = r.detalle
@@ -113,12 +118,12 @@ def validar_pujas(
         if r.importe is not None and r.importe > d.get("tope_exposicion", r.importe):
             problemas.append(f"La puja por {nombre} supera el límite de exposición")
     total = sum(r.importe or 0 for r in pujas)
-    if total > disponible_pujas(situacion, config):
+    if total > disponible_pujas(situacion, config) + financiado:
         problemas.append(
             "Las pujas juntas superan el saldo disponible sobre la reserva"
         )
     saldo = saldo_proyectado(situacion)
-    if pujas and (saldo is None or saldo - total < 0):
+    if pujas and (saldo is None or saldo - total + financiado < 0):
         problemas.append("Las pujas dejarían el saldo proyectado en negativo")
     if len(pujas) > plazas_libres(situacion, config):
         problemas.append("Hay más pujas que plazas libres en la plantilla")

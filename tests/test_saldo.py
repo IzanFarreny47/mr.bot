@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from logic.features import JornadaProxima
@@ -282,3 +283,36 @@ def test_con_los_blindajes_el_saldo_negativo_sigue_dando_la_alerta_urgente():
     r = gestionar(en_jornada(5_000_000), [blindaje(6_000_000)])
     assert r.inputs["saldo_proyectado"] == -1_000_000
     assert r.inputs["alertas"][0].startswith("URGENTE")
+
+
+# --- Pujas pagadas vendiendo ---------------------------------------------------------
+
+
+def gestionar_financiado(sit, recomendaciones, financiado, config=CONFIG):
+    plan = replace(plan_de(sit, *recomendaciones, config=config), financiado=financiado)
+    return gestionar_saldo(
+        sit, {p.jugador_id: p for p in MIS}, contexto_de(MIS), PRECIO, config, plan
+    )
+
+
+def test_lo_financiado_se_vende_sin_alarma():
+    config = deepcopy(CONFIG)
+    config["mercado"]["reserva_minima"] = 0
+    sit = en_jornada(1_000_000)
+    r = gestionar_financiado(sit, [puja(4_000_000)], 3_000_000, config)
+    (saldo,) = r.recomendaciones
+    assert saldo.accion == "vender_para_pujar"
+    assert saldo.detalle["urgente"] is False
+    plan = saldo.detalle["plan"]
+    assert plan["suficiente"] and plan["ingreso"] * 0.9 >= 3_000_000
+
+
+def test_lo_financiado_sin_ventas_que_lo_cubran_es_urgente():
+    config = deepcopy(CONFIG)
+    config["mercado"]["reserva_minima"] = 0
+    sit = en_jornada(1_000_000)
+    # Ni vendiendo 4 jugadores se llega a 200M: vuelve la alarma de saldo negativo.
+    r = gestionar_financiado(sit, [puja(200_000_000)], 199_000_000, config)
+    (saldo,) = r.recomendaciones
+    assert saldo.accion == "cubrir_saldo"
+    assert saldo.detalle["urgente"] is True

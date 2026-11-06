@@ -8,6 +8,7 @@ se recomienda venderlo. `vender_para` resuelve "necesito X millones" (HU-05).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection
 from dataclasses import dataclass, replace
 from itertools import combinations
@@ -507,6 +508,45 @@ def vender_para(
         ]
     planes.sort(key=lambda t: t[0])
     return [plan for _, plan in planes[: 1 + config["alineacion"]["alternativas"]]]
+
+
+def plan_financiacion(
+    falta: int,
+    situacion: Situacion,
+    perfiles: dict[int, PerfilJugador],
+    features: Features,
+    precio: PrecioPunto,
+    config: dict,
+    excluir: Collection[int] = (),
+) -> PlanVenta:
+    """El mejor plan de venta para reunir `falta` € con los que se pagan pujas, si
+    solo se cuenta el precio esperado menos `mercado.financiar.margen_venta` (por si
+    se venden algo más baratos)."""
+    margen = config["mercado"]["financiar"]["margen_venta"]
+    bruto = math.ceil(falta / (1 - margen))
+    sin_saldo = replace(situacion, saldo=0, saldo_futuro=0)
+    return vender_para(bruto, sin_saldo, perfiles, features, precio, config, excluir)[0]
+
+
+def coste_plan_venta(
+    plan: PlanVenta,
+    perfiles: dict[int, PerfilJugador],
+    precio: PrecioPunto,
+    config: dict,
+) -> int:
+    """Lo que se pierde al vender (€): sus puntos en el once en el horizonte, lo que
+    se espera que suban (si se espera que bajen, venderlos es ganancia) y lo que se
+    cobra por debajo de su valor. Las ventas se hacen se gane o no la puja: es un
+    coste seguro frente a un beneficio esperado."""
+    por_debajo = sum(
+        perfiles[j].valor - precio_venta_esperado(perfiles[j], precio, config)
+        for j in plan.jugadores
+    )
+    return (
+        round(plan.perdida_ep_h * precio.euros_por_punto)
+        + plan.valor_futuro_perdido
+        + por_debajo
+    )
 
 
 def _factores_plan(
