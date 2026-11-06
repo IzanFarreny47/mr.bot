@@ -13,6 +13,7 @@ from pathlib import Path
 
 from core.api_client import ContratoRoto, LimitePeticiones, MisterNoDisponible
 from core.database import BaseDatos
+from core.liga import comprobar_liga
 from core.models import JugadorCatalogo
 from core.paths import RAIZ
 from core.sources import futbolfantasy
@@ -84,6 +85,7 @@ def recoger_valores(
     """Solo el catálogo (una petición): guarda los valores de hoy y devuelve cuántos
     han cambiado desde ayer. 0 = Mister aún no ha hecho la actualización diaria."""
     momento = ahora()
+    comprobar_liga(cliente, bd, momento)
     _guardar_catalogo(cliente, bd, lambda: momento)
     return bd.valores_cambiados(dia_madrid(momento))
 
@@ -91,6 +93,7 @@ def recoger_valores(
 def backfill(
     cliente, bd: BaseDatos, *, ahora: Callable[[], datetime] = _ahora
 ) -> ResumenBackfill:
+    comprobar_liga(cliente, bd, ahora())
     catalogo = _guardar_catalogo(cliente, bd, ahora)
     pendientes = bd.fichas_pendientes(catalogo)
     descargados, _ = _descargar_fichas(cliente, bd, pendientes, ahora)
@@ -212,7 +215,9 @@ def recoger(
 ) -> ResumenRecogida:
     """La pasada diaria. `ligero` (vigilar y prejornada, varias veces al día) se salta
     el calendario, las fichas y las estadísticas por jornada: lo que cambia poco y
-    cuesta muchas peticiones."""
+    cuesta muchas peticiones. Antes de guardar nada, comprueba que la sesión sigue en
+    la liga de la BD (`core.liga`)."""
+    comprobar_liga(cliente, bd, ahora())
     bd.guardar_equipos(cliente.get_equipos(), ahora())
     catalogo = _guardar_catalogo(cliente, bd, ahora)
 

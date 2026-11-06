@@ -6,6 +6,8 @@
 - `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
+- `liga [--cambiar]`: en qué liga está la sesión y si es la de los datos; con
+  --cambiar, la de la sesión pasa a ser la del bot (a propósito).
 - `copia`: copia de seguridad de la BD ahora (también se hace sola cada día).
 - `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
 - `calibrar`: backtesting de M1-M2 (juega, puntos), M3 (valor) y M5 (pujas rivales)
@@ -33,6 +35,7 @@ from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
 from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
+from core.liga import cambiar_liga
 from core.notifier import ErrorTelegram, Notifier
 from core.paths import RAIZ, data_dir, ruta_bd
 from core.recogida import backfill, recoger
@@ -52,7 +55,7 @@ from core.tareas import (
     servicio,
 )
 from core.tareas import avisar_error as _avisar_error
-from core.tiempo import dia_madrid
+from core.tiempo import MADRID, dia_madrid
 from logic.evaluacion import NOMBRES as NOMBRES_EVALUACION
 from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
@@ -641,6 +644,51 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
         return 0
 
 
+def texto_liga(
+    guardada: dict | None,
+    sesion: int,
+    cambiada: bool | None,
+    misma_que_datos: bool | None = None,
+) -> str:
+    """`cambiada`: None si solo se consulta. `misma_que_datos`: sin liga fijada, si mi
+    `id_uc` en la sesión es el de los datos guardados (None si no hay datos)."""
+    if cambiada and guardada is None and misma_que_datos is not False:
+        return "Hecho: la liga de la sesión queda fijada como la del bot."
+    if cambiada:
+        return (
+            "Hecho: la liga de la sesión es ahora la del bot. Los datos que ya había "
+            "son de la anterior y se quedan en la BD; para vigilar otra liga sin "
+            "mezclarlos, lo normal es otra carpeta de datos (DATA_DIR)."
+        )
+    if guardada is None:
+        if misma_que_datos is False:
+            return (
+                "Aún no hay liga fijada y la sesión está en OTRA liga que la de los "
+                "datos guardados: la recogida se parará. Vuelve a tu liga en la web "
+                "de Mister o, si es a propósito, python main.py liga --cambiar"
+            )
+        return "Aún no hay liga fijada: se fijará la de la sesión al recoger."
+    desde = guardada["desde"].astimezone(MADRID).strftime("%d/%m/%Y")
+    if guardada["id_community"] == sesion:
+        return f"La sesión está en la liga del bot (fijada el {desde}). Todo bien."
+    return (
+        f"La sesión está en OTRA liga, no en la del bot (fijada el {desde}): la "
+        "recogida está parada. Vuelve a tu liga en la web de Mister o, si el cambio "
+        "es a propósito, python main.py liga --cambiar"
+    )
+
+
+def _liga(cliente: MisterClient, cambiar: bool) -> int:
+    with BaseDatos(ruta_bd()) as bd:
+        guardada = bd.liga()
+        sesion = cliente.liga_id
+        anterior = bd.mi_manager_guardado()
+        misma = None if anterior is None else anterior == cliente.manager_id
+        cambiada = cambiar_liga(cliente, bd, datetime.now(UTC)) if cambiar else None
+    print(texto_liga(guardada, sesion, cambiada, misma))
+    return 0
+
+
 ORDENES_TAREAS = ("informe", "vigilar", "prejornada", "pendientes", "servicio")
 
 
@@ -657,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
             "evaluar",
             "calibrar",
             "copia",
+            "liga",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -669,7 +718,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="recomendar: manda el informe por Telegram en vez de mostrarlo",
     )
+    parser.add_argument(
+        "--cambiar",
+        action="store_true",
+        help="liga: la liga en que está ahora la sesión pasa a ser la del bot",
+    )
     args = parser.parse_args(argv)
+    if args.cambiar and args.comando != "liga":
+        parser.error("--cambiar solo sirve con liga")
     if args.comando == "vender" and (args.importe is None or args.importe <= 0):
         parser.error("vender necesita un importe en euros, p. ej. vender 5000000")
     if args.comando == "setup":
@@ -718,6 +774,15 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _tareas(args.comando, token, notifier)
     cliente = _crear_cliente(config, token, args.comando)
+    if args.comando == "liga":
+        try:
+            return _liga(cliente, args.cambiar)
+        except TokenCaducado:
+            print(MENSAJE_TOKEN_CADUCADO, file=sys.stderr)
+            return 2
+        except MisterError as e:
+            print(f"{type(e).__name__}: {e}", file=sys.stderr)
+            return 1
     with BaseDatos(ruta_bd()) as bd:
         ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))
         estado, error, codigo = "error", None, 1

@@ -6,6 +6,7 @@ import pytest
 
 import core.tareas as tareas
 from core.api_client import ContratoRoto, MisterNoDisponible, TokenCaducado
+from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.scheduler import Tarea
 from core.tareas import (
@@ -411,3 +412,25 @@ def test_la_copia_diaria_deja_la_bd_en_la_carpeta_de_copias(mundo, tmp_path):
     copia = Tarea("copia:x", "copia", AHORA, AHORA + timedelta(days=1))
     assert ejecutar(copia, mundo.e) == "hecha"
     assert (tmp_path / "datos" / "copias" / "mister-2026-10-28.db.gz").is_file()
+
+
+def test_en_otra_liga_se_avisa_una_vez_y_se_mira_cada_hora(mundo):
+    mundo.fallo = LigaDistinta(800001, 800002)
+    for _ in range(2):
+        with pytest.raises(Reintentar) as r:
+            ejecutar(vigilar(), mundo.e)
+        assert r.value.en == timedelta(minutes=60)
+    (aviso,) = mundo.titulos()
+    assert "otra liga" in aviso
+    # La copia no habla con Mister: no da el aviso por resuelto (no se repetiría).
+    ejecutar(Tarea("copia:x", "copia", AHORA, AHORA), mundo.e)
+    with pytest.raises(Reintentar):
+        ejecutar(vigilar(), mundo.e)
+    assert len(mundo.titulos()) == 1
+    # Vuelve a su liga: se olvida, y si vuelve a pasar se avisa otra vez.
+    mundo.fallo = None
+    ejecutar(vigilar(), mundo.e)
+    mundo.fallo = LigaDistinta(800001, 800002)
+    with pytest.raises(Reintentar):
+        ejecutar(vigilar(), mundo.e)
+    assert len([t for t in mundo.titulos() if "otra liga" in t]) == 2

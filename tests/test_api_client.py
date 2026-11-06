@@ -455,6 +455,7 @@ def _servidor(rutas: dict):
 def test_sesion_toma_x_auth_y_manager_de_la_pagina_inicial(red):
     cliente = red.cliente(_servidor({}))
     assert cliente.manager_id == 900001
+    assert cliente.liga_id == 800001
     assert cliente._session.headers["X-Auth"] == "0" * 32
     assert red.llamadas[0][:2] == ("GET", URL_INICIO)
 

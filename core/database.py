@@ -394,6 +394,18 @@ ALTER TABLE resultado_recomendaciones ADD COLUMN ganaria INTEGER;
 ALTER TABLE resultado_recomendaciones ADD COLUMN evaluado_en TEXT
 """
 
+# Protección de liga (Fase 7): la liga (`id_community`) de la que son los datos y mi
+# `id_uc` en ella. Una sola fila; se fija la primera vez y se cambia solo a propósito
+# (`python main.py liga --cambiar`).
+_MIGRACION_10 = """
+CREATE TABLE liga (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    id_community INTEGER NOT NULL,
+    manager_id INTEGER NOT NULL,
+    desde TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -404,6 +416,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_7,
     _MIGRACION_8,
     _MIGRACION_9,
+    _MIGRACION_10,
 ]
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
@@ -1744,6 +1757,41 @@ class BaseDatos:
             self._con.execute("DELETE FROM avisos_enviados WHERE clave = ?", (clave,))
 
     # --- Tareas programadas -----------------------------------------------------
+
+    def liga(self) -> dict | None:
+        """La liga de la que son los datos (`id_community`, `manager_id`, `desde`), o
+        None si aún no se ha fijado."""
+        f = self._con.execute(
+            "SELECT id_community, manager_id, desde FROM liga WHERE id = 1"
+        ).fetchone()
+        if f is None:
+            return None
+        return {
+            "id_community": f["id_community"],
+            "manager_id": f["manager_id"],
+            "desde": datetime.fromisoformat(f["desde"]),
+        }
+
+    def fijar_liga(self, id_community: int, manager_id: int, desde: datetime) -> None:
+        with self._con:
+            self._con.execute(
+                """
+                INSERT INTO liga (id, id_community, manager_id, desde)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    id_community = excluded.id_community,
+                    manager_id = excluded.manager_id, desde = excluded.desde
+                """,
+                (id_community, manager_id, _iso(desde)),
+            )
+
+    def mi_manager_guardado(self) -> int | None:
+        """Mi `id_uc` según la última clasificación guardada (None si no hay)."""
+        f = self._con.execute(
+            "SELECT id FROM managers WHERE es_yo = 1 "
+            "ORDER BY actualizado_en DESC LIMIT 1"
+        ).fetchone()
+        return None if f is None else f["id"]
 
     def tareas_hechas(self, desde: datetime) -> set[str]:
         """Claves de las tareas programadas para `desde` o después ya hechas."""

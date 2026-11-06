@@ -1124,3 +1124,24 @@ def test_los_resultados_se_rehacen_sin_duplicar(bd):
         50,
         False,
     )
+
+
+def test_migracion_10_liga_sin_fijar_hasta_la_primera_recogida(tmp_path, monkeypatch):
+    ruta = tmp_path / "mister.db"
+    monkeypatch.setattr(database, "MIGRACIONES", MIGRACIONES[:9])
+    with BaseDatos(ruta) as bd:
+        assert bd.version == 9
+    monkeypatch.undo()
+    with BaseDatos(ruta) as bd:
+        assert bd.version == len(MIGRACIONES)
+        assert bd.liga() is None
+        assert bd.mi_manager_guardado() is None
+        ahora = datetime(2026, 11, 6, 9, tzinfo=UTC)
+        bd.fijar_liga(800001, 900001, ahora)
+        bd.fijar_liga(800002, 900050, ahora)  # una sola fila: se sustituye
+        assert bd.liga() == {
+            "id_community": 800002,
+            "manager_id": 900050,
+            "desde": ahora,
+        }
+        assert bd._con.execute("SELECT COUNT(*) FROM liga").fetchone()[0] == 1
