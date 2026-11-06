@@ -1,3 +1,4 @@
+import gzip
 import sqlite3
 from datetime import date, timedelta
 
@@ -10,16 +11,37 @@ HOY = date(2026, 11, 6)  # viernes
 CONFIG = {"copias": {"carpeta": "copias", "diarias": 7, "semanales": 4}}
 
 
-def test_la_copia_es_una_bd_completa_y_sana(tmp_path):
+def _descomprimir(ruta, destino):
+    with gzip.open(ruta, "rb") as g:
+        destino.write_bytes(g.read())
+    return destino
+
+
+def test_la_copia_es_una_bd_completa_sana_y_comprimida(tmp_path):
     with BaseDatos(tmp_path / "mister.db") as bd:
         bd._con.execute("INSERT INTO managers VALUES (1, 'Yo', 1, 1, '2026-11-06')")
         bd._con.commit()
         ruta = copias.hacer_copia(bd, tmp_path / "copias", HOY)
-    assert ruta.name == "mister-2026-11-06.db"
-    con = sqlite3.connect(ruta)
+    assert ruta.name == "mister-2026-11-06.db.gz"
+    assert ruta.stat().st_size < (tmp_path / "mister.db").stat().st_size
+    con = sqlite3.connect(_descomprimir(ruta, tmp_path / "recuperada.db"))
     assert con.execute("SELECT nombre FROM managers").fetchone() == ("Yo",)
     assert con.execute("PRAGMA quick_check").fetchone() == ("ok",)
     con.close()
+
+
+def test_las_copias_sin_comprimir_de_antes_se_reconocen_y_se_sustituyen(tmp_path):
+    carpeta = tmp_path / "copias"
+    carpeta.mkdir()
+    (carpeta / "mister-2026-11-01.db").write_bytes(b"x")  # de otro día: la rotará
+    (carpeta / "mister-2026-11-06.db").write_bytes(b"x")  # de hoy: la sustituye
+    with BaseDatos(tmp_path / "mister.db") as bd:
+        copias.hacer_copia(bd, carpeta, HOY)
+    assert {r.name for r in copias.copias(carpeta).values()} == {
+        "mister-2026-11-01.db",
+        "mister-2026-11-06.db.gz",
+    }
+    assert not (carpeta / "mister-2026-11-06.db").exists()
 
 
 def test_una_copia_defectuosa_no_sustituye_a_la_buena(tmp_path, monkeypatch):

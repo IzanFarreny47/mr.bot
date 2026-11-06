@@ -1,16 +1,20 @@
 """Copias de seguridad de la BD (hoja de ruta tras la Fase 7). El histórico no se
 puede recuperar: Mister solo guarda un año de valores y un mes de feed.
 
-Una copia al día en `DATA_DIR/<copias.carpeta>` (`mister-AAAA-MM-DD.db`), hecha en
-caliente y comprobada (`PRAGMA quick_check`). Se guardan las `copias.diarias` más
-recientes y, de las `copias.semanales` semanas anteriores, la última de cada una.
-Por ahora en local; una copia fuera del equipo, más adelante.
+Una copia al día en `DATA_DIR/<copias.carpeta>` (`mister-AAAA-MM-DD.db.gz`), hecha
+en caliente, comprobada (`PRAGMA quick_check`) y comprimida con gzip (unas 6 veces
+menos). Cada copia se basta sola: para recuperarla, `python -m gzip -d <copia>` (en
+cualquier sistema) y ponerla en lugar de `mister.db` con el bot parado. Se guardan
+las `copias.diarias` más recientes y, de las `copias.semanales` semanas anteriores,
+la última de cada una. Por ahora en local; una copia fuera del equipo, más adelante.
 """
 
 from __future__ import annotations
 
+import gzip
 import logging
 import re
+import shutil
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
@@ -21,7 +25,11 @@ from core.tiempo import dia_madrid
 
 log = logging.getLogger(__name__)
 
-_NOMBRE = re.compile(r"^mister-(\d{4}-\d{2}-\d{2})\.db$")
+# También las de antes de comprimirlas (`.db`), para que la rotación las acabe borrando.
+_NOMBRE = re.compile(r"^mister-(\d{4}-\d{2}-\d{2})\.db(\.gz)?$")
+_NIVEL_GZIP = (
+    6  # el 9 apenas comprime más y tarda cuatro veces más (importa en el móvil)
+)
 
 
 class CopiaDefectuosa(Exception):
@@ -29,7 +37,7 @@ class CopiaDefectuosa(Exception):
 
 
 def nombre(dia: date) -> str:
-    return f"mister-{dia.isoformat()}.db"
+    return f"mister-{dia.isoformat()}.db.gz"
 
 
 def copias(carpeta: Path) -> dict[date, Path]:
@@ -37,8 +45,8 @@ def copias(carpeta: Path) -> dict[date, Path]:
     se toca)."""
     if not carpeta.exists():
         return {}
-    encontradas = {}
-    for ruta in carpeta.iterdir():
+    encontradas: dict[date, Path] = {}
+    for ruta in sorted(carpeta.iterdir()):  # `.db.gz` va detrás de `.db`: gana
         coincide = _NOMBRE.match(ruta.name)
         if coincide and ruta.is_file():
             encontradas[date.fromisoformat(coincide[1])] = ruta
@@ -46,10 +54,11 @@ def copias(carpeta: Path) -> dict[date, Path]:
 
 
 def hacer_copia(bd: BaseDatos, carpeta: Path, dia: date) -> Path:
-    """Copia de hoy (sustituye a la de hoy si ya había una) y comprobada."""
+    """Copia de hoy (sustituye a la de hoy si ya había una), comprobada y comprimida."""
     carpeta.mkdir(parents=True, exist_ok=True)
     destino = carpeta / nombre(dia)
-    temporal = destino.with_suffix(".db.tmp")
+    temporal = carpeta / f"mister-{dia.isoformat()}.db.tmp"
+    comprimida = carpeta / f"{destino.name}.tmp"
     temporal.unlink(missing_ok=True)
     bd.copiar_a(temporal)
     try:
@@ -59,7 +68,18 @@ def hacer_copia(bd: BaseDatos, carpeta: Path, dia: date) -> Path:
     if resultado != "ok":
         temporal.unlink(missing_ok=True)
         raise CopiaDefectuosa(f"la copia no pasa la comprobación: {resultado}")
-    temporal.replace(destino)  # solo se sustituye la anterior si la nueva está bien
+    try:
+        with (
+            temporal.open("rb") as f,
+            gzip.open(comprimida, "wb", compresslevel=_NIVEL_GZIP) as g,
+        ):
+            shutil.copyfileobj(f, g)
+        comprimida.replace(destino)  # solo sustituye a la anterior si todo ha ido bien
+    finally:
+        temporal.unlink(missing_ok=True)
+        comprimida.unlink(missing_ok=True)
+    # La de hoy sin comprimir (de antes de comprimir las copias), si la hubiera.
+    (carpeta / f"mister-{dia.isoformat()}.db").unlink(missing_ok=True)
     return destino
 
 
