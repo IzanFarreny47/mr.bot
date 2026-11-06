@@ -1092,3 +1092,35 @@ def test_valores_cambiados_compara_con_la_ultima_lectura_aunque_no_sea_ayer(bd):
     # Sin cambio respecto a la última lectura: aún no ha actualizado.
     leer(7, 1_100_000)
     assert bd.valores_cambiados(date(2026, 11, 7)) == 0
+
+
+def test_migracion_9_anade_las_columnas_de_la_evaluacion(bd):
+    columnas = {
+        f[1] for f in bd._con.execute("PRAGMA table_info(resultado_recomendaciones)")
+    }
+    assert {"delta_valor_1d", "delta_valor_3d", "ganaria", "evaluado_en"} <= columnas
+
+
+def test_los_resultados_se_rehacen_sin_duplicar(bd):
+    from logic.evaluacion import ResultadoRecomendacion
+
+    bd._con.execute(
+        "INSERT INTO recomendaciones (id, fecha, tipo, jugador_id, accion, importe, "
+        "score, explicacion_json, inputs_json) VALUES (1, '2026-11-02', 'puja', 7, "
+        "'pujar', 1000000, 1.0, '[]', ?)",
+        (json.dumps({"fecha_corte": "2026-11-02T07:00:00+00:00"}),),
+    )
+    (r,) = bd.recomendaciones_desde(date(2026, 11, 1))
+    assert r["fecha_corte"] == datetime(2026, 11, 2, 7, tzinfo=UTC)
+    momento = datetime(2026, 11, 3, tzinfo=UTC)
+    bd.guardar_resultados([ResultadoRecomendacion(1, seguida=None)], momento)
+    bd.guardar_resultados(
+        [ResultadoRecomendacion(1, seguida=True, delta_valor_1d=50, ganaria=False)],
+        momento,
+    )
+    (fila,) = bd.resultados_desde(date(2026, 11, 1))
+    assert (fila["seguida"], fila["delta_valor_1d"], fila["ganaria"]) == (
+        True,
+        50,
+        False,
+    )

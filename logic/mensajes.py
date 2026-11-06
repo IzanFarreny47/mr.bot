@@ -10,11 +10,13 @@ plegables, que `trocear` nunca parte."""
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from html import escape
 from typing import Any
 
 from core.notifier import Aviso
 from core.tiempo import MADRID
+from logic.evaluacion import NOMBRES
 from logic.formato import coma, corto, mult, pct
 from logic.recommender import ResultadoMotor
 from logic.tipos import Recomendacion
@@ -155,19 +157,25 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
     maximo = config["notificaciones"]["max_pujas"]
     pujas = _de_tipo(resultado, "puja")
     filas = []
+    umbral = config["mercado"]["umbral_revalorizacion"]
     for r in pujas[:maximo]:
         d = r.detalle
         opcional = " · opcional" if d["clasificacion"] != "clara" else ""
+        # Comprar a uno que va a la baja puede tener sentido (puntos, quitárselo a
+        # un rival), pero tiene que verse.
+        baja = d.get("cambio_7d", 0.0) <= -umbral
         filas.append(
             f"<b>{corto(r.importe, exacto=True)}</b> ➜ {_nombre(d['nombre'])} "
-            f"<i>{d['posicion']}</i>{opcional}"
+            f"<i>{d['posicion']}</i>{opcional}{' 🔻' if baja else ''}"
         )
         motivo = _motivo(r)
+        aviso = f". Ojo: se espera que baje un {pct(-d['cambio_7d'])}" if baja else ""
         _porque(
             porques,
             d["nombre"],
             f"sale por {corto(d['precio_salida'])}, la ganas al {pct(d['p_ganar'])}"
-            + (f". {motivo}" if motivo else ""),
+            + (f". {motivo}" if motivo else "")
+            + aviso,
         )
     if len(pujas) > maximo:
         filas.append(f"<i>… y {len(pujas) - maximo} más, menos claras</i>")
@@ -324,6 +332,60 @@ def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
         f"⚠️ <b>Error del bot</b> en <code>{e(orden)}</code>\n{e(texto)}",
         texto if firma is None else firma,
     )
+
+
+def semanal(
+    hoy: dict | None,
+    hace_una_semana: dict | None,
+    evaluacion: dict[str, dict],
+    ahora: datetime,
+    dias_evaluacion: int,
+) -> str:
+    """📈 El resumen de la semana (Fase 7): cómo voy en la liga y cómo les ha ido a
+    las recomendaciones, se siguieran o no. `hoy` y `hace_una_semana` como los da
+    `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`."""
+    momento = ahora.astimezone(MADRID)
+    lineas = [f"📈 <b>SEMANA · {_DIAS[momento.weekday()]} {momento:%d/%m}</b>"]
+    if hoy is not None:
+        liga = f"🏆 {hoy['posicion']}.º · {hoy['puntos']} pts"
+        if hace_una_semana is not None:
+            liga += f" ({hoy['puntos'] - hace_una_semana['puntos']:+d} esta semana)"
+        distancia = hoy["lider"] - hoy["puntos"]
+        liga += " · eres líder" if distancia <= 0 else f" · líder a {distancia}"
+        lineas.append(liga)
+        patrimonio = _patrimonio(hoy)
+        if patrimonio is not None:
+            fila = f"💼 Patrimonio {corto(patrimonio)}"
+            antes = _patrimonio(hace_una_semana) if hace_una_semana else None
+            if antes is not None:
+                cambio = patrimonio - antes
+                fila += f" ({'+' if cambio >= 0 else '-'}{corto(abs(cambio))})"
+            lineas.append(fila)
+    lineas += ["", _titulo("🎯", "RECOMENDACIONES")]
+    lineas.append(
+        f"<i>Las de los últimos {dias_evaluacion} días, las siguieras o no</i>"
+    )
+    if not evaluacion:
+        lineas.append("Aún no hay recomendaciones con resultado")
+    for tipo, r in evaluacion.items():
+        partes = [f"<b>{NOMBRES.get(tipo, e(tipo))}</b> {r['total']}"]
+        if r["sabidas_si_seguidas"]:
+            partes.append(f"seguiste {r['seguidas']}/{r['sabidas_si_seguidas']}")
+        if r["pujas_resueltas"]:
+            partes.append(f"ganabas {r['ganarian']}/{r['pujas_resueltas']}")
+        if r["delta_7d_medio"] is not None:
+            cambio = r["delta_7d_medio"]
+            partes.append(
+                f"valor a 7 días {'+' if cambio >= 0 else '-'}{corto(abs(cambio))}"
+            )
+        lineas.append(" · ".join(partes))
+    return "\n".join(lineas)
+
+
+def _patrimonio(foto: dict) -> int | None:
+    if foto.get("valor_equipo") is None or foto.get("saldo") is None:
+        return None
+    return foto["valor_equipo"] + foto["saldo"]
 
 
 def prueba() -> str:

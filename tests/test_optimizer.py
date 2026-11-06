@@ -42,9 +42,9 @@ def plantilla(cambios=None):
     return list(jugadores.values())
 
 
-def pred(pct_1d, valor=0):
+def pred(pct_1d, valor=0, pct_7d=0.0):
     return PrediccionValor(
-        1, valor, pct_1d, 0.0, 0, 0, "estancado", False, False, 1, ()
+        1, valor, pct_1d, pct_7d, 0, 0, "estancado", False, False, 1, ()
     )
 
 
@@ -70,10 +70,10 @@ def test_multiplicador_capitan_por_tramos(valor, esperado):
     assert multiplicador_capitan(valor, CONFIG) == esperado
 
 
-def test_valor_inicio_estimado_proyecta_con_amortiguacion():
-    # 2 días: 1 000 000 × (1 + 0,02) × (1 + 0,02 × 0,85)
-    estimado = valor_inicio_estimado(1_000_000, pred(0.02), 2, CONFIG)
-    assert estimado == round(1_000_000 * 1.02 * 1.017)
+def test_valor_inicio_estimado_con_la_prediccion_de_esos_dias():
+    # 3 días: entre el 2 % de 1 día y el 8 % de 7, en línea recta: 2 % + 6 % × 2/6
+    estimado = valor_inicio_estimado(1_000_000, pred(0.02, pct_7d=0.08), 3, CONFIG)
+    assert estimado == 1_040_000
     assert valor_inicio_estimado(1_000_000, pred(0.02), 0, CONFIG) == 1_000_000
 
 

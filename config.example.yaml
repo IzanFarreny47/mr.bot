@@ -113,7 +113,7 @@ mercado:
   sobrepago_rival_por_defecto: 0.08
   top_n_informe: 8             # ofertas "no" que se muestran como contexto en el informe
   dispersion_pujas_rivales: 0.10   # σ (log) de la puja rival sin datos (previo de M5 y modelo provisional)
-  p_sin_pujas: 0.25                # prob. de que ningún rival puje (solo el modelo provisional, sin rivales conocidos)
+  p_sin_pujas: 0.86                # prob. de que ningún rival puje (solo el modelo provisional, sin rivales conocidos; calibrado el 2026-11-06)
   paso_puja: 10000                 # pujas en múltiplos de 10.000 €
   financiar:                       # pujas que se pagan vendiendo antes de la jornada
     activo: true
@@ -133,7 +133,11 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   franjas_valor: [1000000, 5000000, 15000000]   # límites de franja de precio (vacío = sin franjas)
   dias_actividad: 21           # ventana de la actividad (compras por semana)
   necesidad_base: 0.2          # necesidad de cualquier posición aunque la tenga cubierta
-  q_base: 0.35                 # prob. de que un rival medio puje por un jugador cualquiera
+  # Prob. de que un rival medio puje por un jugador, por franja de franjas_valor. Calibrado
+  # el 2026-11-06 con `python main.py calibrar` (198 ofertas, 27-oct a 4-nov): en esta liga
+  # casi nadie puja por los baratos (compran el 4 % de los de < 1M, el 18 % de 1-5M y el
+  # 34 % de 5-15M; el 0,35 anterior predecía el 85 %). Sin ofertas ≥ 15M aún: la de 5-15M.
+  q_base: [0.008, 0.043, 0.093, 0.093]
   q_max: 0.9
   peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
   distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
@@ -170,18 +174,42 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
-  # a, b, c y el efecto de la jornada: calibrados el 2026-10-27 con el histórico de valores
-  # (oct 2025 – oct 2026, 138k días-jugador) por mínimos cuadrados. R² = 0,05: el valor diario
-  # es muy ruidoso; M3 sirve para tendencias y señales, no para el céntimo de mañana.
-  peso_ayer: -0.26             # a: el salto de ayer se corrige en parte (calibrado)
-  peso_media_3d: 0.46          # b: la tendencia de 3 días sí continúa (calibrado)
-  peso_sorpresa: 0.0022        # c: +0,22 % por punto sobre lo esperado (calibrado)
+  # Inercia: modelo lineal con pesos a 1 y a 7 días (logic/market_trend.py, VARIABLES).
+  # Calibrados el 2026-11-06 con `python main.py calibrar` (valores del 3-nov-2025 al
+  # 5-nov-2026, validación mes a mes sin mezclar pasado y futuro). Frente al M3 anterior
+  # (a = -0,26 por el salto de ayer, que esperaba un rebote): a 7 días acierta la dirección
+  # el 82,4 % (antes 78,6 %), error medio 10,4 pp (antes 14,9), R² 0,47 (antes 0,14).
+  # La inercia es fuerte y mayor al bajar (d1 + d1_sube); los volátiles tienden a bajar.
+  pesos_1d:
+    d1: 0.3766
+    d3: 0.1864
+    d7: 0.0453
+    d1_sube: -0.5634
+    racha: 0.0035
+    volatilidad: -0.6017
+    dist_max: 0.0185
+    dist_min: 0.0
+    constante: 0.0038
+  pesos_7d:
+    d1: 0.8147
+    d3: 0.6183
+    d7: 0.2391
+    d1_sube: -0.6833
+    racha: 0.0458
+    volatilidad: -1.7230
+    dist_max: 0.0689
+    dist_min: -0.0001
+    constante: -0.0043
+  # Sorpresa de la jornada: a 0 desde el 2026-11-06. Se calibró junto al M3 anterior (que
+  # esperaba un rebote); con la inercia nueva, que ya recoge la subida de después de la
+  # jornada, sumarla la contaría dos veces. Pendiente: calibrarla junto a la inercia.
+  peso_sorpresa: 0.0           # c: fracción por punto sobre lo esperado (antes 0,0022)
   peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
   peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
   dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)
   decae_efecto_jornada: 0.9    # el efecto de la sorpresa se multiplica por esto cada día (calibrado)
-  amortiguacion: 0.85          # las rachas se frenan: cada día vale esto × el anterior
   max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
+  max_pct_7d: 0.5              # tope de la variación a 7 días predicha (fracción)
   techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo
   suelo_dist_min: 0.05         # "suelo probable": a menos de esta fracción del mínimo
   volatilidad_ref: 0.02        # volatilidad a la que la confianza baja a la mitad
@@ -205,6 +233,9 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   informe_reintento_min: 30           # si Mister aún no ha actualizado los valores de hoy, se reintenta...
   informe_reintentos: 4               # ...hasta estas veces; después se manda con los de ayer
   vigilar: ["13:00", "17:15", "21:00"]  # recogida ligera; solo avisa si hay algo urgente nuevo (17:15: tras el mercado)
+  informe_semanal_dia: 0              # 📈 resumen de la semana: 0 = lunes ... 6 = domingo
+  informe_semanal_hora: "09:00"
+  informe_semanal_dias_evaluacion: 14 # recomendaciones que resume (las de 7 días aún no tienen el valor a 7 días)
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
   reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva

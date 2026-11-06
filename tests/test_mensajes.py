@@ -190,3 +190,47 @@ def test_la_venta_para_pagar_las_pujas_va_en_ventas_y_no_suena():
     assert "URGENTE" not in texto
     (saldo,) = [a for a in mensajes.avisos(r) if a.clave == "saldo"]
     assert saldo.firma is None
+
+
+def test_la_puja_por_uno_que_baja_lleva_aviso():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    pujas = [
+        replace(x, detalle={**x.detalle, "cambio_7d": -0.2}) if x.tipo == "puja" else x
+        for x in r.recomendaciones
+    ]
+    texto = mensajes.informe(replace(r, recomendaciones=tuple(pujas)), CONFIG)
+    assert "➜ Fichable <i>DEL</i>" in texto and " 🔻" in texto
+    assert "Ojo: se espera que baje un 20 %" in texto
+
+
+def test_el_semanal_dice_como_voy_y_como_han_ido_las_recomendaciones():
+    from datetime import UTC
+    from datetime import datetime as dt
+
+    hoy = {
+        "posicion": 3,
+        "puntos": 574,
+        "lider": 586,
+        "valor_equipo": 40_000_000,
+        "saldo": 2_000_000,
+    }
+    antes = {**hoy, "puntos": 540, "valor_equipo": 38_500_000}
+    evaluacion = {
+        "puja": {
+            "total": 12,
+            "con_valor_7d": 5,
+            "delta_7d_medio": -51_000,
+            "seguidas": 1,
+            "sabidas_si_seguidas": 9,
+            "ganarian": 8,
+            "pujas_resueltas": 9,
+        },
+    }
+    texto = mensajes.semanal(hoy, antes, evaluacion, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
+    assert texto.startswith("📈 <b>SEMANA · LUN 09/11</b>")
+    assert "🏆 3.º · 574 pts (+34 esta semana) · líder a 12" in texto
+    assert "💼 Patrimonio 42M (+1,5M)" in texto
+    assert "<b>Pujas</b> 12 · seguiste 1/9 · ganabas 8/9 · valor a 7 días -51k" in texto
+    # Sin datos de hace una semana ni recomendaciones, no se rompe.
+    vacio = mensajes.semanal(hoy, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
+    assert "Aún no hay recomendaciones con resultado" in vacio

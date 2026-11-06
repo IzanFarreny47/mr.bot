@@ -6,7 +6,7 @@ import pytest
 
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
-from logic.market_trend import predecir, predecir_todos
+from logic.market_trend import pct_en_dias, predecir, predecir_todos, variables_valor
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE, contexto, features_jugador
 
@@ -43,16 +43,16 @@ def _disp(p_titular):
 
 def test_inercia_pura():
     p = _predecir(_j(delta_pct_1d=0.02, delta_pct_3d=0.03))
-    # 0,5 × 0,02 + 0,3 × (0,03 / 3)
+    # 0,5 × 0,02 + 0,1 × 0,03
     assert p.pct_1d == pytest.approx(0.013)
     assert p.delta_1d == 130_000
-    assert "Inercia: subió un 2,0 % ayer" in p.factores[0].descripcion
+    assert "Tendencia: en verde hoy (+2,0 %)" in p.factores[0].descripcion
 
 
 def test_inercia_negativa():
     p = _predecir(_j(delta_pct_1d=-0.02, delta_pct_3d=0.0))
     assert p.pct_1d == pytest.approx(-0.01)
-    assert "bajó un 2,0 % ayer" in p.factores[0].descripcion
+    assert "en rojo hoy (-2,0 %)" in p.factores[0].descripcion
 
 
 def test_sorpresa_positiva_con_decaimiento():
@@ -119,11 +119,48 @@ def test_clip_a_max_pct_dia():
     assert p.pct_1d == pytest.approx(-0.15)
 
 
-def test_pct_7d_es_la_suma_geometrica():
-    p = _predecir(_j(delta_pct_1d=0.02))
-    r = 0.85
-    assert p.pct_7d == pytest.approx(0.01 * (1 - r**7) / (1 - r))
+def test_pct_7d_tiene_sus_propios_pesos():
+    p = _predecir(_j(delta_pct_1d=0.02, delta_pct_3d=0.04))
+    # 2 × 0,02 + 0,5 × 0,04
+    assert p.pct_7d == pytest.approx(0.06)
     assert p.delta_7d == round(10_000_000 * p.pct_7d)
+
+
+def test_pct_7d_acotado():
+    assert _predecir(_j(delta_pct_1d=0.9)).pct_7d == pytest.approx(0.5)
+
+
+def test_bajar_pesa_mas_que_subir():
+    config = deepcopy(CONFIG)
+    config["tendencia_valor"]["pesos_7d"]["d1_sube"] = -1.5
+    sube = _predecir(_j(delta_pct_1d=0.02), config=config).pct_7d
+    baja = _predecir(_j(delta_pct_1d=-0.02), config=config).pct_7d
+    assert (sube, baja) == (pytest.approx(0.01), pytest.approx(-0.04))
+
+
+def test_variables_valor():
+    x = variables_valor(-0.02, -0.05, None, -14, 0.03, 0.2, 6_000_000, 5_000_000)
+    assert x == pytest.approx(
+        {
+            "d1": -0.02,
+            "d3": -0.05,
+            "d7": 0.0,
+            "d1_sube": 0.0,
+            "racha": -1.0,  # acotada a 10 días
+            "volatilidad": 0.03,
+            "dist_max": 0.2,
+            "dist_min": 0.2,
+        }
+    )
+
+
+def test_pct_en_dias_va_de_1_a_7_en_linea_recta():
+    p = _predecir(_j(delta_pct_1d=0.02, delta_pct_3d=0.04))  # 1,3 % y 6 %
+    assert pct_en_dias(p, 0) == 0.0
+    assert pct_en_dias(p, 1) == pytest.approx(p.pct_1d)
+    assert pct_en_dias(p, 4) == pytest.approx(p.pct_1d + (p.pct_7d - p.pct_1d) / 2)
+    assert pct_en_dias(p, 7) == pytest.approx(p.pct_7d)
+    assert pct_en_dias(p, 12) == pytest.approx(p.pct_7d)
 
 
 @pytest.mark.parametrize(
@@ -191,7 +228,7 @@ def test_sin_valor():
 
 def test_los_parametros_salen_de_config():
     config = deepcopy(CONFIG)
-    config["tendencia_valor"]["peso_ayer"] = 1.0
+    config["tendencia_valor"]["pesos_1d"]["d1"] = 1.0
     config["tendencia_valor"]["max_pct_dia"] = 0.015
     p = _predecir(_j(delta_pct_1d=0.02), config=config)
     assert p.pct_1d == pytest.approx(0.015)

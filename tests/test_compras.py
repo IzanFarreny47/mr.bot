@@ -502,3 +502,16 @@ def test_lambda_sale_de_config():
     )
     (p,) = r.pujas
     assert p.detalle["recorte_riesgo"] == pytest.approx(0.3)
+
+
+def test_si_va_a_la_baja_se_dice_siempre_aunque_pese_poco():
+    # Delantero muy bueno (entra en el once) que baja un 10 %: no es de los motivos
+    # principales, pero tiene que verse.
+    p = delantero(20, ep=9.0, valor=3_000_000, delta_7d=-300_000)
+    c = _evaluar(p, features_jugador(jugador_id=20, posicion="DEL"))
+    assert c.cambio_7d == pytest.approx(-0.1)
+    assert c.factores[-1].descripcion == "Ojo: se espera que baje un 10 % esta semana"
+    sube = _evaluar(
+        replace(p, delta_7d=300_000), features_jugador(jugador_id=20, posicion="DEL")
+    )
+    assert not any("Ojo" in f.descripcion for f in sube.factores)

@@ -779,3 +779,16 @@ def test_los_parametros_de_suavizado_y_defecto_salen_de_config():
     plantilla = ("POR", "DEF", "MED", "DEL")
     cubierto = modelo_de(plantillas={1: plantilla}, config=minimos)
     assert cubierto.perfiles[1].necesidades == BASE
+
+
+def test_q_base_por_franja_de_valor():
+    config = deepcopy(CONFIG)
+    config["rivales"]["franjas_valor"] = [1_000_000, 5_000_000]
+    config["rivales"]["q_base"] = [0.01, 0.05, 0.1]
+    m = modelo(perfil(1, necesidades=DEL))
+    p = m.perfiles[1]
+    assert probabilidad_puja(p, "DEL", m, config, 500_000) == pytest.approx(0.01)
+    assert probabilidad_puja(p, "DEL", m, config, 3_000_000) == pytest.approx(0.05)
+    assert probabilidad_puja(p, "DEL", m, config, 20_000_000) == pytest.approx(0.1)
+    # Sin valor de referencia, la franja más baja.
+    assert probabilidad_puja(p, "DEL", m, config) == pytest.approx(0.01)

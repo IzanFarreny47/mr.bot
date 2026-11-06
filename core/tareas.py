@@ -11,6 +11,8 @@ analiza y se avisa por Telegram.
   nuevo.
 - `prejornada`: recogida ligera e informe ⏱️ PREJORNADA (siempre); guarda su firma
   (once, capitán y avisos urgentes).
+- `semanal`: 📈 cómo voy en la liga y cómo les ha ido a las recomendaciones de las
+  últimas semanas (sin pedir nada a Mister: los datos son los del informe diario).
 - `prejornada_cambios`: lo mismo, pero solo se manda (🔄 CAMBIOS, con sonido) si la
   firma ha cambiado desde la prejornada. Espera a que la prejornada esté hecha: sin
   ella no hay con qué comparar y se mandaría dos veces lo mismo.
@@ -38,10 +40,13 @@ from typing import Any
 from core import scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
+from core.evaluacion import evaluar_recomendaciones
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
+from core.tiempo import dia_madrid
 from logic import mensajes
+from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
 from logic.recommender import ResultadoMotor, ejecutar_motor
 
@@ -211,9 +216,19 @@ def _informe(tarea: Tarea, e: Entorno) -> str:
             raise Reintentar("Mister aún no ha actualizado los valores de hoy", espera)
         log.warning("Mister no ha actualizado los valores: informe con los de ayer")
     recoger_registrado(e, "informe", ligero=False)
+    _evaluar(e)
     resultado = recomendar(e.config, e.bd, e.ahora())
     enviar_telegram(resultado, e.config, e.bd, e.notifier)
     return "enviado"
+
+
+def _evaluar(e: Entorno) -> None:
+    """El resultado de las recomendaciones de los últimos días, con los datos que
+    acaba de traer el informe. Un fallo aquí no puede dejar sin informe."""
+    try:
+        evaluar_recomendaciones(e.bd, e.ahora())
+    except Exception:
+        log.exception("No se han podido evaluar las recomendaciones")
 
 
 def _vigilar(tarea: Tarea, e: Entorno) -> str:
@@ -259,11 +274,30 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
     return "enviado"
 
 
+def _semanal(tarea: Tarea, e: Entorno) -> str:
+    ahora = e.ahora()
+    _evaluar(e)
+    dias = e.config["horarios"]["informe_semanal_dias_evaluacion"]
+    evaluacion = resumen_evaluacion(
+        e.bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
+    )
+    texto = mensajes.semanal(
+        e.bd.foto_liga(ahora),
+        e.bd.foto_liga(ahora - timedelta(days=7)),
+        evaluacion,
+        ahora,
+        dias,
+    )
+    e.notifier.enviar(texto, urgente=False)
+    return "enviado"
+
+
 _TAREAS: dict[str, Callable[[Tarea, Entorno], str]] = {
     "informe": _informe,
     "vigilar": _vigilar,
     "prejornada": _prejornada,
     "prejornada_cambios": _prejornada_cambios,
+    "semanal": _semanal,
 }
 
 
@@ -317,7 +351,7 @@ def hacer_pendientes(
     reintentan hasta esa hora (las rellena con las que hay que reintentar)."""
     no_antes = {} if no_antes is None else no_antes
     ahora = e.ahora()
-    hechas = e.bd.tareas_hechas(ahora - timedelta(days=3))
+    hechas = e.bd.tareas_hechas(ahora - scheduler.VENTANA_PENDIENTES)
     tareas = scheduler.pendientes(ahora, jornadas_conocidas(e.bd), hechas, e.config)
     claves = {t.clave for t in tareas}
     resultado: list[tuple[Tarea, str]] = []

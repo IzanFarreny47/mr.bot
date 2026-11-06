@@ -87,6 +87,7 @@ def test_al_encender_se_hace_lo_que_aun_sirve_y_de_cada_tipo_solo_lo_ultimo():
     ahora = utc(2026, 10, 28, 13)
     tareas = pendientes(ahora, [], set(), CONFIG)
     assert [t.clave for t in tareas] == [
+        "semanal:2026-10-26",  # el del lunes sirve toda la semana
         "informe:2026-10-28",
         "vigilar:2026-10-28T12:00+00:00",
     ]
@@ -94,7 +95,11 @@ def test_al_encender_se_hace_lo_que_aun_sirve_y_de_cada_tipo_solo_lo_ultimo():
 
 def test_lo_hecho_no_se_repite():
     ahora = utc(2026, 10, 28, 13)
-    hechas = {"informe:2026-10-28", "vigilar:2026-10-28T12:00+00:00"}
+    hechas = {
+        "semanal:2026-10-26",
+        "informe:2026-10-28",
+        "vigilar:2026-10-28T12:00+00:00",
+    }
     assert pendientes(ahora, [], hechas, CONFIG) == []
 
 
@@ -118,4 +123,14 @@ def test_los_tipos_estan_todos():
         "vigilar",
         "prejornada",
         "prejornada_cambios",
+        "semanal",
     }
+
+
+def test_el_semanal_es_los_lunes_a_las_9_y_sirve_una_semana():
+    # Del miércoles 28-oct al miércoles 4-nov: un solo lunes, el 2-nov (CET).
+    tareas = tareas_entre(utc(2026, 10, 28), utc(2026, 11, 4), [], CONFIG)
+    (semanal,) = de_tipo(tareas, "semanal")
+    assert semanal.clave == "semanal:2026-11-02"
+    assert semanal.momento == utc(2026, 11, 2, 8)
+    assert semanal.caduca == utc(2026, 11, 9, 8)

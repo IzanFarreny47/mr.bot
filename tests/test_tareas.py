@@ -105,6 +105,14 @@ class Mundo:
 
 @pytest.fixture
 def mundo(monkeypatch, bd):
+    # El semanal del lunes anterior, ya hecho: los tests van de las demás tareas.
+    bd.marcar_tarea(
+        "semanal:2026-10-26",
+        "semanal",
+        datetime(2026, 10, 26, 8, tzinfo=UTC),
+        datetime(2026, 10, 26, 8, tzinfo=UTC),
+        "enviado",
+    )
     return Mundo(monkeypatch, bd)
 
 
@@ -374,3 +382,27 @@ def test_los_reintentos_se_guardan_entre_vueltas(tmp_path):
     assert tareas.cargar_reintentos(ruta) == {}
     ruta.write_text('{"vigilar:x": null}', encoding="utf-8")
     assert tareas.cargar_reintentos(ruta) == {}
+
+
+def test_el_informe_evalua_y_un_fallo_al_evaluar_no_lo_para(mundo, monkeypatch):
+    evaluadas = []
+    monkeypatch.setattr(
+        tareas, "evaluar_recomendaciones", lambda bd, ahora: evaluadas.append(ahora)
+    )
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert evaluadas == [AHORA]
+
+    def rota(bd, ahora):
+        raise ValueError("dato raro")
+
+    monkeypatch.setattr(tareas, "evaluar_recomendaciones", rota)
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+
+
+def test_el_semanal_manda_el_resumen_sin_sonido(mundo, monkeypatch):
+    monkeypatch.setattr(tareas, "evaluar_recomendaciones", lambda bd, ahora: None)
+    semanal = Tarea("semanal:x", "semanal", AHORA, AHORA + timedelta(days=7))
+    assert ejecutar(semanal, mundo.e) == "enviado"
+    ((texto, urgente),) = mundo.notifier.enviados
+    assert texto.startswith("📈 <b>SEMANA") and urgente is False
+    assert mundo.recogidas == []  # no pide nada a Mister

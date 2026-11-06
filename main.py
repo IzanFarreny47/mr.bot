@@ -6,6 +6,9 @@
 - `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
 - `vender <importe>`: plan de venta para llegar a un saldo.
 - `rivales`: ficha de cada rival (sobreprecio, actividad y necesidades).
+- `evaluar`: resultado real de las recomendaciones de los últimos días (sin red).
+- `calibrar`: backtesting de M1-M2 (juega, puntos), M3 (valor) y M5 (pujas rivales)
+  con lo guardado y los parámetros que propone (sin red; cambiarlos es a mano).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
 - `servicio`: se queda corriendo y hace cada tarea a su hora."""
@@ -27,6 +30,7 @@ from dotenv import load_dotenv
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
+from core.evaluacion import DIAS_EVALUACION, evaluar_recomendaciones
 from core.notifier import ErrorTelegram, Notifier
 from core.paths import RAIZ, data_dir, ruta_bd
 from core.recogida import backfill, recoger
@@ -46,6 +50,9 @@ from core.tareas import (
     servicio,
 )
 from core.tareas import avisar_error as _avisar_error
+from core.tiempo import dia_madrid
+from logic.evaluacion import NOMBRES as NOMBRES_EVALUACION
+from logic.evaluacion import resumen as resumen_evaluacion
 from logic.features import cargar_datos, cargar_situacion
 from logic.formato import coma, euros, mult, pct
 from logic.recommender import ResultadoMotor
@@ -397,6 +404,120 @@ def rivales(config: dict, bd: BaseDatos, ahora: datetime) -> ModeloRivales:
     return construir_modelo(datos, situacion, config, ahora)
 
 
+def _evaluar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
+    evaluar_recomendaciones(bd, ahora)
+    desde = dia_madrid(ahora) - timedelta(days=DIAS_EVALUACION)
+    return resumen_evaluacion(bd.resultados_desde(desde))
+
+
+def texto_evaluacion(resumen: dict) -> str:
+    """Cómo les ha ido a las recomendaciones, se siguieran o no."""
+    if not resumen:
+        return "Aún no hay recomendaciones que evaluar"
+    lineas = [f"Recomendaciones de los últimos {DIAS_EVALUACION} días:"]
+    for tipo, r in resumen.items():
+        lineas.append(f"\n{NOMBRES_EVALUACION.get(tipo, tipo)}: {r['total']}")
+        if r["sabidas_si_seguidas"]:
+            lineas.append(
+                f"  Seguidas: {r['seguidas']} de {r['sabidas_si_seguidas']} "
+                "que ya se pueden comprobar"
+            )
+        if r["delta_7d_medio"] is not None:
+            lineas.append(
+                f"  Valor a 7 días: {euros(r['delta_7d_medio'])} de media "
+                f"({r['con_valor_7d']} con dato)"
+            )
+        if r["pujas_resueltas"]:
+            lineas.append(
+                f"  Habrían ganado: {r['ganarian']} de {r['pujas_resueltas']} "
+                "(si nadie compró al jugador, cualquier puja ganaba)"
+            )
+    return "\n".join(lineas)
+
+
+def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
+    import pandas as pd
+
+    from core import backtest_puntos, backtest_rivales
+    from core.backtest_valor import calibrar
+
+    valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
+    modelo = rivales(config, bd, ahora)
+    return {
+        "valor": calibrar(valores, config),
+        "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
+        "puntos": backtest_puntos.comparar(
+            lambda corte: cargar_datos(bd, corte), config, ahora
+        ),
+    }
+
+
+def texto_calibracion(resultado: dict) -> str:
+    """Backtesting de M3 por horizonte y los pesos propuestos, listos para pegar en
+    `config.yaml` (solo si convencen: el cambio es a mano)."""
+
+    def fila(nombre: str, m) -> str:
+        if m is None:
+            return f"  {nombre:28s} sin datos suficientes"
+        return (
+            f"  {nombre:28s} acierta la dirección el {pct(m.acierto_signo, 1)} · "
+            f"error medio {coma(m.error_medio * 100, 2)} pp · R² {coma(m.r2, 3)}"
+        )
+
+    lineas = ["Backtesting de M3 (validación avanzando en el tiempo, mes a mes)"]
+    propuesta = ["", "Pesos propuestos (tendencia_valor en config.yaml):"]
+    for h, r in resultado["valor"].items():
+        desde, hasta = r["desde"], r["hasta"]
+        periodo = f"{desde:%d/%m/%Y} – {hasta:%d/%m/%Y}" if desde is not None else "—"
+        lineas += [
+            "",
+            f"A {h} día{'s' if h > 1 else ''} ({periodo}):",
+            fila("Pesos de la configuración", r["actuales"]),
+            fila("Recalibrados cada mes", r["recalibrados"]),
+            fila("Sin cambio (referencia)", r["sin_cambio"]),
+        ]
+        if r["pesos_nuevos"]:
+            propuesta.append(f"  pesos_{h}d:")
+            propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    for grupo, c in resultado["puntos"].items():
+        if c is None:
+            continue
+        lineas += [
+            "",
+            f"M1 y M2, jornadas {grupo} ({c.casos} jugador-jornada; referencia: su"
+            " media de la temporada):",
+            f"  Puntos: error medio {coma(c.error_bot, 2)} (referencia"
+            f" {coma(c.error_media, 2)}) · correlación {coma(c.correlacion_bot, 2)}"
+            f" ({coma(c.correlacion_media, 2)}) · sesgo"
+            f" {coma(c.sesgo_bot, 2, signo=True)}",
+            f"  ¿Juega?: Brier {coma(c.brier_bot, 3)} (referencia"
+            f" {coma(c.brier_frecuencia, 3)}; menos es mejor)",
+        ]
+        lineas += [
+            f"    P(juega) {tramo:8s} {n:5d} casos · media {pct(p)} · jugó {pct(j)}"
+            for tramo, n, p, j in c.calibracion
+        ]
+    franjas = resultado["rivales"]
+    if franjas:
+        lineas += ["", "M5: ofertas del mercado compradas por algún rival, por franja:"]
+        lineas += [
+            f"  {f.nombre:8s} {f.ofertas:4d} ofertas · compradas {pct(f.compradas, 1)}"
+            f" · el modelo dice {pct(f.predichas, 1)} · q_base"
+            f" {coma(f.q_base_actual, 3)} → {coma(f.q_base_nuevo, 3)}"
+            if f.ofertas
+            else f"  {f.nombre:8s}    0 ofertas · q_base {coma(f.q_base_actual, 3)}"
+            f" → {coma(f.q_base_nuevo, 3)} (la de la franja anterior)"
+            for f in franjas
+        ]
+        propuesta += [
+            "",
+            "q_base propuesto (rivales en config.yaml; una franja sin ofertas repite"
+            " la anterior):",
+            f"  q_base: [{', '.join(f'{f.q_base_nuevo:.3f}' for f in franjas)}]",
+        ]
+    return "\n".join(lineas + propuesta)
+
+
 def _informe_sin_red(
     calcular: Callable[[dict, BaseDatos, datetime], Any],
     formatear: Callable[[Any], str],
@@ -525,6 +646,8 @@ def main(argv: list[str] | None = None) -> int:
             "recomendar",
             "vender",
             "rivales",
+            "evaluar",
+            "calibrar",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -560,6 +683,10 @@ def main(argv: list[str] | None = None) -> int:
         return _informe_sin_red(recomendar, texto_resultado)
     if args.comando == "rivales":
         return _informe_sin_red(rivales, texto_rivales)
+    if args.comando == "evaluar":
+        return _informe_sin_red(_evaluar, texto_evaluacion)
+    if args.comando == "calibrar":
+        return _informe_sin_red(_calibrar, texto_calibracion)
     if args.comando == "vender":
         return _informe_sin_red(
             lambda config, bd, ahora: recomendar(

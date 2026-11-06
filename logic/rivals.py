@@ -14,7 +14,8 @@ Qué se mide y qué no (limitaciones):
   al alza (es el máximo de varias pujas). Para pujar, que es lo que se usa, es lo que
   hace falta batir.
 - El saldo de un rival es relativo (no conocemos el saldo de partida).
-- Un jugador "vendido sin pujas" (el juego lo paga a su valor) aún no se mide.
+- Cuántas ofertas acaban sin pujas no sale del feed: `q_base` se calibra aparte
+  (`core/backtest_rivales.py`).
 """
 
 from __future__ import annotations
@@ -315,14 +316,32 @@ def _ajuste_franja(oferta: dict, modelo: ModeloRivales, config: dict) -> float:
     return modelo.ajustes_franja[bisect_right(limites, _referencia(oferta))]
 
 
+def q_base(config: dict, referencia: float | None) -> float:
+    """`rivales.q_base`: un número, o uno por franja de `rivales.franjas_valor` (en
+    esta liga se puja mucho más por los caros: calibrado con `python main.py
+    calibrar`). Sin referencia, la franja más baja."""
+    cfg = config["rivales"]
+    q = cfg["q_base"]
+    if not isinstance(q, list):
+        return q
+    if referencia is None:
+        return q[0]
+    return q[min(bisect_right(sorted(cfg["franjas_valor"]), referencia), len(q) - 1)]
+
+
 def probabilidad_puja(
-    perfil: PerfilRival, posicion: str | None, modelo: ModeloRivales, config: dict
+    perfil: PerfilRival,
+    posicion: str | None,
+    modelo: ModeloRivales,
+    config: dict,
+    referencia: float | None = None,
 ) -> float:
     """`q = clip(q_base × actividad_relativa × (peso_necesidad × necesidad[pos] +
     (1 − peso_necesidad)), 0, q_max)`: la probabilidad de que este rival puje por un
-    jugador de esa posición. `actividad_relativa` = sus compras por semana / las de un
-    rival medio (1 si nadie ha comprado); `necesidad[pos]` = `necesidad_base` si la
-    posición se desconoce."""
+    jugador de esa posición y ese valor (`referencia`, que elige la franja de
+    `q_base`). `actividad_relativa` = sus compras por semana / las de un rival medio
+    (1 si nadie ha comprado); `necesidad[pos]` = `necesidad_base` si la posición se
+    desconoce."""
     cfg = config["rivales"]
     if modelo.actividad_media > 0:
         relativa = perfil.compras_por_semana / modelo.actividad_media
@@ -330,7 +349,7 @@ def probabilidad_puja(
         relativa = 1.0
     necesidad = perfil.necesidades.get(posicion, cfg["necesidad_base"])
     peso = cfg["peso_necesidad"]
-    q = cfg["q_base"] * relativa * (peso * necesidad + (1 - peso))
+    q = q_base(config, referencia) * relativa * (peso * necesidad + (1 - peso))
     return min(max(q, 0.0), cfg["q_max"])
 
 
@@ -341,8 +360,9 @@ def probabilidades_puja(
     dict). Quien vende el jugador no puja por él."""
     posicion = oferta.get("posicion")
     vendedor = oferta.get("vendedor_id")
+    referencia = _referencia(oferta)
     return {
-        rid: probabilidad_puja(perfil, posicion, modelo, config)
+        rid: probabilidad_puja(perfil, posicion, modelo, config, referencia)
         for rid, perfil in modelo.perfiles.items()
         if rid != vendedor
     }
