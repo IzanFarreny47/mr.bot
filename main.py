@@ -749,7 +749,12 @@ def _escuchar() -> int:
         print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
         return 1
     escucha = Escucha(
-        notifier, lambda: BaseDatos(ruta_bd()), config, recomendar, texto_plan_venta
+        notifier,
+        lambda: BaseDatos(ruta_bd()),
+        config,
+        recomendar,
+        texto_plan_venta,
+        recargar=cargar_config,
     )
     logging.getLogger(__name__).info("Menú de Telegram: escuchando")
     try:

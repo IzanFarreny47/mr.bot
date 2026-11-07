@@ -4,11 +4,20 @@ from types import SimpleNamespace
 import pytest
 
 from core import escucha
-from core.escucha import Escucha, a_euros, botones_menu
+from core.ajustes import a_euros
+from core.escucha import Escucha, botones_menu
 from core.notifier import LIMITE, ErrorTelegram
 from tests.builders import CONFIG_MODELOS as CONFIG
 
 AHORA = datetime(2026, 11, 7, 12, tzinfo=UTC)
+
+
+def cargar_config_prueba():
+    """La config de los tests con lo guardado en ajustes.yaml encima."""
+    from core import ajustes
+    from core.config import combinar_config
+
+    return combinar_config(CONFIG, ajustes.leer())
 
 
 class TelegramFalso:
@@ -114,6 +123,7 @@ def _escucha(telegram=None, bd=None):
         CONFIG,
         recomendar,
         lambda r, objetivo: f"plan para {objetivo}",
+        recargar=lambda: cargar_config_prueba(),
         ahora=lambda: AHORA,
     )
     return e, llamadas
@@ -148,7 +158,7 @@ def test_menu_manda_los_submenus():
     ((tipo, texto, botones),) = e.notifier.salida
     assert tipo == "mandar" and "MENÚ" in texto
     datos = {b["callback_data"] for fila in botones for b in fila}
-    assert datos == {"n:hoy", "n:consultar", "s:estado"}
+    assert datos == {"n:hoy", "n:consultar", "n:ajustes", "s:estado"}
     assert all(len(fila) <= 2 for fila in botones_menu())
 
 
@@ -172,6 +182,7 @@ def test_sin_terminar_la_configuracion_todo_lleva_candado():
     etiquetas = [b["text"] for fila in botones for b in fila]
     assert "Configurar" in texto and "⚙️ Configurar" in etiquetas
     assert all(t.startswith("🔒") for t in etiquetas[:2])
+    assert "⚙️ Ajustes ▸" in etiquetas  # ajustar no necesita datos: sin candado
     salida = len(e.notifier.salida)
     for dato in ("l", "s:mercado", "p:jugador", "n:hoy"):
         e.atender(_boton(dato))
@@ -319,7 +330,11 @@ def test_texto_sin_menu_responde_la_ayuda():
     ],
 )
 def test_importes(texto, euros):
-    assert a_euros(texto) == euros
+    if euros is None:
+        with pytest.raises(ValueError):
+            a_euros(texto)
+    else:
+        assert a_euros(texto) == euros
 
 
 def test_el_bucle_sigue_si_falla_telegram_o_un_mensaje(monkeypatch):
@@ -340,3 +355,58 @@ def test_el_bucle_sigue_si_falla_telegram_o_un_mensaje(monkeypatch):
     vueltas = iter([False, True])
     e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
     assert "No he podido" in telegram.textos()[-1]
+
+
+def test_ajustes_silenciar_y_quitar():
+    e, _ = _escucha()
+    e.atender(_boton("n:avisos"))
+    assert "Sin silenciar" in e.notifier.textos()[-1]
+    e.atender(_boton("o:silenciar"))
+    datos = [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
+    assert "v:sil:2h" in datos and "v:sil:quitar" not in datos
+    e.atender(_boton("v:sil:2h"))
+    texto = e.notifier.textos()[-1]
+    assert "✅ Avisos silenciados" in texto and "hasta el 07/11 15:00" in texto
+    assert e.config["notificaciones"]["silenciar_hasta"].startswith("2026-11-07T14:00")
+    e.atender(_boton("v:sil:quitar"))
+    assert "Sin silenciar" in e.notifier.textos()[-1]
+
+
+def test_ajuste_escrito_valida_y_guarda():
+    e, llamadas = _escucha()
+    e.atender(_boton("e:reserva"))
+    assert e.esperando == "e:reserva"
+    e.escrito("muchísimo")
+    assert e.notifier.textos()[-1].startswith("No lo entiendo")
+    e.escrito("1,5M")
+    assert "✅ Reserva mínima: 1,5M" in e.notifier.textos()[-1]
+    assert e.config["mercado"]["reserva_minima"] == 1_500_000
+    assert e.esperando is None
+    e.atender(_boton("e:fin_ciclo"))
+    e.escrito("40")  # pasada la temporada
+    assert e.notifier.textos()[-1].startswith("No lo entiendo")
+    e.escrito("ninguna")
+    assert e.config["liga"]["fin_ciclo"] is None
+
+
+def test_ajustes_sin_candado():
+    bd = BdFalsa()
+    bd.liga_bien_segun_recogidas = lambda: None  # aún no ha recogido nada
+    e, _ = _escucha(bd=bd)
+    for dato in ("n:ajustes", "n:juego", "o:pujas", "v:pujas:8"):
+        assert not e.bloqueado(dato)
+    e.atender(_boton("v:pujas:8"))
+    assert e.config["notificaciones"]["max_pujas"] == 8
+
+
+def test_marcar_y_deshacer_un_reinicio():
+    bd = BdFalsa()
+    bd.epocas = []
+    bd.inicio_epoca = lambda ahora: max(bd.epocas, default=None)
+    bd.anotar_epoca = lambda inicio, origen, anotada: bd.epocas.append(inicio)
+    e, _ = _escucha(bd=bd)
+    e.atender(_boton("o:deshacer"))
+    assert "No hay ningún reinicio" in e.notifier.textos()[-1]
+    e.atender(_boton("o:reinicio"))
+    e.atender(_boton("v:reinicio:si"))
+    assert bd.epocas == [AHORA] and "Reinicio anotado" in e.notifier.textos()[-1]

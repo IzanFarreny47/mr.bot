@@ -22,16 +22,17 @@ El motor tarda unos segundos: su resultado se reutiliza hasta la siguiente recog
 from __future__ import annotations
 
 import logging
-import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from core import scheduler
+from core import ajustes, epocas, scheduler
+from core.ajustes import a_euros
 from core.database import BaseDatos
 from core.notifier import LIMITE, ErrorTelegram, Notifier, trocear
+from core.tiempo import MADRID
 from logic import mensajes
 from logic.formato import corto
 from logic.recommender import ResultadoMotor
@@ -71,9 +72,23 @@ SUBMENUS = {
         "Pregunta por un jugador, por una venta o por cómo vas",
         ["p:jugador", "p:vender", "s:voy"],
     ),
+    "ajustes": (
+        "⚙️ Ajustes ▸",
+        "⚙️ AJUSTES",
+        "Cómo te avisa y cómo juega el bot. Se guarda en este equipo, no en Mister",
+        ["n:avisos", "n:juego", "n:ciclo"],
+    ),
 }
-# Lo que se puede usar sin haber terminado la configuración.
-SIN_CANDADO = {"s:configurar", "s:estado"}
+# Los submenús de ⚙️ Ajustes, con los valores de ahora (`Escucha._ajustes`).
+_AJUSTES = {
+    "avisos": "🔔 Avisos ▸",
+    "juego": "🎮 Cómo juega ▸",
+    "ciclo": "🔄 Ciclo ▸",
+}
+# Lo que se puede usar sin haber terminado la configuración: ajustar no necesita
+# datos de la liga.
+SIN_CANDADO = {"s:configurar", "s:estado", "n:ajustes", *(f"n:{k}" for k in _AJUSTES)}
+_SIN_CANDADO_TIPOS = {"e", "o", "v"}  # escribir, elegir y guardar un ajuste
 _TEXTO_PEDIR = {
     "jugador": "🔎 Escribe el nombre (o parte) del jugador",
     "vender": "💸 ¿Cuánto quieres tener? Escribe el importe (p. ej. <code>5M</code>, "
@@ -92,7 +107,7 @@ def _boton(texto: str, dato: str) -> dict:
 
 def _texto_opcion(dato: str) -> str:
     tipo, _, valor = dato.partition(":")
-    return (_SECCIONES if tipo == "s" else _PEDIR)[valor]
+    return {"s": _SECCIONES, "p": _PEDIR, "n": _AJUSTES}[tipo][valor]
 
 
 def _en_filas(botones: list[dict]) -> list[list[dict]]:
@@ -102,10 +117,14 @@ def _en_filas(botones: list[dict]) -> list[list[dict]]:
 def botones_menu(listo: bool = True) -> list[list[dict]]:
     """El menú principal. Sin terminar la configuración, todo lleva candado menos
     ⚙️ Configurar y ℹ️ Estado (Telegram no tiene botones en gris)."""
-    principales = [
-        _boton(boton if listo else f"🔒 {boton}", f"n:{clave}" if listo else CANDADO)
-        for clave, (boton, *_) in SUBMENUS.items()
-    ]
+    principales = []
+    for clave, (boton, *_) in SUBMENUS.items():
+        libre = listo or f"n:{clave}" in SIN_CANDADO  # ajustar no necesita datos
+        principales.append(
+            _boton(
+                boton if libre else f"🔒 {boton}", f"n:{clave}" if libre else CANDADO
+            )
+        )
     filas = _en_filas(principales)
     abajo = [_boton(_SECCIONES["estado"], "s:estado")]
     if not listo:
@@ -134,26 +153,18 @@ def _submenu_de(dato: str) -> str:
     return MENU
 
 
-def a_euros(texto: str) -> int | None:
-    """ "5M", "5,5 M", "500k", "5.000.000" o "5000000" en euros; None si no lo es.
-    Sin M ni k son euros: "5,5" o "300" (¿millones?) no se aceptan, para no calcular
-    un plan para 55 €."""
-    t = texto.strip().lower().replace(" ", "").replace("€", "")
-    coincide = re.fullmatch(r"(\d[\d.,]*)(m|k)?", t)
-    if coincide is None:
-        return None
-    numero, sufijo = coincide.groups()
-    if sufijo is None:  # euros: los puntos y comas solo separan miles
-        if not re.fullmatch(r"\d{1,3}([.,]\d{3})+|\d+", numero):
-            return None
-        euros = int(re.sub(r"[.,]", "", numero))
-        if euros < 1000:
-            return None
-    else:
-        if len(re.findall(r"[.,]", numero)) > 1:
-            return None
-        euros = round(float(numero.replace(",", ".")) * (1e6 if sufijo == "m" else 1e3))
-    return euros if euros > 0 else None
+# Desde qué submenú de ajustes se cambia cada uno (para volver a él).
+_MENU_DE_AJUSTE = {
+    "silencio": "avisos",
+    "informe": "avisos",
+    "silenciar": "avisos",
+    "sil": "avisos",
+    "reserva": "juego",
+    "pujas": "juego",
+    "fin_ciclo": "ciclo",
+    "reinicio": "ciclo",
+    "deshacer": "ciclo",
+}
 
 
 @dataclass
@@ -166,6 +177,7 @@ class Escucha:
     config: dict
     recomendar: Callable[..., ResultadoMotor]  # core.tareas.recomendar
     plan_venta: Callable[[ResultadoMotor, int], str]  # el texto de "vender para X"
+    recargar: Callable[[], dict] | None = None  # la config, tras cambiar un ajuste
     ahora: Callable[[], datetime] = lambda: datetime.now(UTC)
     esperando: str | None = None
     _cache: tuple[Any, ResultadoMotor] | None = field(default=None, repr=False)
@@ -248,6 +260,8 @@ class Escucha:
     def bloqueado(self, dato: str) -> bool:
         if dato == MENU or dato in SIN_CANDADO:
             return False
+        if dato.partition(":")[0] in _SIN_CANDADO_TIPOS:
+            return False
         with self.abrir_bd() as bd:
             return bool(self.pendiente(bd))
 
@@ -259,6 +273,9 @@ class Escucha:
                 self._mandar_menu()
             else:
                 self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
+            return
+        if self.esperando is not None and self.esperando.startswith("e:"):
+            self._escrito_ajuste(self.esperando[2:], texto)
             return
         if self.esperando is not None and self.bloqueado(f"p:{self.esperando}"):
             self.esperando = None  # se ha bloqueado mientras esperaba (otra liga...)
@@ -278,6 +295,23 @@ class Escucha:
             self.esperando = None
             texto, botones = self._menu()
             self.responder(mensaje_id, texto, botones)
+        elif tipo == "n" and valor in _AJUSTES:
+            self.esperando = None
+            self.responder(mensaje_id, *self._ajustes(valor))
+        elif tipo == "e" and valor in ajustes.ESCRITOS:
+            self.esperando = dato
+            menu = _MENU_DE_AJUSTE[valor]
+            pregunta = ajustes.ESCRITOS[valor].pregunta
+            self.responder(mensaje_id, pregunta, boton_volver(f"n:{menu}"))
+        elif tipo == "o":
+            self.esperando = None
+            self.responder(mensaje_id, *self._opciones(valor))
+        elif tipo == "v":
+            self.esperando = None
+            clave, _, eleccion = valor.partition(":")
+            hecho = self._elegido(clave, eleccion)
+            menu = _MENU_DE_AJUSTE.get(clave, "ajustes")
+            self.responder(mensaje_id, *self._ajustes(menu, hecho))
         elif tipo == "n" and valor in SUBMENUS:
             self.esperando = None
             _, titulo, explicacion, _ = SUBMENUS[valor]
@@ -401,6 +435,154 @@ class Escucha:
             bd.ultima_ejecucion(), liga_ok, bd.inicio_epoca(ahora), siguiente
         )
 
+    # --- ⚙️ Ajustes ------------------------------------------------------------------
+
+    def _ajustes(
+        self, cual: str, hecho: str | None = None
+    ) -> tuple[str, list[list[dict]]]:
+        """Un submenú de ajustes con los valores de ahora (y lo que se acaba de
+        cambiar, arriba)."""
+        c = self.config
+        mostrar = {k: ajustes.mostrar(c, k) for k in ajustes.ESCRITOS}
+        lineas = [f"✅ {hecho}", ""] if hecho else []
+        if cual == "avisos":
+            silencio = ajustes.silenciado_hasta(c, self.ahora())
+            lineas += [
+                "🔔 <b>AVISOS</b>",
+                f"🔕 Silenciados: {silencio}" if silencio else "🔕 Sin silenciar",
+                f"🌙 Silencio nocturno: {mostrar['silencio']}",
+                f"⏰ Informe diario: {mostrar['informe']}",
+            ]
+            opciones = [
+                _boton("🔕 Silenciar…", "o:silenciar"),
+                _boton("🌙 Silencio nocturno", "e:silencio"),
+                _boton("⏰ Hora del informe", "e:informe"),
+            ]
+        elif cual == "juego":
+            pujas = ajustes.valor(c, ("notificaciones", "max_pujas"))
+            lineas += [
+                "🎮 <b>CÓMO JUEGA</b>",
+                f"💶 Reserva mínima: {mostrar['reserva']}",
+                f"🛒 Pujas en el informe: {pujas}",
+            ]
+            opciones = [
+                _boton("💶 Reserva mínima", "e:reserva"),
+                _boton("🛒 Pujas en el informe", "o:pujas"),
+            ]
+        else:
+            with self.abrir_bd() as bd:
+                epoca = bd.inicio_epoca(self.ahora())
+            lineas += [
+                "🔄 <b>CICLO</b>",
+                f"🏁 Última jornada del ciclo: {mostrar['fin_ciclo']}",
+                "🆕 Época desde el "
+                + (f"{epoca.astimezone(MADRID):%d/%m/%Y}" if epoca else "principio"),
+            ]
+            opciones = [
+                _boton("🏁 Última jornada", "e:fin_ciclo"),
+                _boton("🆕 Marcar reinicio", "o:reinicio"),
+                _boton("↩️ Deshacer reinicio", "o:deshacer"),
+            ]
+        botones = [
+            *_en_filas(opciones),
+            [_boton("◀ Atrás", "n:ajustes"), _boton("🏠 Menú", MENU)],
+        ]
+        return "\n".join(lineas), botones
+
+    def _opciones(self, cual: str) -> tuple[str, list[list[dict]]]:
+        """Los botones para elegir un valor (o confirmar algo)."""
+        menu = _MENU_DE_AJUSTE.get(cual, "ajustes")
+        volver = [_boton("◀ Atrás", f"n:{menu}")]
+        if cual == "silenciar":
+            opciones = [_boton(t, f"v:sil:{k}") for k, t in ajustes.SILENCIOS]
+            opciones.append(_boton("Hasta que lo quite", f"v:sil:{ajustes.SIEMPRE}"))
+            if ajustes.silenciado_hasta(self.config, self.ahora()):
+                opciones.append(_boton("🔔 Quitar el silencio", "v:sil:quitar"))
+            texto = (
+                "🔕 ¿Cuánto tiempo? Mientras tanto todo llega <b>sin sonido</b>, "
+                "también lo urgente: el bot sigue trabajando y no te pierdes nada"
+            )
+            return texto, [*_en_filas(opciones), volver]
+        if cual == "pujas":
+            opciones = [_boton(str(n), f"v:pujas:{n}") for n in ajustes.MAX_PUJAS]
+            texto = "🛒 ¿Cuántas pujas enseña el informe? (🛒 Mercado las enseña todas)"
+            return texto, [opciones, volver]
+        if cual == "reinicio":
+            texto = (
+                "🆕 ¿Se ha reiniciado la liga <b>ahora</b>? Empieza una época nueva "
+                "(no se borra nada). El bot lo detecta solo cuando bajan los puntos de "
+                "todos: esto es por si tu liga reinicia de otra forma"
+            )
+            si = _boton("✅ Sí, se ha reiniciado", "v:reinicio:si")
+            return texto, [[si], volver]
+        if cual == "deshacer":
+            with self.abrir_bd() as bd:
+                epoca = bd.inicio_epoca(self.ahora())
+            if epoca is None:
+                return "No hay ningún reinicio que deshacer", [volver]
+            texto = (
+                f"↩️ ¿Quitar el reinicio del {epoca.astimezone(MADRID):%d/%m/%Y %H:%M}? "
+                "Vuelve a contar como la misma época"
+            )
+            return texto, [[_boton("✅ Sí, quitarlo", "v:deshacer:si")], volver]
+        return "No conozco ese ajuste", [volver]
+
+    def _elegido(self, clave: str, eleccion: str) -> str | None:
+        """Guarda lo elegido con un botón; devuelve qué se ha hecho."""
+        ahora = self.ahora()
+        if clave == "sil" and eleccion in (
+            *dict(ajustes.SILENCIOS),
+            ajustes.SIEMPRE,
+            "quitar",
+        ):
+            hasta = ajustes.silenciar(eleccion, ahora)
+            self._guardar(("notificaciones", "silenciar_hasta"), hasta)
+            return (
+                "Avisos con sonido otra vez" if hasta is None else "Avisos silenciados"
+            )
+        if (
+            clave == "pujas"
+            and eleccion.isdigit()
+            and int(eleccion) in ajustes.MAX_PUJAS
+        ):
+            self._guardar(("notificaciones", "max_pujas"), int(eleccion))
+            return f"El informe enseñará {eleccion} pujas"
+        if clave == "reinicio" and eleccion == "si":
+            with self.abrir_bd() as bd:
+                bd.anotar_epoca(ahora, "manual", ahora)
+            return "Reinicio anotado: empieza una época nueva"
+        if clave == "deshacer" and eleccion == "si":
+            with self.abrir_bd() as bd:
+                quitada = epocas.deshacer_epoca(bd, ahora, self.config)
+            return "Reinicio quitado" if quitada else "No había ningún reinicio"
+        return None
+
+    def _escrito_ajuste(self, clave: str, texto: str) -> None:
+        escrito = ajustes.ESCRITOS.get(clave)
+        if escrito is None:
+            self.esperando = None
+            return
+        try:
+            nuevo = escrito.convertir(texto, self.config)
+        except ValueError:
+            menu = _MENU_DE_AJUSTE[clave]
+            self.notifier.mandar(
+                "No lo entiendo. " + escrito.pregunta, boton_volver(f"n:{menu}")
+            )
+            return
+        self.esperando = None
+        self._guardar(escrito.claves, nuevo)
+        hecho = f"{escrito.nombre}: {escrito.mostrar(nuevo)}"
+        self.notifier.mandar(*self._ajustes(_MENU_DE_AJUSTE[clave], hecho))
+
+    def _guardar(self, claves: tuple[str, ...], valor: Any) -> None:
+        """Guarda un ajuste y recarga la config (y el motor, que depende de ella)."""
+        ajustes.guardar(claves, valor)
+        if self.recargar is not None:
+            self.config = self.recargar()
+        self._cache = None
+        log.info("Ajuste cambiado desde el menú: %s", ".".join(claves))
+
     def _buscar(self, texto: str) -> None:
         with self.abrir_bd() as bd:
             encontrados = bd.buscar_jugadores(texto)
@@ -436,7 +618,10 @@ class Escucha:
         return mensajes.ficha_jugador(ficha, perfil, ahora)
 
     def _vender(self, texto: str) -> None:
-        objetivo = a_euros(texto)
+        try:
+            objetivo = a_euros(texto)
+        except ValueError:
+            objetivo = None
         if objetivo is None:
             self.notifier.mandar(
                 "No entiendo el importe. Escríbelo así: <code>5M</code>, "

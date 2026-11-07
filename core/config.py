@@ -1,4 +1,5 @@
-"""Carga de la configuración: `config.yaml` sobre `config.example.yaml`."""
+"""Carga de la configuración: `config.example.yaml`, encima `config.yaml` y encima
+`DATA_DIR/ajustes.yaml` (lo cambiado desde el menú de Telegram, `core/ajustes.py`)."""
 
 from __future__ import annotations
 
@@ -30,7 +31,9 @@ def cargar_config() -> dict:
     config = leer("config.example.yaml")
     if (RAIZ / "config.yaml").exists():
         config = combinar_config(config, actualizar_config(leer("config.yaml")))
-    return config
+    from core import ajustes
+
+    return combinar_config(config, ajustes.leer())
 
 
 def actualizar_config(propia: dict) -> dict:

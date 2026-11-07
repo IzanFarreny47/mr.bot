@@ -149,7 +149,9 @@ class Notifier:
         sesion: requests.Session | None = None,
         dormir: Callable[[float], None] = time.sleep,
         ahora: Callable[[], datetime] = lambda: datetime.now(UTC),
+        silenciar_hasta: str | None = None,
     ) -> None:
+        self._silenciar_hasta = silenciar_hasta  # ⚙️ Ajustes: todo sin sonido
         self._token = token
         self._chat_id = chat_id
         self._silencio = silencio
@@ -168,12 +170,15 @@ class Notifier:
         if not token or not chat_id:
             return None
         silencio = config["notificaciones"]["silencio_nocturno"]
-        return cls(token, chat_id, silencio, **kwargs)
+        silenciar = config["notificaciones"].get("silenciar_hasta")
+        return cls(token, chat_id, silencio, silenciar_hasta=silenciar, **kwargs)
 
     def enviar(self, texto: str, *, urgente: bool = False) -> int:
         """Manda `texto` (HTML de Telegram) troceado si hace falta. Devuelve cuántos
         mensajes ha mandado."""
-        sin_sonido = not urgente and en_silencio(self._ahora(), self._silencio)
+        sin_sonido = self.silenciado() or (
+            not urgente and en_silencio(self._ahora(), self._silencio)
+        )
         trozos = trocear(texto)
         for i, trozo in enumerate(trozos):
             if self._enviados:
@@ -204,6 +209,14 @@ class Notifier:
         return aviso.firma is not None and bd.firma_aviso(aviso.clave) != _hash(
             aviso.firma
         )
+
+    def silenciado(self) -> bool:
+        """Silenciado desde ⚙️ Ajustes: todo llega, pero sin sonido (también lo
+        urgente: así no se pierde nada si se olvida quitarlo)."""
+        hasta = self._silenciar_hasta
+        if hasta is None:
+            return False
+        return hasta == "siempre" or self._ahora() < datetime.fromisoformat(hasta)
 
     def anotar(self, bd: BaseDatos, aviso: Aviso) -> None:
         """Da `aviso` por enviado (p. ej. en un informe); sin firma, lo olvida."""
