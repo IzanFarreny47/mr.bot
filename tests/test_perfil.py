@@ -23,7 +23,7 @@ def _config(perfil):
 def test_ganar_la_liga_es_la_base():
     c = aplicar_perfil(_config("ganar_liga"))
     assert c["mercado"]["umbral_compra_clara"] == 300_000
-    assert c["precio_punto"]["valor_competitivo"] == 150_000
+    assert c["precio_punto"]["factor_estilo"] == 1.0
     assert c["valoracion"] == {"peso_subidas": 1.0, "peso_bajadas": 1.0}
 
 
@@ -32,7 +32,8 @@ def test_cada_estilo_multiplica_la_base_sin_tocar_la_original():
     c = aplicar_perfil(original)
     assert c["mercado"]["umbral_compra_clara"] == 600_000
     assert c["mercado"]["umbral_interesante"] == 100_000
-    assert c["precio_punto"]["valor_competitivo"] == 135_000
+    assert c["precio_punto"]["factor_estilo"] == pytest.approx(0.9)
+    assert c["precio_punto"]["valor_competitivo"] == 150_000  # la base, intacta
     assert c["valoracion"]["peso_subidas"] == pytest.approx(0.7)
     assert c["valoracion"]["peso_bajadas"] == pytest.approx(1.3)
     assert original["mercado"]["umbral_compra_clara"] == 300_000
@@ -68,3 +69,42 @@ def test_subidas_y_bajadas_pesan_por_separado():
     assert financiero(sube, conservador) == financiero(sube, CONFIG_MODELOS) - 100_000
     # La bajada pesa más, no menos: el que va a caer parece peor.
     assert financiero(baja, conservador) == financiero(baja, CONFIG_MODELOS) - 200_000
+
+
+def test_el_factor_de_puntos_va_sobre_el_precio_entero_del_punto():
+    from copy import deepcopy
+
+    from logic.valuation import precio_punto
+
+    base = precio_punto(CONFIG_MODELOS, 5, None).euros_por_punto
+    especulador = deepcopy(CONFIG_MODELOS)
+    especulador["precio_punto"]["factor_estilo"] = 0.6
+    assert precio_punto(especulador, 5, None).euros_por_punto == round(base * 0.6)
+
+
+@pytest.mark.parametrize(
+    "raro",
+    [
+        {"perfiles": None},
+        {"perfiles": {"ganar_liga": None}},
+        {"perfiles": [], "perfil": ["lista"]},
+    ],
+)
+def test_una_config_rara_no_tumba_nada(raro):
+    c = aplicar_perfil({**_config("ganar_liga"), **raro})
+    assert c["mercado"]["umbral_compra_clara"] == 300_000
+
+
+def test_el_estilo_desconocido_avisa_una_sola_vez(caplog):
+    for _ in range(3):
+        estilo({"perfil": "conservadora"})
+    assert sum("conservadora" in r.message for r in caplog.records) == 1
+
+
+def test_compras_y_ventas_miden_igual_el_cambio_esperado():
+    from logic.valuation import cambio_esperado
+
+    c = {"valoracion": {"peso_subidas": 0.5, "peso_bajadas": 2.0}}
+    assert cambio_esperado(100_000, c) == 50_000
+    assert cambio_esperado(-100_000, c) == -200_000
+    assert cambio_esperado(-100_000, {}) == -100_000

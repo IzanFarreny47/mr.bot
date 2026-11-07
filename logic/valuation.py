@@ -85,7 +85,10 @@ def precio_punto(
         final = cfg["valor_dinero_final"]
         valor_dinero = 1 - (1 - final) * (rampa - restantes) / rampa
 
-    base = liga["dinero_por_punto"] + cfg["valor_competitivo"]
+    # El estilo de juego (logic/perfil.py) multiplica el precio entero del punto.
+    base = (liga["dinero_por_punto"] + cfg["valor_competitivo"]) * cfg.get(
+        "factor_estilo", 1.0
+    )
     cerca = (
         distancia_lider is not None and distancia_lider <= cfg["distancia_cerca_lider"]
     )
@@ -240,6 +243,15 @@ def ep_marginal(
     return perdida_ep([*sin, jugador], [jugador.jugador_id], config, ks)
 
 
+def cambio_esperado(delta_7d: float, config: dict) -> int:
+    """La subida o bajada esperada en 7 días con el peso del estilo de juego
+    (`valoracion.peso_subidas` y `peso_bajadas`, de `logic/perfil.py`). La usan todas
+    las decisiones que valoran ese cambio (compras y ventas): así lo miden igual."""
+    pesos = config.get("valoracion", {})
+    clave = "peso_subidas" if delta_7d >= 0 else "peso_bajadas"
+    return round(delta_7d * pesos.get(clave, 1.0))
+
+
 def valor_para_mi(
     jugador: PerfilJugador,
     mi_plantilla: list[PerfilJugador],
@@ -255,10 +267,7 @@ def valor_para_mi(
     pierde la plantilla, así que revenderla deja de valer."""
     marginal = ep_marginal(jugador, mi_plantilla, config, ks)
     jornadas = config["horizonte_jornadas"] if ks is None else len(ks)
-    # El estilo de juego (logic/perfil.py) pesa más o menos las subidas y las bajadas.
-    pesos = config.get("valoracion", {})
-    clave = "peso_subidas" if jugador.delta_7d >= 0 else "peso_bajadas"
-    delta = round(jugador.delta_7d * pesos.get(clave, 1.0))
+    delta = cambio_esperado(jugador.delta_7d, config)
     financiero = round(precio.valor_dinero * (jugador.valor + delta))
     valor_puntos = round(marginal * precio.euros_por_punto)
 
@@ -272,9 +281,18 @@ def valor_para_mi(
             f"Valor {millones(jugador.valor)} con "
             f"{'subida' if jugador.delta_7d >= 0 else 'bajada'} de "
             f"{millones(jugador.delta_7d)} esperada en 7 días",
-            delta * precio.valor_dinero,
+            jugador.delta_7d * precio.valor_dinero,
         ),
     ]
+    if delta != jugador.delta_7d:
+        factores.append(
+            Factor(
+                "Tu estilo de juego pesa "
+                + ("más" if abs(delta) > abs(jugador.delta_7d) else "menos")
+                + (" las subidas" if jugador.delta_7d >= 0 else " las bajadas"),
+                (delta - jugador.delta_7d) * precio.valor_dinero,
+            )
+        )
     if precio.valor_dinero < 1:
         factores.append(
             Factor(
