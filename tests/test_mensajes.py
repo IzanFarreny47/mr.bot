@@ -257,3 +257,46 @@ def test_el_semanal_compara_el_once_del_bot_con_el_mejor_posible():
     assert "Capitán del bot: el mejor 1/2" in texto
     sin = mensajes.semanal(None, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
     assert "ONCE" not in sin
+
+
+def test_las_secciones_del_menu_y_la_ficha():
+    from datetime import UTC, timedelta
+    from datetime import datetime as dt
+
+    r = motor()
+    for texto in (
+        mensajes.mercado(r, CONFIG),
+        mensajes.ventas(r),
+        mensajes.clausulas(r, CONFIG),
+        mensajes.once(r),
+    ):
+        assert texto and all(len(t) <= 4096 for t in trocear(texto))
+    assert "ONCE" in mensajes.once(r)
+    ahora = dt(2026, 11, 7, 12, tzinfo=UTC)
+    ficha = {
+        "nombre": "Pedri <b>",
+        "posicion": "MED",
+        "equipo": "Barcelona",
+        "valores": [(date(2026, 10, 31), 10_000_000)]
+        + [(date(2026, 11, d), 10_000_000) for d in range(1, 6)]
+        + [(date(2026, 11, 6), 10_000_000), (date(2026, 11, 7), 11_000_000)],
+        "puntos": [(10, 8), (11, 12)],
+        "dueno": {
+            "nombre": "Rival & Cía",
+            "es_yo": False,
+            "clausula": 16_500_000,
+            "protegido_hasta": ahora + timedelta(hours=5),
+        },
+        "mercado": None,
+    }
+    texto = mensajes.ficha_jugador(ficha, {"ep": 6.2, "p_juega": 0.9}, ahora)
+    assert "Pedri &lt;b&gt;" in texto and "Rival &amp; Cía" in texto
+    assert "+10,0% ayer" in texto and "J10 8 · J11 12" in texto
+    assert "protegida hasta" in texto and "6,2 pts esperados" in texto
+    estado = mensajes.estado_bot(
+        {"tipo": "informe", "fin": ahora, "estado": "ok", "error": None},
+        False,
+        None,
+        ahora + timedelta(minutes=15),
+    )
+    assert "otra" in estado and "Próxima tarea" in estado

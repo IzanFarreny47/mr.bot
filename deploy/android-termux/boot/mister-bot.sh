@@ -13,3 +13,5 @@ mkdir -p data
 # El bot ya escribe su propio registro en data/logs/bot.log; esto recoge solo
 # los errores que ocurran antes de que arranque el registro.
 nohup .venv/bin/python main.py servicio >> data/arranque.log 2>&1 &
+# El menú de Telegram (/menu y botones), en otro proceso.
+nohup .venv/bin/python main.py escuchar >> data/arranque.log 2>&1 &

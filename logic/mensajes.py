@@ -458,3 +458,171 @@ def prueba() -> str:
         "🚨 <b>Alerta de prueba</b>\n"
         "Si te llega con sonido, las alertas urgentes funcionan."
     )
+
+
+# --- Menú de Telegram (core/escucha.py) ---------------------------------------------
+
+
+def menu(datos_de: datetime | None) -> str:
+    """🏠 La cabecera del menú: qué hay y de cuándo son los datos."""
+    lineas = [
+        "🏠 <b>MENÚ</b>",
+        "Elige qué quieres ver. Solo enseño: no toco nada en Mister.",
+    ]
+    if datos_de is not None:
+        momento = datos_de.astimezone(MADRID)
+        lineas.append(
+            f"<i>Datos de la última recogida: {_DIAS[momento.weekday()].lower()} "
+            f"{momento:%d/%m %H:%M}</i>"
+        )
+    return "\n".join(lineas)
+
+
+def _con_porques(
+    cabecera: str, filas: list[str], porques: list[str], vacio: str
+) -> str:
+    lineas = [cabecera, *(filas or [vacio])]
+    if porques:
+        lineas += ["", _plegable("🔎 Por qué", porques)]
+    return "\n".join(lineas)
+
+
+def mercado(resultado: ResultadoMotor, config: dict) -> str:
+    """🛒 Todas las pujas que compensan (el informe solo enseña las primeras)."""
+    if resultado.precio is None:
+        return informe(resultado, config)
+    sin_tope = {
+        **config,
+        "notificaciones": {**config["notificaciones"], "max_pujas": 10_000},
+    }
+    porques: list[str] = []
+    filas = _fichajes(resultado, sin_tope, porques)
+    filas = _saldo(resultado) + ([""] if filas else []) + filas
+    return _con_porques(
+        _titulo("🛒", "MERCADO"), filas, porques, "Nada en el mercado compensa hoy"
+    )
+
+
+def ventas(resultado: ResultadoMotor) -> str:
+    """🏷️ Ventas, ofertas recibidas y lo que haya que vender por el saldo."""
+    if resultado.precio is None:
+        return "\n".join(f"• {e(a)}" for a in resultado.alertas)
+    porques: list[str] = []
+    filas = _ventas(resultado, porques)
+    return _con_porques(
+        _titulo("🏷️", "VENTAS"), filas, porques, "No hace falta vender a nadie"
+    )
+
+
+def clausulas(resultado: ResultadoMotor, config: dict) -> str:
+    """🔒 Blindajes (mis cláusulas en riesgo) y clausulazos que compensan."""
+    if resultado.precio is None:
+        return "\n".join(f"• {e(a)}" for a in resultado.alertas)
+    porques: list[str] = []
+    blindajes = [
+        f for f in _urgente(resultado, config, porques) if f.startswith("Blinda")
+    ]
+    clausulazos = _clausulazos(resultado, porques)
+    filas = []
+    if blindajes:
+        filas += ["<b>Tus cláusulas</b>", *blindajes]
+    if clausulazos:
+        filas += [""] * bool(filas) + ["<b>Clausulazos</b>", *clausulazos]
+    return _con_porques(
+        _titulo("🔒", "CLÁUSULAS"),
+        filas,
+        porques,
+        "Nada que hacer: tus cláusulas están bien y no hay clausulazos que compensen",
+    )
+
+
+def once(resultado: ResultadoMotor) -> str:
+    """🧩 El once y el capitán, con el once completo y las bajas a la vista."""
+    if resultado.once is None:
+        return "🧩 Aún no puedo recomendar un once (faltan datos de tu plantilla)"
+    lineas = _once(resultado)[1:]  # sin la línea en blanco de separación
+    lineas += _once_completo(resultado)
+    bajas = _avisos_informe(resultado)
+    if bajas:
+        lineas += ["", _plegable(f"⚠️ Avisos ({len(bajas)})", bajas)]
+    return "\n".join(lineas)
+
+
+def ficha_jugador(f: dict, perfil: dict | None, ahora: datetime) -> str:
+    """🔎 Lo que se sabe de un jugador. `f`: `BaseDatos.ficha_jugador`; `perfil`: el
+    del motor si entra en sus decisiones (mío, de un rival o del mercado)."""
+    lineas = [
+        f"🔎 <b>{e(f['nombre'])}</b> · {e(f['posicion'])}"
+        + (f" · {e(f['equipo'])}" if f.get("equipo") else "")
+    ]
+    valores = f["valores"]
+    if valores:
+        hoy = valores[-1][1]
+        fila = f"💶 {corto(hoy)}"
+        cambios = []
+        for dias, texto in ((1, "ayer"), (7, "7 días")):
+            if len(valores) > dias:
+                antes = valores[-1 - dias][1]
+                if antes:
+                    cambios.append(
+                        f"{(hoy - antes) / antes:+.1%} {texto}".replace(".", ",")
+                    )
+        if cambios:
+            fila += f" ({' · '.join(cambios)})"
+        lineas.append(fila)
+    dueno = f["dueno"]
+    if dueno is not None:
+        de = "tuyo" if dueno["es_yo"] else f"de {e(dueno['nombre'])}"
+        fila = f"👤 Es {de} · cláusula {corto(dueno['clausula'])}"
+        if dueno["protegido_hasta"] > ahora:
+            hasta = dueno["protegido_hasta"].astimezone(MADRID)
+            fila += f" (protegida hasta el {hasta:%d/%m %H:%M})"
+        lineas.append(fila)
+    elif f["mercado"] is None:
+        lineas.append("👤 Libre (no está en ninguna plantilla)")
+    if f["mercado"] is not None:
+        lineas.append(
+            f"🛒 En el mercado: sale por {corto(f['mercado']['precio_salida'])}"
+        )
+    if f["puntos"]:
+        racha = " · ".join(f"J{j} {p}" for j, p in f["puntos"])
+        lineas.append(f"📊 {racha}")
+    if perfil is not None:
+        fila = (
+            f"🔮 Próxima jornada: {coma(perfil['ep'])} pts esperados · "
+            f"juega al {pct(perfil['p_juega'])}"
+        )
+        lineas.append(fila)
+        if perfil.get("estado") in _BAJAS:
+            lineas.append(_linea_baja(perfil))
+    return "\n".join(lineas)
+
+
+def estado_bot(
+    ultima: dict | None,
+    liga_ok: bool | None,
+    epoca: datetime | None,
+    siguiente: datetime | None,
+) -> str:
+    """ℹ️ Cómo está el bot: última recogida, liga, época y próxima tarea."""
+    lineas = ["ℹ️ <b>ESTADO DEL BOT</b>"]
+    if ultima is None:
+        lineas.append("Aún no ha recogido nada")
+    else:
+        fin = ultima["fin"].astimezone(MADRID)
+        icono = "✅" if ultima["estado"] == "ok" else "⚠️"
+        lineas.append(
+            f"{icono} Última recogida: {e(ultima['tipo'])} del {fin:%d/%m %H:%M} "
+            f"({e(ultima['estado'])})"
+        )
+    if liga_ok is not None:
+        lineas.append(
+            "✅ Liga: la de siempre" if liga_ok else "🚨 Liga: la sesión está en otra"
+        )
+    if epoca is not None:
+        lineas.append(f"🔄 Época desde el {epoca.astimezone(MADRID):%d/%m/%Y}")
+    if siguiente is not None:
+        momento = siguiente.astimezone(MADRID)
+        dia = _DIAS[momento.weekday()].lower()
+        lineas.append(f"⏰ Próxima tarea: {dia} {momento:%d/%m %H:%M}")
+    return "\n".join(lineas)

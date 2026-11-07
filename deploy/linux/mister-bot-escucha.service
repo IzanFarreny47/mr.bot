@@ -1,0 +1,21 @@
+# El menú de Telegram (/menu y botones): un proceso permanente que espera tus mensajes.
+# Va junto al timer (o al servicio): este solo contesta, no hace las tareas.
+# Instalación (como tu usuario, sin root):
+#   cp mister-bot-escucha.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now mister-bot-escucha.service
+# Ver si va: systemctl --user status mister-bot-escucha.service
+# %h es tu carpeta personal: ajusta la ruta si el proyecto está en otro sitio.
+[Unit]
+Description=Mister Bot: menú de Telegram
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/mister_bot
+ExecStart=%h/mister_bot/.venv/bin/python main.py escuchar
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

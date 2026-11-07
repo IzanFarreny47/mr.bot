@@ -1,0 +1,230 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from core import escucha
+from core.escucha import Escucha, a_euros, botones_menu
+from core.notifier import LIMITE, ErrorTelegram
+from tests.builders import CONFIG_MODELOS as CONFIG
+
+AHORA = datetime(2026, 11, 7, 12, tzinfo=UTC)
+
+
+class TelegramFalso:
+    chat_id = "42"
+
+    def __init__(self, novedades=()):
+        self.salida: list[tuple[str, str, list | None]] = []
+        self.novedades = list(novedades)
+        self.botones_respondidos = []
+
+    def mandar(self, texto, botones=None):
+        self.salida.append(("mandar", texto, botones))
+        return 1
+
+    def editar(self, mensaje_id, texto, botones=None):
+        self.salida.append(("editar", texto, botones))
+
+    def responder_boton(self, boton_id):
+        self.botones_respondidos.append(boton_id)
+
+    def poner_comandos(self, comandos):
+        pass
+
+    def actualizaciones(self, desde, espera):
+        if not self.novedades:
+            raise ErrorTelegram("sin red")
+        return [self.novedades.pop(0)]
+
+    def textos(self):
+        return [t for _, t, _ in self.salida]
+
+
+class BdFalsa:
+    def __init__(self):
+        self.ejecucion = {
+            "tipo": "informe",
+            "fin": AHORA,
+            "estado": "ok",
+            "error": None,
+        }
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+    def ultima_ejecucion(self):
+        return self.ejecucion
+
+    def buscar_jugadores(self, texto):
+        todos = [
+            {"id": 1, "nombre": "Pedri", "posicion": "MED", "equipo": "Barcelona"},
+            {"id": 2, "nombre": "Pedro Díaz", "posicion": "MED", "equipo": "X"},
+        ]
+        return [j for j in todos if texto.lower() in j["nombre"].lower()]
+
+    def ficha_jugador(self, jid, ahora):
+        return {
+            "id": jid,
+            "nombre": "Pedri",
+            "posicion": "MED",
+            "equipo": "Barcelona",
+            "valores": [],
+            "puntos": [],
+            "dueno": None,
+            "mercado": None,
+        }
+
+
+def _escucha(telegram=None, bd=None):
+    llamadas = []
+    bd = bd or BdFalsa()
+
+    def recomendar(config, b, ahora, objetivo=None, guardar=True):
+        assert guardar is False  # el menú nunca guarda recomendaciones
+        llamadas.append(objetivo)
+        return SimpleNamespace(
+            precio=None, alertas=["sin datos"], once=None, inputs={}, fecha_corte=AHORA
+        )
+
+    e = Escucha(
+        telegram or TelegramFalso(),
+        lambda: bd,
+        CONFIG,
+        recomendar,
+        lambda r, objetivo: f"plan para {objetivo}",
+        ahora=lambda: AHORA,
+    )
+    return e, llamadas
+
+
+def _mensaje(texto, chat=42, cuando=AHORA):
+    return {
+        "update_id": 1,
+        "message": {
+            "message_id": 5,
+            "chat": {"id": chat},
+            "date": int(cuando.timestamp()),
+            "text": texto,
+        },
+    }
+
+
+def _boton(dato, chat=42):
+    return {
+        "update_id": 2,
+        "callback_query": {
+            "id": "b1",
+            "data": dato,
+            "message": {"message_id": 5, "chat": {"id": chat}},
+        },
+    }
+
+
+def test_menu_manda_los_botones():
+    e, _ = _escucha()
+    e.atender(_mensaje("/menu"), AHORA)
+    ((tipo, texto, botones),) = e.notifier.salida
+    assert tipo == "mandar" and "MENÚ" in texto
+    datos = {b["callback_data"] for fila in botones for b in fila}
+    assert {"s:mercado", "s:once", "p:jugador", "p:vender", "s:estado"} <= datos
+    assert all(len(fila) <= 2 for fila in botones_menu())
+
+
+def test_solo_contesta_a_su_chat_y_no_a_lo_viejo():
+    e, _ = _escucha()
+    e.atender(_mensaje("/menu", chat=666), AHORA)
+    e.atender(_boton("s:once", chat=666), AHORA)
+    e.atender(_mensaje("/menu", cuando=AHORA - timedelta(hours=1)), AHORA)
+    assert e.notifier.salida == []
+
+
+def test_un_boton_edita_el_mensaje_y_el_motor_se_reutiliza_hasta_otra_recogida():
+    bd = BdFalsa()
+    e, llamadas = _escucha(bd=bd)
+    e.atender(_boton("s:mercado"), AHORA)
+    e.atender(_boton("s:once"), AHORA)
+    assert [t for t, _, _ in e.notifier.salida] == ["editar", "editar"]
+    assert e.notifier.botones_respondidos == ["b1", "b1"]
+    assert llamadas == [None]  # una sola vez
+    bd.ejecucion = {**bd.ejecucion, "fin": AHORA + timedelta(hours=1)}
+    e.atender(_boton("s:ventas"), AHORA)
+    assert llamadas == [None, None]
+
+
+def test_lo_largo_se_manda_aparte_troceado():
+    e, _ = _escucha()
+    e.responder(5, "x\n" * LIMITE, [[{"text": "🏠", "callback_data": "m"}]])
+    tipos = [t for t, _, _ in e.notifier.salida]
+    assert "editar" not in tipos and len(tipos) >= 2
+    assert e.notifier.salida[-1][2] is not None  # el botón, en el último
+
+
+def test_buscar_un_jugador():
+    e, _ = _escucha()
+    e.atender(_boton("p:jugador"), AHORA)
+    assert e.esperando == "jugador"
+    e.escrito("pedr")  # dos: elige con botones
+    assert "¿Cuál" in e.notifier.textos()[-1]
+    datos = [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
+    assert datos[:2] == ["j:1", "j:2"]
+    e.escrito("pedri")  # uno: su ficha
+    assert "Pedri" in e.notifier.textos()[-1] and e.esperando is None
+    e.atender(_boton("p:jugador"), AHORA)
+    e.escrito("nadie")
+    assert "No encuentro" in e.notifier.textos()[-1]
+
+
+def test_vender_para_un_importe():
+    e, llamadas = _escucha()
+    e.atender(_boton("p:vender"), AHORA)
+    e.escrito("no sé")
+    assert "No entiendo" in e.notifier.textos()[-1] and e.esperando == "vender"
+    e.escrito("5,5M")
+    assert "plan para 5500000" in e.notifier.textos()[-1]
+    assert llamadas == [5_500_000] and e.esperando is None
+
+
+def test_texto_sin_menu_responde_la_ayuda():
+    e, _ = _escucha()
+    e.escrito("hola")
+    assert "/menu" in e.notifier.textos()[-1]
+
+
+@pytest.mark.parametrize(
+    ("texto", "euros"),
+    [
+        ("5M", 5_000_000),
+        ("5,5 m", 5_500_000),
+        ("500k", 500_000),
+        ("5.000.000", 5_000_000),
+        ("5000000 €", 5_000_000),
+        ("0", None),
+        ("cinco", None),
+    ],
+)
+def test_importes(texto, euros):
+    assert a_euros(texto) == euros
+
+
+def test_el_bucle_sigue_si_falla_telegram_o_un_mensaje(monkeypatch):
+    telegram = TelegramFalso([_mensaje("/menu")])
+    e, _ = _escucha(telegram)
+    vueltas = iter([False, False, True])
+    pausas = []
+    e.bucle(parar=lambda: next(vueltas), dormir=pausas.append)
+    assert any("MENÚ" in t for t in telegram.textos())
+    assert pausas == [escucha.PAUSA_ERROR_S]  # la segunda vuelta, sin red
+
+    def roto(*a):
+        raise RuntimeError("bd rota")
+
+    telegram = TelegramFalso([_mensaje("/menu")])
+    e, _ = _escucha(telegram)
+    monkeypatch.setattr(e, "escrito", roto)
+    vueltas = iter([False, True])
+    e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
+    assert "No he podido" in telegram.textos()[-1]

@@ -16,7 +16,8 @@
   con lo guardado y los parámetros que propone (sin red; cambiarlos es a mano).
 - `informe`, `vigilar`, `prejornada`: una tarea programada, ya (recoge y avisa).
 - `pendientes`: hace las tareas que toquen ahora (para el planificador del sistema).
-- `servicio`: se queda corriendo y hace cada tarea a su hora."""
+- `servicio`: se queda corriendo y hace cada tarea a su hora.
+- `escuchar`: el menú de Telegram (/menu y botones); se queda corriendo."""
 
 from __future__ import annotations
 
@@ -738,6 +739,26 @@ def _reinicio(bd: BaseDatos, ahora: datetime, config: dict, deshacer: bool) -> s
     )
 
 
+def _escuchar() -> int:
+    """El menú de Telegram: no necesita el token de Mister (no le pide nada)."""
+    from core.escucha import Escucha
+
+    config = cargar_config()
+    notifier = Notifier.desde_entorno(config)
+    if notifier is None:
+        print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
+        return 1
+    escucha = Escucha(
+        notifier, lambda: BaseDatos(ruta_bd()), config, recomendar, texto_plan_venta
+    )
+    logging.getLogger(__name__).info("Menú de Telegram: escuchando")
+    try:
+        escucha.bucle()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 ORDENES_TAREAS = ("informe", "vigilar", "prejornada", "pendientes", "servicio")
 
 
@@ -756,6 +777,7 @@ def main(argv: list[str] | None = None) -> int:
             "copia",
             "liga",
             "reinicio",
+            "escuchar",
             *ORDENES_TAREAS,
             "setup",
         ],
@@ -826,6 +848,8 @@ def main(argv: list[str] | None = None) -> int:
             ),
             lambda resultado: texto_plan_venta(resultado, args.importe),
         )
+    if args.comando == "escuchar":
+        return _escuchar()
     token = os.environ.get("MISTER_REFRESH_TOKEN")
     if not token:
         print(MENSAJE_SIN_TOKEN, file=sys.stderr)

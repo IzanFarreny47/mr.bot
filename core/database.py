@@ -10,6 +10,7 @@ import json
 import logging
 import shutil
 import sqlite3
+import unicodedata
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -478,6 +479,13 @@ def _clausula_de(f: sqlite3.Row) -> dict:
         "escudo": None if f["escudo"] is None else bool(f["escudo"]),
         "protegido_hasta": datetime.fromisoformat(f["protegido_hasta"]),
     }
+
+
+def _normalizar(texto: str) -> str:
+    """Sin tildes ni mayúsculas, para buscar nombres."""
+    sin_tildes = unicodedata.normalize("NFKD", texto)
+    limpio = "".join(c for c in sin_tildes if not unicodedata.combining(c))
+    return limpio.lower().strip()
 
 
 class BaseDatos:
@@ -1868,6 +1876,87 @@ class BaseDatos:
             params = (_iso(hasta),)
         inicio = self._con.execute(consulta, params).fetchone()["i"]
         return None if inicio is None else datetime.fromisoformat(inicio)
+
+    # --- Menú de Telegram (core/menu.py) ------------------------------------------
+
+    def buscar_jugadores(self, texto: str, limite: int = 8) -> list[dict]:
+        """Jugadores activos cuyo nombre contiene `texto` (sin tildes ni mayúsculas),
+        primero los que empiezan por él; `id`, `nombre`, `posicion`, `equipo`."""
+        buscado = _normalizar(texto)
+        if not buscado:
+            return []
+        filas = self._con.execute(
+            "SELECT j.id, j.nombre, j.posicion, e.nombre AS equipo FROM jugadores j "
+            "LEFT JOIN equipos_laliga e ON e.id = j.equipo_id WHERE j.activo = 1"
+        ).fetchall()
+        encontrados = []
+        for f in filas:
+            nombre = _normalizar(f["nombre"])
+            if buscado in nombre:
+                palabras = nombre.split()
+                orden = 0 if any(p.startswith(buscado) for p in palabras) else 1
+                encontrados.append((orden, f["nombre"], dict(f)))
+        encontrados.sort(key=lambda x: (x[0], x[1]))
+        return [d for _, _, d in encontrados[:limite]]
+
+    def ficha_jugador(self, jugador_id: int, ahora: datetime) -> dict | None:
+        """Lo que se sabe de un jugador para enseñarlo: datos, valores de las dos
+        últimas semanas, puntos de las últimas jornadas, de quién es (y su cláusula) y
+        si está en el mercado."""
+        f = self._con.execute(
+            "SELECT j.id, j.nombre, j.posicion, e.nombre AS equipo FROM jugadores j "
+            "LEFT JOIN equipos_laliga e ON e.id = j.equipo_id WHERE j.id = ?",
+            (jugador_id,),
+        ).fetchone()
+        if f is None:
+            return None
+        dia = self._con.execute(
+            "SELECT MAX(fecha) AS f FROM plantillas_snapshot"
+        ).fetchone()["f"]
+        dueno = None
+        if dia is not None:
+            d = self._con.execute(
+                "SELECT m.nombre, m.es_yo, p.clausula, p.protegido_hasta "
+                "FROM plantillas_snapshot p JOIN managers m ON m.id = p.manager_id "
+                "WHERE p.fecha = ? AND p.jugador_id = ?",
+                (dia, jugador_id),
+            ).fetchone()
+            if d is not None:
+                dueno = {
+                    "nombre": d["nombre"],
+                    "es_yo": bool(d["es_yo"]),
+                    "clausula": d["clausula"],
+                    "protegido_hasta": datetime.fromisoformat(d["protegido_hasta"]),
+                }
+        mercado = next(
+            (o for o in self.mercado_hasta(ahora) if o["jugador_id"] == jugador_id),
+            None,
+        )
+        return {
+            "id": f["id"],
+            "nombre": f["nombre"],
+            "posicion": f["posicion"],
+            "equipo": f["equipo"],
+            "valores": self.historico_valor(jugador_id, 15, dia_madrid(ahora)),
+            "puntos": self.puntos_ultimas(jugador_id, 5),
+            "dueno": dueno,
+            "mercado": mercado,
+        }
+
+    def ultima_ejecucion(self) -> dict | None:
+        """La última ejecución terminada (`tipo`, `fin`, `estado`, `error`)."""
+        f = self._con.execute(
+            "SELECT tipo, fin, estado, error FROM ejecuciones WHERE fin IS NOT NULL "
+            "ORDER BY fin DESC LIMIT 1"
+        ).fetchone()
+        if f is None:
+            return None
+        return {
+            "tipo": f["tipo"],
+            "fin": datetime.fromisoformat(f["fin"]),
+            "estado": f["estado"],
+            "error": f["error"],
+        }
 
     # --- Tareas programadas -----------------------------------------------------
 
