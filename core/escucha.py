@@ -33,7 +33,7 @@ from core.ajustes import a_euros
 from core.database import BaseDatos
 from core.notifier import LIMITE, ErrorTelegram, Notifier, trocear
 from core.tiempo import MADRID
-from logic import mensajes
+from logic import mensajes, perfil
 from logic.formato import corto
 from logic.recommender import ResultadoMotor
 
@@ -164,6 +164,7 @@ _MENU_DE_AJUSTE = {
     "silenciar": "avisos",
     "reserva": "juego",
     "pujas": "juego",
+    "estilo": "juego",
     "fin_ciclo": "ciclo",
     "reinicio": "ciclo",
     "deshacer": "ciclo",
@@ -469,12 +470,15 @@ class Escucha:
             ]
         elif cual == "juego":
             pujas = ajustes.valor(c, ("notificaciones", "max_pujas"))
+            emoji, nombre, explicacion = perfil.ESTILOS[perfil.estilo(c)]
             lineas += [
                 "🎮 <b>CÓMO JUEGA</b>",
+                f"🎯 Estilo: {emoji} {nombre} <i>({explicacion})</i>",
                 f"💶 Reserva mínima: {mostrar['reserva']}",
                 f"🛒 Pujas en el informe: {pujas}",
             ]
             opciones = [
+                _boton("🎯 Estilo de juego", "o:estilo"),
                 _boton("💶 Reserva mínima", "e:reserva"),
                 _boton("🛒 Pujas en el informe", "o:pujas"),
             ]
@@ -514,6 +518,19 @@ class Escucha:
                 "también lo urgente: el bot sigue trabajando y no te pierdes nada"
             )
             return texto, [*_en_filas(opciones), volver]
+        if cual == "estilo":
+            actual = perfil.estilo(self.config)
+            lineas = ["🎯 <b>ESTILO DE JUEGO</b>"]
+            botones = []
+            for clave, (emoji, nombre, explicacion) in perfil.ESTILOS.items():
+                marca = " ✅" if clave == actual else ""
+                lineas.append(f"{emoji} <b>{nombre}</b>{marca}: {explicacion}")
+                botones.append([_boton(f"{emoji} {nombre}", f"v:estilo:{clave}")])
+            lineas.append(
+                "<i>Cambia cuánto pide una puja para recomendarla y cuánto pesan "
+                "los puntos frente al dinero. La reserva mínima no la toca.</i>"
+            )
+            return "\n".join(lineas), [*botones, volver]
         if cual == "pujas":
             opciones = [_boton(str(n), f"v:pujas:{n}") for n in ajustes.MAX_PUJAS]
             texto = "🛒 ¿Cuántas pujas enseña el informe? (🛒 Mercado las enseña todas)"
@@ -551,6 +568,10 @@ class Escucha:
             return (
                 "Avisos con sonido otra vez" if hasta is None else "Avisos silenciados"
             )
+        if clave == "estilo" and eleccion in perfil.ESTILOS:
+            self._guardar(("perfil",), eleccion)
+            emoji, nombre, _ = perfil.ESTILOS[eleccion]
+            return f"Estilo de juego: {emoji} {nombre}"
         if (
             clave == "pujas"
             and eleccion.isdigit()

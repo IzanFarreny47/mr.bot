@@ -247,14 +247,19 @@ def valor_para_mi(
     config: dict,
     ks: Sequence[int] | None = None,
 ) -> Valoracion:
-    """`valor_justo = valor_dinero × (valor + ΔV_7d) + EP_marginal × €/punto`, con los
+    """`valor_justo = valor_dinero × (valor + peso × ΔV_7d) + EP_marginal × €/punto`
+    (`peso`: `valoracion.peso_subidas` o `peso_bajadas`, del estilo de juego), con los
     puntos de las jornadas `ks` (por defecto, todo el horizonte).
 
     El valor de mercado también se multiplica por `valor_dinero`: tras el reinicio se
     pierde la plantilla, así que revenderla deja de valer."""
     marginal = ep_marginal(jugador, mi_plantilla, config, ks)
     jornadas = config["horizonte_jornadas"] if ks is None else len(ks)
-    financiero = round(precio.valor_dinero * (jugador.valor + jugador.delta_7d))
+    # El estilo de juego (logic/perfil.py) pesa más o menos las subidas y las bajadas.
+    pesos = config.get("valoracion", {})
+    clave = "peso_subidas" if jugador.delta_7d >= 0 else "peso_bajadas"
+    delta = round(jugador.delta_7d * pesos.get(clave, 1.0))
+    financiero = round(precio.valor_dinero * (jugador.valor + delta))
     valor_puntos = round(marginal * precio.euros_por_punto)
 
     factores = [
@@ -267,14 +272,14 @@ def valor_para_mi(
             f"Valor {millones(jugador.valor)} con "
             f"{'subida' if jugador.delta_7d >= 0 else 'bajada'} de "
             f"{millones(jugador.delta_7d)} esperada en 7 días",
-            jugador.delta_7d * precio.valor_dinero,
+            delta * precio.valor_dinero,
         ),
     ]
     if precio.valor_dinero < 1:
         factores.append(
             Factor(
                 "El dinero pierde valor: la reventa vale menos",
-                financiero - (jugador.valor + jugador.delta_7d),
+                financiero - (jugador.valor + delta),
             )
         )
     return Valoracion(

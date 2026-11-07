@@ -424,3 +424,17 @@ def test_un_ajuste_desconocido_vuelve_a_ajustes():
     e, _ = _escucha()
     e.atender(_boton("v:nada:1"))
     assert "AJUSTES" in e.notifier.textos()[-1]
+
+
+def test_elegir_el_estilo_de_juego():
+    e, _ = _escucha()
+    e.atender(_boton("n:juego"))
+    assert "Ganar la liga" in e.notifier.textos()[-1]
+    e.atender(_boton("o:estilo"))
+    datos = [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
+    assert "v:estilo:conservador" in datos
+    e.atender(_boton("v:estilo:conservador"))
+    assert "✅ Estilo de juego: 🛡️ Conservador" in e.notifier.textos()[-1]
+    assert e.config["perfil"] == "conservador"
+    e.atender(_boton("v:estilo:kamikaze"))  # uno que no existe: no se guarda
+    assert e.config["perfil"] == "conservador"
