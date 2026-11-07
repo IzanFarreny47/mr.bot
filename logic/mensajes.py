@@ -10,7 +10,7 @@ plegables, que `trocear` nunca parte."""
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from typing import Any
 
@@ -122,6 +122,11 @@ def _saldo(resultado: ResultadoMotor) -> list[str]:
 
 def _urgente(resultado: ResultadoMotor, config: dict, porques: list[str]) -> list[str]:
     """Saldo negativo al empezar la jornada y cláusulas en riesgo."""
+    return _venta_urgente(resultado, porques) + _blindajes(resultado, config, porques)
+
+
+def _venta_urgente(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
+    """Lo que hay que vender para no empezar la jornada en negativo."""
     filas = []
     nombres = resultado.inputs.get("jugadores", {})
     for r in _de_tipo(resultado, "saldo"):
@@ -136,6 +141,14 @@ def _urgente(resultado: ResultadoMotor, config: dict, porques: list[str]) -> lis
                 f"<b>Saldo</b>: empezarías con {corto(r.detalle['saldo_proyectado'])} "
                 "y con saldo negativo no puntúas"
             )
+    return filas
+
+
+def _blindajes(
+    resultado: ResultadoMotor, config: dict, porques: list[str]
+) -> list[str]:
+    """Mis cláusulas que conviene subir."""
+    filas = []
     dias = config["clausulas"]["dias_horizonte"]
     for r in _de_tipo(resultado, "clausula"):
         if r.accion == "blindar":
@@ -508,7 +521,8 @@ def ventas(resultado: ResultadoMotor) -> str:
     if resultado.precio is None:
         return "\n".join(f"• {e(a)}" for a in resultado.alertas)
     porques: list[str] = []
-    filas = _ventas(resultado, porques)
+    urgentes = _venta_urgente(resultado, porques)
+    filas = [f"🚨 {f}" for f in urgentes] + _ventas(resultado, porques)
     return _con_porques(
         _titulo("🏷️", "VENTAS"), filas, porques, "No hace falta vender a nadie"
     )
@@ -519,9 +533,7 @@ def clausulas(resultado: ResultadoMotor, config: dict) -> str:
     if resultado.precio is None:
         return "\n".join(f"• {e(a)}" for a in resultado.alertas)
     porques: list[str] = []
-    blindajes = [
-        f for f in _urgente(resultado, config, porques) if f.startswith("Blinda")
-    ]
+    blindajes = _blindajes(resultado, config, porques)
     clausulazos = _clausulazos(resultado, porques)
     filas = []
     if blindajes:
@@ -555,18 +567,17 @@ def ficha_jugador(f: dict, perfil: dict | None, ahora: datetime) -> str:
         f"🔎 <b>{e(f['nombre'])}</b> · {e(f['posicion'])}"
         + (f" · {e(f['equipo'])}" if f.get("equipo") else "")
     ]
-    valores = f["valores"]
+    valores = dict(f["valores"])
     if valores:
-        hoy = valores[-1][1]
+        dia, hoy = max(valores.items())
         fila = f"💶 {corto(hoy)}"
         cambios = []
         for dias, texto in ((1, "ayer"), (7, "7 días")):
-            if len(valores) > dias:
-                antes = valores[-1 - dias][1]
-                if antes:
-                    cambios.append(
-                        f"{(hoy - antes) / antes:+.1%} {texto}".replace(".", ",")
-                    )
+            antes = _valor_hace(valores, dia, dias)
+            if antes:
+                cambios.append(
+                    f"{(hoy - antes) / antes:+.1%} {texto}".replace(".", ",")
+                )
         if cambios:
             fila += f" ({' · '.join(cambios)})"
         lineas.append(fila)
@@ -596,6 +607,15 @@ def ficha_jugador(f: dict, perfil: dict | None, ahora: datetime) -> str:
         if perfil.get("estado") in _BAJAS:
             lineas.append(_linea_baja(perfil))
     return "\n".join(lineas)
+
+
+def _valor_hace(valores: dict, dia, dias: int) -> int | None:
+    """El valor de hace `dias` días (o de uno o dos días antes, si ese falta)."""
+    for margen in range(3):
+        valor = valores.get(dia - timedelta(days=dias + margen))
+        if valor:
+            return valor
+    return None
 
 
 def estado_bot(

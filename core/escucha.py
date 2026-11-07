@@ -9,10 +9,11 @@ escribes al bot y los botones que pulsas, y contesta.
 
 Solo enseña: **no toca nada en Mister** ni le pide nada (usa lo que ya ha recogido el
 bot y el motor, sin guardar recomendaciones). Solo contesta a `TELEGRAM_CHAT_ID`: lo
-que escriba cualquier otro se ignora. Lo pulsado mientras el proceso estaba parado y
-más viejo que `MAX_ANTIGUEDAD` se descarta (respondería a algo que ya no pediste).
+que escriba cualquier otro se ignora. Lo escrito o pulsado mientras el proceso estaba
+parado se descarta al arrancar (respondería a algo que ya no pediste).
 
-El motor tarda unos segundos: su resultado se guarda hasta la siguiente recogida.
+El motor tarda unos segundos: su resultado se reutiliza hasta la siguiente recogida o
+`VIGENCIA_MOTOR` (depende de la hora: bloqueo de cláusulas, mercados que quedan...).
 """
 
 from __future__ import annotations
@@ -27,12 +28,8 @@ from typing import Any
 
 from core import scheduler
 from core.database import BaseDatos
-from core.evaluacion import evaluar_onces
 from core.notifier import LIMITE, ErrorTelegram, Notifier, trocear
-from core.tiempo import dia_madrid
 from logic import mensajes
-from logic.evaluacion import resumen as resumen_evaluacion
-from logic.evaluacion_once import resumen_onces
 from logic.formato import corto
 from logic.recommender import ResultadoMotor
 
@@ -40,7 +37,7 @@ log = logging.getLogger(__name__)
 
 ESPERA_S = 50  # long polling: lo que espera Telegram con la conexión abierta
 PAUSA_ERROR_S = 15  # sin conexión: se vuelve a probar al rato
-MAX_ANTIGUEDAD = timedelta(minutes=10)
+VIGENCIA_MOTOR = timedelta(minutes=15)
 COMANDOS = [("menu", "Abre el menú"), ("ayuda", "Qué puedo hacer")]
 
 MENU = "m"
@@ -80,14 +77,20 @@ def boton_volver() -> list[list[dict]]:
 
 
 def a_euros(texto: str) -> int | None:
-    """ "5M", "5,5 M", "500k", "5.000.000" o "5000000" en euros; None si no lo es."""
+    """ "5M", "5,5 M", "500k", "5.000.000" o "5000000" en euros; None si no lo es.
+    Sin M ni k son euros: "5,5" o "300" (¿millones?) no se aceptan, para no calcular
+    un plan para 55 €."""
     t = texto.strip().lower().replace(" ", "").replace("€", "")
     coincide = re.fullmatch(r"(\d[\d.,]*)(m|k)?", t)
     if coincide is None:
         return None
     numero, sufijo = coincide.groups()
-    if sufijo is None:  # euros: los puntos y comas son separadores de miles
+    if sufijo is None:  # euros: los puntos y comas solo separan miles
+        if not re.fullmatch(r"\d{1,3}([.,]\d{3})+|\d+", numero):
+            return None
         euros = int(re.sub(r"[.,]", "", numero))
+        if euros < 1000:
+            return None
     else:
         if len(re.findall(r"[.,]", numero)) > 1:
             return None
@@ -120,8 +123,7 @@ class Escucha:
             self.notifier.poner_comandos(COMANDOS)
         except ErrorTelegram as e:
             log.warning("No se han podido poner los comandos: %s", e)
-        desde = None
-        arranque = self.ahora()
+        desde = self._descartar_pendientes()
         while not parar():
             try:
                 novedades = self.notifier.actualizaciones(desde, ESPERA_S)
@@ -132,10 +134,23 @@ class Escucha:
             for novedad in novedades:
                 desde = novedad["update_id"] + 1
                 try:
-                    self.atender(novedad, arranque)
+                    self.atender(novedad)
                 except Exception:
                     log.exception("Fallo al atender un mensaje del menú")
                     self._mandar_seguro("⚠️ No he podido hacerlo: mira el log del bot")
+
+    def _descartar_pendientes(self) -> int | None:
+        """Lo que llegó con el proceso parado no se contesta: devuelve desde dónde
+        seguir."""
+        try:
+            pendientes = self.notifier.actualizaciones(None, 0)
+        except ErrorTelegram as e:
+            log.warning("Telegram: %s", e)
+            return None
+        if not pendientes:
+            return None
+        log.info("Descartados %s mensajes de cuando estaba parado", len(pendientes))
+        return pendientes[-1]["update_id"] + 1
 
     def _mandar_seguro(self, texto: str) -> None:
         try:
@@ -145,7 +160,7 @@ class Escucha:
 
     # --- Qué ha llegado -------------------------------------------------------------
 
-    def atender(self, novedad: dict, arranque: datetime) -> None:
+    def atender(self, novedad: dict) -> None:
         boton = novedad.get("callback_query")
         mensaje = boton["message"] if boton else novedad.get("message")
         if (
@@ -154,12 +169,12 @@ class Escucha:
         ):
             return  # de otro chat: no se contesta
         if boton:
-            self.notifier.responder_boton(boton["id"])
+            try:
+                self.notifier.responder_boton(boton["id"])
+            except ErrorTelegram as e:  # solo quita el relojito: se sigue igual
+                log.warning("Telegram: %s", e)
             self.pulsado(boton.get("data", ""), mensaje["message_id"])
             return
-        cuando = datetime.fromtimestamp(mensaje.get("date", 0), UTC)
-        if cuando < arranque - MAX_ANTIGUEDAD:
-            return  # escrito con el proceso parado, hace rato
         self.escrito((mensaje.get("text") or "").strip())
 
     def escrito(self, texto: str) -> None:
@@ -196,11 +211,14 @@ class Escucha:
     # --- Respuestas -----------------------------------------------------------------
 
     def responder(self, mensaje_id: int, texto: str, botones: list[list[dict]]) -> None:
-        """Edita el mensaje del menú si cabe; si no, lo manda aparte troceado (el
-        botón de volver, en el último trozo)."""
+        """Edita el mensaje del menú si cabe; si no, lo manda aparte troceado."""
         if len(texto) <= LIMITE:
             self.notifier.editar(mensaje_id, texto, botones)
-            return
+        else:
+            self._mandar(texto, botones)
+
+    def _mandar(self, texto: str, botones: list[list[dict]]) -> None:
+        """Un mensaje nuevo, troceado si hace falta (los botones, en el último)."""
         trozos = trocear(texto)
         for trozo in trozos[:-1]:
             self.notifier.mandar(trozo)
@@ -215,10 +233,16 @@ class Escucha:
         return mensajes.menu(ultima["fin"] if ultima else None)
 
     def resultado(self, bd: BaseDatos) -> ResultadoMotor:
-        """El del motor, rehecho solo si ha habido una recogida desde el último."""
+        """El del motor, rehecho si ha habido una recogida desde el último o si tiene
+        más de `VIGENCIA_MOTOR`."""
+        ahora = self.ahora()
         clave = bd.ultima_ejecucion()
-        if self._cache is None or self._cache[0] != clave:
-            r = self.recomendar(self.config, bd, self.ahora(), guardar=False)
+        if (
+            self._cache is None
+            or self._cache[0] != clave
+            or ahora - self._cache[1].fecha_corte > VIGENCIA_MOTOR
+        ):
+            r = self.recomendar(self.config, bd, ahora, guardar=False)
             self._cache = (clave, r)
         return self._cache[1]
 
@@ -227,7 +251,9 @@ class Escucha:
             if cual == "estado":
                 return self._estado(bd)
             if cual == "voy":
-                return self._como_voy(bd)
+                from core.tareas import texto_semanal
+
+                return texto_semanal(bd, self.config, self.ahora())
             r = self.resultado(bd)
         if cual == "informe":
             return mensajes.informe(r, self.config)
@@ -239,37 +265,17 @@ class Escucha:
             return mensajes.clausulas(r, self.config)
         return mensajes.once(r)
 
-    def _como_voy(self, bd: BaseDatos) -> str:
-        ahora = self.ahora()
-        dias = self.config["horarios"]["informe_semanal_dias_evaluacion"]
-        evaluacion = resumen_evaluacion(
-            bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
-        )
-        hace_una_semana = ahora - timedelta(days=7)
-        inicio = bd.inicio_epoca(ahora)
-        reiniciada = inicio is not None and inicio > hace_una_semana
-        return mensajes.semanal(
-            bd.foto_liga(ahora),
-            None if reiniciada else bd.foto_liga(hace_una_semana),
-            evaluacion,
-            ahora,
-            dias,
-            None,
-            resumen_onces(evaluar_onces(bd, self.config, ahora)),
-        )
-
     def _estado(self, bd: BaseDatos) -> str:
         from core.tareas import jornadas_conocidas
 
         ahora = self.ahora()
         siguiente = scheduler.siguiente(ahora, jornadas_conocidas(bd), self.config)
-        # Si la liga está bien se sabe por la última recogida: aquí no se pregunta a
+        # Si la liga está bien se sabe por las recogidas: aquí no se pregunta a
         # Mister (el menú no le hace peticiones).
-        ultima = bd.ultima_ejecucion()
-        liga_ok = None
-        if bd.liga() is not None and ultima is not None:
-            liga_ok = "LigaDistinta" not in (ultima["error"] or "")
-        return mensajes.estado_bot(ultima, liga_ok, bd.inicio_epoca(ahora), siguiente)
+        liga_ok = None if bd.liga() is None else bd.liga_bien_segun_recogidas()
+        return mensajes.estado_bot(
+            bd.ultima_ejecucion(), liga_ok, bd.inicio_epoca(ahora), siguiente
+        )
 
     def _buscar(self, texto: str) -> None:
         with self.abrir_bd() as bd:
@@ -314,6 +320,4 @@ class Escucha:
             r = self.recomendar(self.config, bd, self.ahora(), objetivo, guardar=False)
         cabecera = f"💸 <b>VENDER PARA TENER {corto(objetivo)}</b>"
         texto = cabecera + "\n" + mensajes.e(self.plan_venta(r, objetivo))
-        for trozo in trocear(texto)[:-1]:
-            self.notifier.mandar(trozo)
-        self.notifier.mandar(trocear(texto)[-1], boton_volver())
+        self._mandar(texto, boton_volver())

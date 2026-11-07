@@ -283,40 +283,43 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
 
 
 def _semanal(tarea: Tarea, e: Entorno) -> str:
-    ahora = e.ahora()
     _evaluar(e)
-    dias = e.config["horarios"]["informe_semanal_dias_evaluacion"]
-    evaluacion = resumen_evaluacion(
-        e.bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
-    )
     try:
-        revisiones = recalibracion.revisar(e.bd, e.config, ahora)
+        revisiones = recalibracion.revisar(e.bd, e.config, e.ahora())
     except Exception:
         log.exception("No se ha podido revisar la calibración de los modelos")
         revisiones = None
-    hace_una_semana = ahora - timedelta(days=7)
-    inicio = e.bd.inicio_epoca(ahora)
-    # Con un reinicio en medio, comparar con la semana pasada no tiene sentido.
-    reiniciada = inicio is not None and inicio > hace_una_semana
-    texto = mensajes.semanal(
-        e.bd.foto_liga(ahora),
-        None if reiniciada else e.bd.foto_liga(hace_una_semana),
-        evaluacion,
-        ahora,
-        dias,
-        revisiones,
-        _resumen_onces(e, ahora),
-    )
+    texto = texto_semanal(e.bd, e.config, e.ahora(), revisiones)
     e.notifier.enviar(texto, urgente=False)
     return "enviado"
 
 
-def _resumen_onces(e: Entorno, ahora: datetime) -> dict | None:
+def texto_semanal(
+    bd: BaseDatos, config: dict, ahora: datetime, revisiones: list | None = None
+) -> str:
+    """📈 Cómo voy: lo usan el informe semanal y el botón del menú."""
+    dias = config["horarios"]["informe_semanal_dias_evaluacion"]
+    evaluacion = resumen_evaluacion(
+        bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
+    )
+    hace_una_semana = ahora - timedelta(days=7)
+    inicio = bd.inicio_epoca(ahora)
+    # Con un reinicio en medio, comparar con la semana pasada no tiene sentido.
+    reiniciada = inicio is not None and inicio > hace_una_semana
     try:
-        return resumen_onces(evaluar_onces(e.bd, e.config, ahora))
+        onces = resumen_onces(evaluar_onces(bd, config, ahora))
     except Exception:
         log.exception("No se ha podido evaluar la alineación")
-        return None
+        onces = None
+    return mensajes.semanal(
+        bd.foto_liga(ahora),
+        None if reiniciada else bd.foto_liga(hace_una_semana),
+        evaluacion,
+        ahora,
+        dias,
+        revisiones,
+        onces,
+    )
 
 
 def _copia(tarea: Tarea, e: Entorno) -> str:

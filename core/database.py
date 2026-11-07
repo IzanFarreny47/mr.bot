@@ -1910,24 +1910,25 @@ class BaseDatos:
         ).fetchone()
         if f is None:
             return None
-        dia = self._con.execute(
-            "SELECT MAX(fecha) AS f FROM plantillas_snapshot"
-        ).fetchone()["f"]
+        # La última plantilla leída de cada manager (una recogida a medias deja hoy
+        # solo las de algunos): el jugador es de quien lo tenía en la suya.
+        d = self._con.execute(
+            "SELECT m.nombre, m.es_yo, p.clausula, p.protegido_hasta "
+            "FROM plantillas_snapshot p JOIN managers m ON m.id = p.manager_id "
+            "WHERE p.jugador_id = ? AND m.activo = 1 AND p.fecha = "
+            "(SELECT MAX(fecha) FROM plantillas_snapshot q "
+            "WHERE q.manager_id = p.manager_id) "
+            "ORDER BY p.fecha DESC LIMIT 1",
+            (jugador_id,),
+        ).fetchone()
         dueno = None
-        if dia is not None:
-            d = self._con.execute(
-                "SELECT m.nombre, m.es_yo, p.clausula, p.protegido_hasta "
-                "FROM plantillas_snapshot p JOIN managers m ON m.id = p.manager_id "
-                "WHERE p.fecha = ? AND p.jugador_id = ?",
-                (dia, jugador_id),
-            ).fetchone()
-            if d is not None:
-                dueno = {
-                    "nombre": d["nombre"],
-                    "es_yo": bool(d["es_yo"]),
-                    "clausula": d["clausula"],
-                    "protegido_hasta": datetime.fromisoformat(d["protegido_hasta"]),
-                }
+        if d is not None:
+            dueno = {
+                "nombre": d["nombre"],
+                "es_yo": bool(d["es_yo"]),
+                "clausula": d["clausula"],
+                "protegido_hasta": datetime.fromisoformat(d["protegido_hasta"]),
+            }
         mercado = next(
             (o for o in self.mercado_hasta(ahora) if o["jugador_id"] == jugador_id),
             None,
@@ -1957,6 +1958,23 @@ class BaseDatos:
             "estado": f["estado"],
             "error": f["error"],
         }
+
+    def liga_bien_segun_recogidas(self) -> bool | None:
+        """Si la última recogida que llegó a mirar la liga la encontró bien: True si
+        hay una buena después del último `LigaDistinta`, False si no, None si no hay
+        ninguna de las dos (un error antes de mirar la liga no dice nada)."""
+        f = self._con.execute(
+            "SELECT "
+            "(SELECT MAX(fin) FROM ejecuciones WHERE estado IN ('ok', 'incompleta')) "
+            "AS buena, "
+            "(SELECT MAX(fin) FROM ejecuciones WHERE error LIKE 'LigaDistinta%') "
+            "AS otra"
+        ).fetchone()
+        if f["buena"] is None and f["otra"] is None:
+            return None
+        if f["otra"] is None:
+            return True
+        return f["buena"] is not None and f["buena"] > f["otra"]
 
     # --- Tareas programadas -----------------------------------------------------
 

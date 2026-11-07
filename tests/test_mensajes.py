@@ -300,3 +300,10 @@ def test_las_secciones_del_menu_y_la_ficha():
         ahora + timedelta(minutes=15),
     )
     assert "otra" in estado and "Próxima tarea" in estado
+
+
+def test_la_venta_urgente_sale_en_ventas_y_no_en_clausulas():
+    sit = situacion_motor(saldo=-1_000_000, saldo_futuro=-1_000_000)
+    r = motor(sit=sit)
+    assert "no empieces en negativo" in mensajes.ventas(r)
+    assert "Saldo" not in mensajes.clausulas(r, CONFIG)
