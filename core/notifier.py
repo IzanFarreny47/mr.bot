@@ -295,9 +295,13 @@ class Notifier:
             if "not modified" not in str(e):  # el mismo texto: no es un fallo
                 raise
 
-    def responder_boton(self, boton_id: str) -> None:
-        """Quita el relojito del botón pulsado."""
-        self.llamar("answerCallbackQuery", {"callback_query_id": boton_id})
+    def responder_boton(self, boton_id: str, texto: str | None = None) -> None:
+        """Quita el relojito del botón pulsado; con `texto`, Telegram lo enseña en un
+        aviso pequeño encima del chat (p. ej. el de un botón con candado)."""
+        datos = {"callback_query_id": boton_id}
+        if texto:
+            datos["text"] = texto
+        self.llamar("answerCallbackQuery", datos)
 
     def poner_comandos(self, comandos: list[tuple[str, str]]) -> None:
         """Los comandos que Telegram sugiere al escribir "/"."""

@@ -19,6 +19,7 @@ class TelegramFalso:
         self.novedades = list(novedades)
         self.pendientes = list(pendientes)  # lo que llegó con el proceso parado
         self.botones_respondidos = []
+        self.avisos: list[str | None] = []
 
     def mandar(self, texto, botones=None):
         self.salida.append(("mandar", texto, botones))
@@ -27,8 +28,9 @@ class TelegramFalso:
     def editar(self, mensaje_id, texto, botones=None):
         self.salida.append(("editar", texto, botones))
 
-    def responder_boton(self, boton_id):
+    def responder_boton(self, boton_id, texto=None):
         self.botones_respondidos.append(boton_id)
+        self.avisos.append(texto)
 
     def poner_comandos(self, comandos):
         pass
@@ -140,14 +142,54 @@ def _boton(dato, chat=42):
     }
 
 
-def test_menu_manda_los_botones():
+def test_menu_manda_los_submenus():
     e, _ = _escucha()
     e.atender(_mensaje("/menu"))
     ((tipo, texto, botones),) = e.notifier.salida
     assert tipo == "mandar" and "MENÚ" in texto
     datos = {b["callback_data"] for fila in botones for b in fila}
-    assert {"s:mercado", "s:once", "p:jugador", "p:vender", "s:estado"} <= datos
+    assert datos == {"n:hoy", "n:consultar", "s:estado"}
     assert all(len(fila) <= 2 for fila in botones_menu())
+
+
+def test_un_submenu_y_volver_a_el():
+    e, _ = _escucha()
+    e.atender(_boton("n:hoy"))
+    _, texto, botones = e.notifier.salida[-1]
+    datos = [b["callback_data"] for fila in botones for b in fila]
+    assert "HOY" in texto and "s:mercado" in datos and datos[-1] == "m"
+    e.atender(_boton("s:mercado"))
+    atras = [b["callback_data"] for b in e.notifier.salida[-1][2][0]]
+    assert atras == ["n:hoy", "m"]  # ◀ Atrás al submenú y 🏠 Menú
+
+
+def test_sin_terminar_la_configuracion_todo_lleva_candado():
+    bd = BdFalsa()
+    bd.liga_bien_segun_recogidas = lambda: None  # aún no ha recogido nada
+    e, llamadas = _escucha(bd=bd)
+    e.atender(_mensaje("/menu"))
+    _, texto, botones = e.notifier.salida[-1]
+    etiquetas = [b["text"] for fila in botones for b in fila]
+    assert "Configurar" in texto and "⚙️ Configurar" in etiquetas
+    assert all(t.startswith("🔒") for t in etiquetas[:2])
+    salida = len(e.notifier.salida)
+    for dato in ("l", "s:mercado", "p:jugador", "n:hoy"):
+        e.atender(_boton(dato))
+    assert len(e.notifier.salida) == salida and llamadas == []  # no hace nada
+    assert e.notifier.avisos[-1].startswith("🔒")
+    e.atender(_boton("s:configurar"))
+    assert "primera recogida" in e.notifier.textos()[-1]
+    e.atender(_boton("s:estado"))  # el estado sí se puede ver
+    assert "ESTADO" in e.notifier.textos()[-1]
+
+
+def test_con_la_sesion_en_otra_liga_tambien_hay_candado():
+    bd = BdFalsa()
+    bd.liga_bien_segun_recogidas = lambda: False
+    e, _ = _escucha(bd=bd)
+    e.atender(_boton("s:configurar"))
+    assert "otra liga" in e.notifier.textos()[-1]
+    assert e.pulsado("s:once", 5) is not None
 
 
 def test_solo_contesta_a_su_chat():
@@ -169,7 +211,7 @@ def test_lo_de_cuando_estaba_parado_se_descarta():
 def test_si_falla_quitar_el_relojito_el_boton_funciona_igual():
     telegram = TelegramFalso()
 
-    def falla(boton_id):
+    def falla(boton_id, texto=None):
         raise ErrorTelegram("query is too old")
 
     telegram.responder_boton = falla

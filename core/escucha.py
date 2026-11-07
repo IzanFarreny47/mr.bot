@@ -1,10 +1,13 @@
 """El menú de Telegram (`python main.py escuchar`): un proceso que espera lo que
 escribes al bot y los botones que pulsas, y contesta.
 
-- `/menu` manda el menú con botones: informe, mercado, ventas, once, cláusulas, cómo
-  voy, vender para conseguir X, buscar un jugador y el estado del bot.
-- Cada botón **edita el mismo mensaje** con la respuesta y un botón para volver al
-  menú (si no cabe en un mensaje, la manda aparte, troceada).
+- `/menu` manda el menú: 📋 Hoy ▸ (informe, mercado, ventas, once, cláusulas),
+  🔎 Consultar ▸ (jugador, vender para conseguir X, cómo voy) y ℹ️ Estado.
+- Cada botón **edita el mismo mensaje** con la respuesta y botones para volver (◀ al
+  submenú, 🏠 al menú). Si no cabe en un mensaje, la manda aparte, troceada.
+- Hasta que el bot está listo (liga fijada y una recogida), los submenús salen con 🔒
+  y solo funcionan ⚙️ Configurar y ℹ️ Estado: Telegram no tiene botones en gris, así
+  que al pulsar uno con candado sale un aviso pequeño.
 - Lo que necesita un dato (el jugador, el importe) lo pide y espera tu respuesta.
 
 Solo enseña: **no toca nada en Mister** ni le pide nada (usa lo que ya ha recogido el
@@ -41,15 +44,36 @@ VIGENCIA_MOTOR = timedelta(minutes=15)
 COMANDOS = [("menu", "Abre el menú"), ("ayuda", "Qué puedo hacer")]
 
 MENU = "m"
+CANDADO = "l"  # un botón con candado: aún falta configurar
 _SECCIONES = {
     "informe": "📊 Informe",
     "mercado": "🛒 Mercado",
     "ventas": "🏷️ Ventas",
     "once": "🧩 Once",
-    "clausulas": "🔒 Cláusulas",
+    "clausulas": "🛡️ Cláusulas",
     "voy": "📈 Cómo voy",
+    "estado": "ℹ️ Estado",
+    "configurar": "⚙️ Configurar",
 }
 _PEDIR = {"jugador": "🔎 Jugador", "vender": "💸 Vender para…"}
+# Submenús: (botón, título, explicación, opciones). Las opciones son `s:<sección>` o
+# `p:<dato que pide>`.
+SUBMENUS = {
+    "hoy": (
+        "📋 Hoy ▸",
+        "📋 HOY",
+        "Lo que toca hacer, con los datos de la última recogida",
+        ["s:informe", "s:mercado", "s:ventas", "s:once", "s:clausulas"],
+    ),
+    "consultar": (
+        "🔎 Consultar ▸",
+        "🔎 CONSULTAR",
+        "Pregunta por un jugador, por una venta o por cómo vas",
+        ["p:jugador", "p:vender", "s:voy"],
+    ),
+}
+# Lo que se puede usar sin haber terminado la configuración.
+SIN_CANDADO = {"s:configurar", "s:estado"}
 _TEXTO_PEDIR = {
     "jugador": "🔎 Escribe el nombre (o parte) del jugador",
     "vender": "💸 ¿Cuánto quieres tener? Escribe el importe (p. ej. <code>5M</code>, "
@@ -59,21 +83,55 @@ AYUDA = (
     "Escribe /menu y pulsa los botones. Solo enseño lo que ya sé: no pujo, no vendo "
     "ni toco nada en Mister."
 )
+AVISO_CANDADO = "🔒 Primero termina la configuración (⚙️ Configurar)"
 
 
 def _boton(texto: str, dato: str) -> dict:
     return {"text": texto, "callback_data": dato}
 
 
-def botones_menu() -> list[list[dict]]:
-    opciones = [_boton(t, f"s:{k}") for k, t in _SECCIONES.items()]
-    opciones += [_boton(t, f"p:{k}") for k, t in _PEDIR.items()]
-    opciones.append(_boton("ℹ️ Estado", "s:estado"))
-    return [opciones[i : i + 2] for i in range(0, len(opciones), 2)]
+def _texto_opcion(dato: str) -> str:
+    tipo, _, valor = dato.partition(":")
+    return (_SECCIONES if tipo == "s" else _PEDIR)[valor]
 
 
-def boton_volver() -> list[list[dict]]:
-    return [[_boton("🏠 Menú", MENU)]]
+def _en_filas(botones: list[dict]) -> list[list[dict]]:
+    return [botones[i : i + 2] for i in range(0, len(botones), 2)]
+
+
+def botones_menu(listo: bool = True) -> list[list[dict]]:
+    """El menú principal. Sin terminar la configuración, todo lleva candado menos
+    ⚙️ Configurar y ℹ️ Estado (Telegram no tiene botones en gris)."""
+    principales = [
+        _boton(boton if listo else f"🔒 {boton}", f"n:{clave}" if listo else CANDADO)
+        for clave, (boton, *_) in SUBMENUS.items()
+    ]
+    filas = _en_filas(principales)
+    abajo = [_boton(_SECCIONES["estado"], "s:estado")]
+    if not listo:
+        abajo.insert(0, _boton(_SECCIONES["configurar"], "s:configurar"))
+    return [*filas, abajo]
+
+
+def botones_submenu(clave: str) -> list[list[dict]]:
+    *_, opciones = SUBMENUS[clave]
+    filas = _en_filas([_boton(_texto_opcion(o), o) for o in opciones])
+    return [*filas, [_boton("◀ Atrás", MENU)]]
+
+
+def boton_volver(atras: str = MENU) -> list[list[dict]]:
+    """Volver: al submenú de donde se vino (`n:<submenú>`) y al menú."""
+    if atras == MENU:
+        return [[_boton("🏠 Menú", MENU)]]
+    return [[_boton("◀ Atrás", atras), _boton("🏠 Menú", MENU)]]
+
+
+def _submenu_de(dato: str) -> str:
+    """Desde qué submenú se llega a una opción (para el botón de volver)."""
+    for clave, (*_, opciones) in SUBMENUS.items():
+        if dato in opciones:
+            return f"n:{clave}"
+    return MENU
 
 
 def a_euros(texto: str) -> int | None:
@@ -169,11 +227,11 @@ class Escucha:
         ):
             return  # de otro chat: no se contesta
         if boton:
+            aviso = self.pulsado(boton.get("data", ""), mensaje["message_id"])
             try:
-                self.notifier.responder_boton(boton["id"])
+                self.notifier.responder_boton(boton["id"], aviso)
             except ErrorTelegram as e:  # solo quita el relojito: se sigue igual
                 log.warning("Telegram: %s", e)
-            self.pulsado(boton.get("data", ""), mensaje["message_id"])
             return
         self.escrito((mensaje.get("text") or "").strip())
 
@@ -193,20 +251,60 @@ class Escucha:
         else:
             self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
 
-    def pulsado(self, dato: str, mensaje_id: int) -> None:
+    def pulsado(self, dato: str, mensaje_id: int) -> str | None:
+        """Hace lo del botón; devuelve el texto del aviso pequeño de Telegram, si
+        hay que enseñar uno (un botón con candado)."""
         tipo, _, valor = dato.partition(":")
         if dato == MENU:
             self.esperando = None
-            self.responder(mensaje_id, self._texto_menu(), botones_menu())
-        elif tipo == "s" and valor in (*_SECCIONES, "estado"):
+            texto, botones = self._menu()
+            self.responder(mensaje_id, texto, botones)
+            return None
+        if dato == CANDADO or (dato not in SIN_CANDADO and not self.listo()):
+            return AVISO_CANDADO
+        if tipo == "n" and valor in SUBMENUS:
             self.esperando = None
-            self.responder(mensaje_id, self.seccion(valor), boton_volver())
+            _, titulo, explicacion, _ = SUBMENUS[valor]
+            texto = mensajes.submenu(titulo, explicacion)
+            self.responder(mensaje_id, texto, botones_submenu(valor))
+        elif tipo == "s" and valor in _SECCIONES:
+            self.esperando = None
+            self.responder(
+                mensaje_id, self.seccion(valor), boton_volver(_submenu_de(dato))
+            )
         elif tipo == "p" and valor in _PEDIR:
             self.esperando = valor
-            self.responder(mensaje_id, _TEXTO_PEDIR[valor], boton_volver())
+            self.responder(
+                mensaje_id, _TEXTO_PEDIR[valor], boton_volver(_submenu_de(dato))
+            )
         elif tipo == "j" and valor.isdigit():
             self.esperando = None
-            self.responder(mensaje_id, self._ficha(int(valor)), boton_volver())
+            atras = _submenu_de("p:jugador")
+            self.responder(mensaje_id, self._ficha(int(valor)), boton_volver(atras))
+        return None
+
+    # --- ¿Está listo? -----------------------------------------------------------------
+
+    def pendiente(self) -> list[str]:
+        """Lo que falta para que el bot pueda recomendar, en el orden de hacerlo."""
+        with self.abrir_bd() as bd:
+            liga = bd.liga()
+            buena = bd.liga_bien_segun_recogidas()
+        falta = []
+        if liga is None or buena is None:
+            falta.append(
+                "La primera recogida de datos: se hace sola en la próxima tarea "
+                "programada (o en el ordenador: <code>python main.py recoger</code>)"
+            )
+        elif buena is False:
+            falta.append(
+                "La sesión de Mister está en otra liga: vuelve a la tuya en la web "
+                "(o, si es a propósito, <code>python main.py liga --cambiar</code>)"
+            )
+        return falta
+
+    def listo(self) -> bool:
+        return not self.pendiente()
 
     # --- Respuestas -----------------------------------------------------------------
 
@@ -225,12 +323,15 @@ class Escucha:
         self.notifier.mandar(trozos[-1], botones)
 
     def _mandar_menu(self) -> None:
-        self.notifier.mandar(self._texto_menu(), botones_menu())
+        texto, botones = self._menu()
+        self.notifier.mandar(texto, botones)
 
-    def _texto_menu(self) -> str:
+    def _menu(self) -> tuple[str, list[list[dict]]]:
         with self.abrir_bd() as bd:
             ultima = bd.ultima_ejecucion()
-        return mensajes.menu(ultima["fin"] if ultima else None)
+        pendiente = self.pendiente()
+        texto = mensajes.menu(ultima["fin"] if ultima else None, pendiente)
+        return texto, botones_menu(listo=not pendiente)
 
     def resultado(self, bd: BaseDatos) -> ResultadoMotor:
         """El del motor, rehecho si ha habido una recogida desde el último o si tiene
@@ -250,6 +351,8 @@ class Escucha:
         with self.abrir_bd() as bd:
             if cual == "estado":
                 return self._estado(bd)
+            if cual == "configurar":
+                return mensajes.configurar(self.pendiente())
             if cual == "voy":
                 from core.tareas import texto_semanal
 
@@ -284,18 +387,23 @@ class Escucha:
             self.notifier.mandar(
                 f"No encuentro a nadie con «{mensajes.e(texto)}». Prueba con otra "
                 "parte del nombre.",
-                boton_volver(),
+                boton_volver(_submenu_de("p:jugador")),
             )
             return
         if len(encontrados) == 1:
             self.esperando = None
-            self.notifier.mandar(self._ficha(encontrados[0]["id"]), boton_volver())
+            self.notifier.mandar(
+                self._ficha(encontrados[0]["id"]),
+                boton_volver(_submenu_de("p:jugador")),
+            )
             return
         botones = [
             [_boton(f"{j['nombre']} · {j['posicion']}", f"j:{j['id']}")]
             for j in encontrados
         ]
-        self.notifier.mandar("¿Cuál de ellos?", botones + boton_volver())
+        self.notifier.mandar(
+            "¿Cuál de ellos?", botones + boton_volver(_submenu_de("p:jugador"))
+        )
 
     def _ficha(self, jugador_id: int) -> str:
         ahora = self.ahora()
@@ -312,7 +420,7 @@ class Escucha:
             self.notifier.mandar(
                 "No entiendo el importe. Escríbelo así: <code>5M</code>, "
                 "<code>500k</code> o <code>5000000</code>",
-                boton_volver(),
+                boton_volver(_submenu_de("p:vender")),
             )
             return
         self.esperando = None
@@ -320,4 +428,4 @@ class Escucha:
             r = self.recomendar(self.config, bd, self.ahora(), objetivo, guardar=False)
         cabecera = f"💸 <b>VENDER PARA TENER {corto(objetivo)}</b>"
         texto = cabecera + "\n" + mensajes.e(self.plan_venta(r, objetivo))
-        self._mandar(texto, boton_volver())
+        self._mandar(texto, boton_volver(_submenu_de("p:vender")))
