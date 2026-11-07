@@ -624,6 +624,8 @@ def test_main_recoger_en_otra_liga_avisa_como_las_tareas(monkeypatch, tmp_path, 
     assert "otra liga" in capsys.readouterr().err
     assert [a.clave for a in avisos] == ["error:liga"]
     assert avisos[0].firma is not None
+    with BaseDatos(ruta) as bd:  # el menú se entera de que la liga no está bien
+        assert bd.liga_bien_segun_recogidas() is False
 
 
 def test_recoger_detecta_el_reinicio_de_la_liga(bd):
