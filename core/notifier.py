@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 LIMITE = 4096  # caracteres por mensaje que admite Telegram
-_URL = "https://api.telegram.org/bot{token}/sendMessage"
+_URL = "https://api.telegram.org/bot{token}/{metodo}"
 
 
 class ErrorTelegram(Exception):
@@ -213,16 +213,25 @@ class Notifier:
             bd.guardar_aviso(aviso.clave, _hash(aviso.firma), self._ahora())
 
     def _post(self, texto: str, sin_sonido: bool) -> None:
-        datos = {
-            "chat_id": self._chat_id,
-            "text": texto,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": True,
-            "disable_notification": sin_sonido,
-        }
+        self.llamar(
+            "sendMessage",
+            {
+                "chat_id": self._chat_id,
+                "text": texto,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "disable_notification": sin_sonido,
+            },
+        )
+
+    def llamar(self, metodo: str, datos: dict, timeout: float = 20) -> Any:
+        """Única salida a la Bot API: devuelve `result`. Los errores nunca llevan el
+        token (va en la URL)."""
         try:
             r = self._sesion.post(
-                _URL.format(token=self._token), data=datos, timeout=20
+                _URL.format(token=self._token, metodo=metodo),
+                data=datos,
+                timeout=timeout,
             )
         except requests.RequestException as e:
             # El texto de la excepción lleva la URL, y la URL el token: no se copia.
@@ -236,3 +245,61 @@ class Notifier:
         if r.status_code != 200 or not respuesta.get("ok"):
             descripcion = respuesta.get("description", f"HTTP {r.status_code}")
             raise ErrorTelegram(f"Telegram rechaza el mensaje: {descripcion}")
+        return respuesta.get("result")
+
+    # --- Menú (core/escucha.py) ---------------------------------------------------
+
+    @property
+    def chat_id(self) -> str:
+        return str(self._chat_id)
+
+    def actualizaciones(self, desde: int | None, espera_s: int) -> list[dict]:
+        """Lo nuevo en el chat (mensajes y botones pulsados), esperando hasta
+        `espera_s` segundos si no hay nada (long polling)."""
+        datos: dict[str, Any] = {
+            "timeout": espera_s,
+            "allowed_updates": json.dumps(["message", "callback_query"]),
+        }
+        if desde is not None:
+            datos["offset"] = desde
+        return self.llamar("getUpdates", datos, timeout=espera_s + 15) or []
+
+    def mandar(self, texto: str, botones: list[list[dict]] | None = None) -> int:
+        """Un mensaje (sin trocear: cabe en uno) con botones debajo; su id."""
+        datos = {
+            "chat_id": self._chat_id,
+            "text": texto,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if botones:
+            datos["reply_markup"] = json.dumps({"inline_keyboard": botones})
+        return self.llamar("sendMessage", datos)["message_id"]
+
+    def editar(
+        self, mensaje_id: int, texto: str, botones: list[list[dict]] | None = None
+    ) -> None:
+        """Cambia el texto (y los botones) de un mensaje ya mandado."""
+        datos = {
+            "chat_id": self._chat_id,
+            "message_id": mensaje_id,
+            "text": texto,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        if botones:
+            datos["reply_markup"] = json.dumps({"inline_keyboard": botones})
+        try:
+            self.llamar("editMessageText", datos)
+        except ErrorTelegram as e:
+            if "not modified" not in str(e):  # el mismo texto: no es un fallo
+                raise
+
+    def responder_boton(self, boton_id: str) -> None:
+        """Quita el relojito del botón pulsado."""
+        self.llamar("answerCallbackQuery", {"callback_query_id": boton_id})
+
+    def poner_comandos(self, comandos: list[tuple[str, str]]) -> None:
+        """Los comandos que Telegram sugiere al escribir "/"."""
+        lista = [{"command": c, "description": d} for c, d in comandos]
+        self.llamar("setMyCommands", {"commands": json.dumps(lista)})

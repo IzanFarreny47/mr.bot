@@ -1160,3 +1160,16 @@ def test_el_once_recomendado_se_guarda_y_se_lee(bd):
     # Las de antes de la migración 12 no tienen detalle.
     bd._con.execute("UPDATE recomendaciones SET detalle_json = NULL")
     assert bd.alineaciones_recomendadas(T0.date())[0]["detalle"] is None
+
+
+def test_liga_bien_segun_recogidas(bd):
+    assert bd.liga_bien_segun_recogidas() is None
+    i = bd.iniciar_ejecucion("vigilar", T0)
+    bd.terminar_ejecucion(i, T0, "error", 1, "LigaDistinta: otra liga")
+    assert bd.liga_bien_segun_recogidas() is False
+    i = bd.iniciar_ejecucion("vigilar", T1)
+    bd.terminar_ejecucion(i, T1 + timedelta(minutes=1), "error", 1, "TokenCaducado")
+    assert bd.liga_bien_segun_recogidas() is False  # no dice nada de la liga
+    i = bd.iniciar_ejecucion("vigilar", T1 + timedelta(hours=1))
+    bd.terminar_ejecucion(i, T1 + timedelta(hours=1), "ok", 5, None)
+    assert bd.liga_bien_segun_recogidas() is True

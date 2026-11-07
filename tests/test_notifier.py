@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -188,3 +189,27 @@ def test_si_falla_un_trozo_dice_cuantos_llegaron():
     with pytest.raises(ErrorTelegram) as info:
         notifier(_FallaEnElSegundo()).enviar("\n".join(["z" * 100] * 100))
     assert info.value.enviados == 1
+
+
+def test_mandar_con_botones_editar_y_escuchar():
+    sesion = _Sesion(_Respuesta(json={"ok": True, "result": {"message_id": 9}}))
+    n = notifier(sesion)
+    botones = [[{"text": "🏠 Menú", "callback_data": "m"}]]
+    assert n.mandar("hola", botones) == 9
+    assert json.loads(sesion.enviados[-1]["reply_markup"]) == {
+        "inline_keyboard": botones
+    }
+    n.editar(9, "adiós")
+    assert sesion.enviados[-1]["message_id"] == 9
+    assert sesion.urls[-1].endswith("/editMessageText")
+    n.actualizaciones(5, 50)
+    assert sesion.enviados[-1]["offset"] == 5 and sesion.enviados[-1]["timeout"] == 50
+
+
+def test_editar_con_el_mismo_texto_no_es_un_fallo():
+    cuerpo = {"ok": False, "description": "Bad Request: message is not modified"}
+    n = notifier(_Sesion(_Respuesta(400, cuerpo)))
+    n.editar(9, "igual")  # no lanza
+    otro = notifier(_Sesion(_Respuesta(400, {"ok": False, "description": "otro"})))
+    with pytest.raises(ErrorTelegram):
+        otro.editar(9, "x")
