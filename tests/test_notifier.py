@@ -222,3 +222,21 @@ def test_responder_boton_con_aviso():
     assert "text" not in sesion.enviados[-1]
     n.responder_boton("b1", "🔒 Primero termina la configuración")
     assert sesion.enviados[-1]["text"].startswith("🔒")
+
+
+def test_silenciado_todo_llega_sin_sonido_tambien_lo_urgente():
+    sesion = _Sesion()
+    n = Notifier(
+        "TOKEN-SECRETO",
+        "42",
+        ["00:00", "08:00"],
+        sesion=sesion,
+        dormir=lambda s: None,
+        ahora=lambda: DIA,
+        silenciar_hasta="2026-10-28T12:00+00:00",
+    )
+    n.enviar("🚨 urgente", urgente=True)
+    assert sesion.enviados[-1]["disable_notification"] is True
+    n._silenciar_hasta = "2026-10-28T09:00+00:00"  # ya pasó
+    n.enviar("🚨 urgente", urgente=True)
+    assert sesion.enviados[-1]["disable_notification"] is False
