@@ -213,10 +213,9 @@ class Notifier:
     def silenciado(self) -> bool:
         """Silenciado desde ⚙️ Ajustes: todo llega, pero sin sonido (también lo
         urgente: así no se pierde nada si se olvida quitarlo)."""
-        hasta = self._silenciar_hasta
-        if hasta is None:
-            return False
-        return hasta == "siempre" or self._ahora() < datetime.fromisoformat(hasta)
+        from core.ajustes import silenciado
+
+        return silenciado(self._silenciar_hasta, self._ahora())
 
     def anotar(self, bd: BaseDatos, aviso: Aviso) -> None:
         """Da `aviso` por enviado (p. ej. en un informe); sin firma, lo olvida."""

@@ -29,11 +29,34 @@ def cargar_config() -> dict:
         return yaml.safe_load((RAIZ / nombre).read_text(encoding="utf-8")) or {}
 
     config = leer("config.example.yaml")
+    propia: dict = {}
     if (RAIZ / "config.yaml").exists():
-        config = combinar_config(config, actualizar_config(leer("config.yaml")))
+        propia = actualizar_config(leer("config.yaml"))
+        config = combinar_config(config, propia)
     from core import ajustes
 
-    return combinar_config(config, ajustes.leer())
+    del_menu = ajustes.leer()
+    for claves in _pisadas(propia, del_menu):
+        log.info(
+            "%s: manda lo cambiado desde el menú (ajustes.yaml), no config.yaml",
+            ".".join(claves),
+        )
+    return combinar_config(config, del_menu)
+
+
+def _pisadas(
+    propia: dict, del_menu: dict, ruta: tuple[str, ...] = ()
+) -> list[tuple[str, ...]]:
+    """Las claves que están en los dos con valores distintos."""
+    pisadas = []
+    for clave, valor in del_menu.items():
+        if clave not in propia:
+            continue
+        if isinstance(valor, dict) and isinstance(propia[clave], dict):
+            pisadas += _pisadas(propia[clave], valor, (*ruta, clave))
+        elif propia[clave] != valor:
+            pisadas.append((*ruta, clave))
+    return pisadas
 
 
 def actualizar_config(propia: dict) -> dict:

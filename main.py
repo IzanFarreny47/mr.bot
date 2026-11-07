@@ -618,8 +618,10 @@ def _configurar_log() -> None:
 
 @contextmanager
 def _entorno(token: str, notifier: Notifier) -> Iterator[Entorno]:
-    """Config y BD frescas para una vuelta de tareas programadas."""
+    """Config, BD y Notifier frescos para una vuelta de tareas programadas (el
+    silencio se cambia desde ⚙️ Ajustes con el servicio en marcha)."""
     config = cargar_config()
+    notifier = Notifier.desde_entorno(config) or notifier
     with BaseDatos(ruta_bd()) as bd:
         yield Entorno(
             config, bd, notifier, lambda: _crear_cliente(config, token, "tareas")

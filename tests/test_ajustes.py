@@ -54,3 +54,24 @@ def test_silenciar():
     siempre = {"notificaciones": {"silenciar_hasta": ajustes.SIEMPRE}}
     assert ajustes.silenciado_hasta(siempre, AHORA) == "hasta que lo quites"
     assert ajustes.silenciar("quitar", AHORA) is None
+
+
+def test_un_ajustes_yaml_roto_no_tumba_nada(tmp_path):
+    ruta = tmp_path / "ajustes.yaml"
+    ruta.write_text("esto: [no se cierra", encoding="utf-8")
+    assert ajustes.leer(ruta) == {}
+    ruta.write_text("- una lista", encoding="utf-8")
+    assert ajustes.leer(ruta) == {}
+
+
+def test_silencio_con_valores_raros():
+    # YAML convierte una fecha sin comillas en datetime; sin zona cuenta como UTC.
+    assert ajustes.silenciado(datetime(2026, 11, 7, 13), AHORA)  # noqa: DTZ001
+    assert ajustes.silenciado("2026-11-07T13:00", AHORA)
+    assert not ajustes.silenciado("mañana", AHORA)  # no se entiende: sin silenciar
+    assert ajustes.silenciado(ajustes.SIEMPRE, AHORA)
+
+
+def test_cero_no_es_un_importe_para_vender():
+    with pytest.raises(ValueError):
+        ajustes.a_euros("0M")

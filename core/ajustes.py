@@ -10,6 +10,7 @@ Nada de esto toca Mister: es la configuración del bot en este equipo.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,6 +24,8 @@ from core.paths import data_dir
 from core.tiempo import MADRID
 from logic.formato import corto
 
+log = logging.getLogger(__name__)
+
 ARCHIVO = "ajustes.yaml"
 SIEMPRE = "siempre"  # silenciar hasta que se quite
 
@@ -32,10 +35,20 @@ def ruta_ajustes() -> Path:
 
 
 def leer(ruta: Path | None = None) -> dict:
+    """Lo guardado; vacío si no hay o si el archivo está roto (editado a mano): un
+    ajustes.yaml roto no puede tumbar el bot ni el menú que lo arregla."""
     ruta = ruta or ruta_ajustes()
     if not ruta.exists():
         return {}
-    return yaml.safe_load(ruta.read_text(encoding="utf-8")) or {}
+    try:
+        datos = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        log.warning("%s no se puede leer (se ignora): %s", ruta.name, e)
+        return {}
+    if datos is not None and not isinstance(datos, dict):
+        log.warning("%s no tiene la forma esperada (se ignora)", ruta.name)
+        return {}
+    return datos or {}
 
 
 def guardar(claves: tuple[str, ...], valor: Any, ruta: Path | None = None) -> None:
@@ -104,7 +117,10 @@ def a_euros(texto: str) -> int:
         return euros
     if len(re.findall(r"[.,]", numero)) > 1:
         raise ValueError("no es un importe")
-    return round(float(numero.replace(",", ".")) * (1e6 if sufijo == "m" else 1e3))
+    euros = round(float(numero.replace(",", ".")) * (1e6 if sufijo == "m" else 1e3))
+    if euros <= 0:
+        raise ValueError("no es un importe")
+    return euros
 
 
 def a_euros_o_cero(texto: str) -> int:
@@ -123,17 +139,40 @@ def a_jornada(texto: str, maxima: int) -> int | None:
 # --- Lo que se enseña ----------------------------------------------------------------
 
 
+def fin_silencio(valor_guardado: Any) -> datetime | str | None:
+    """`notificaciones.silenciar_hasta` como momento (con zona; sin zona, UTC),
+    `SIEMPRE` o None. Algo que no se entiende cuenta como sin silenciar: un valor
+    raro en el YAML no puede impedir que lleguen los avisos."""
+    if valor_guardado is None or valor_guardado == SIEMPRE:
+        return valor_guardado
+    try:
+        if isinstance(valor_guardado, datetime):
+            momento = valor_guardado
+        else:
+            momento = datetime.fromisoformat(str(valor_guardado))
+    except ValueError:
+        log.warning(
+            "silenciar_hasta no se entiende (%r): sin silenciar", valor_guardado
+        )
+        return None
+    return momento if momento.tzinfo else momento.replace(tzinfo=UTC)
+
+
+def silenciado(valor_guardado: Any, ahora: datetime) -> bool:
+    """Si ahora está silenciado (lo usan el Notifier y el menú)."""
+    fin = fin_silencio(valor_guardado)
+    return fin == SIEMPRE or (isinstance(fin, datetime) and ahora < fin)
+
+
 def silenciado_hasta(config: dict, ahora: datetime) -> str | None:
     """Hasta cuándo están silenciados los avisos, en texto; None si no lo están."""
-    hasta = valor(config, ("notificaciones", "silenciar_hasta"))
-    if hasta is None:
+    guardado = valor(config, ("notificaciones", "silenciar_hasta"))
+    if not silenciado(guardado, ahora):
         return None
-    if hasta == SIEMPRE:
+    fin = fin_silencio(guardado)
+    if fin == SIEMPRE:
         return "hasta que lo quites"
-    momento = datetime.fromisoformat(hasta)
-    if momento <= ahora:
-        return None
-    return f"hasta el {momento.astimezone(MADRID):%d/%m %H:%M}"
+    return f"hasta el {fin.astimezone(MADRID):%d/%m %H:%M}"
 
 
 def silenciar(duracion: str, ahora: datetime) -> str | None:

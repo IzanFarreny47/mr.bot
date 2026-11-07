@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 ESPERA_S = 50  # long polling: lo que espera Telegram con la conexión abierta
 PAUSA_ERROR_S = 15  # sin conexión: se vuelve a probar al rato
 VIGENCIA_MOTOR = timedelta(minutes=15)
+REINICIO_REPETIDO = timedelta(hours=1)  # otro "sí" tan seguido es el mismo
 COMANDOS = [("menu", "Abre el menú"), ("ayuda", "Qué puedo hacer")]
 
 MENU = "m"
@@ -75,7 +76,8 @@ SUBMENUS = {
     "ajustes": (
         "⚙️ Ajustes ▸",
         "⚙️ AJUSTES",
-        "Cómo te avisa y cómo juega el bot. Se guarda en este equipo, no en Mister",
+        "Cómo te avisa y cómo juega el bot. Se guarda en este equipo, no en Mister, "
+        "y manda sobre config.yaml",
         ["n:avisos", "n:juego", "n:ciclo"],
     ),
 }
@@ -89,6 +91,8 @@ _AJUSTES = {
 # datos de la liga.
 SIN_CANDADO = {"s:configurar", "s:estado", "n:ajustes", *(f"n:{k}" for k in _AJUSTES)}
 _SIN_CANDADO_TIPOS = {"e", "o", "v"}  # escribir, elegir y guardar un ajuste
+# Salvo marcar o deshacer un reinicio: tocan los datos de la liga.
+_CON_CANDADO = {"o:reinicio", "o:deshacer", "v:reinicio:si", "v:deshacer:si"}
 _TEXTO_PEDIR = {
     "jugador": "🔎 Escribe el nombre (o parte) del jugador",
     "vender": "💸 ¿Cuánto quieres tener? Escribe el importe (p. ej. <code>5M</code>, "
@@ -158,7 +162,6 @@ _MENU_DE_AJUSTE = {
     "silencio": "avisos",
     "informe": "avisos",
     "silenciar": "avisos",
-    "sil": "avisos",
     "reserva": "juego",
     "pujas": "juego",
     "fin_ciclo": "ciclo",
@@ -260,7 +263,7 @@ class Escucha:
     def bloqueado(self, dato: str) -> bool:
         if dato == MENU or dato in SIN_CANDADO:
             return False
-        if dato.partition(":")[0] in _SIN_CANDADO_TIPOS:
+        if dato.partition(":")[0] in _SIN_CANDADO_TIPOS and dato not in _CON_CANDADO:
             return False
         with self.abrir_bd() as bd:
             return bool(self.pendiente(bd))
@@ -441,7 +444,13 @@ class Escucha:
         self, cual: str, hecho: str | None = None
     ) -> tuple[str, list[list[dict]]]:
         """Un submenú de ajustes con los valores de ahora (y lo que se acaba de
-        cambiar, arriba)."""
+        cambiar, arriba). `cual` desconocido: el de ⚙️ Ajustes."""
+        if cual not in _AJUSTES:
+            _, titulo, explicacion, _ = SUBMENUS["ajustes"]
+            texto = mensajes.submenu(titulo, explicacion)
+            return (f"✅ {hecho}\n\n" if hecho else "") + texto, botones_submenu(
+                "ajustes"
+            )
         c = self.config
         mostrar = {k: ajustes.mostrar(c, k) for k in ajustes.ESCRITOS}
         lineas = [f"✅ {hecho}", ""] if hecho else []
@@ -494,10 +503,12 @@ class Escucha:
         menu = _MENU_DE_AJUSTE.get(cual, "ajustes")
         volver = [_boton("◀ Atrás", f"n:{menu}")]
         if cual == "silenciar":
-            opciones = [_boton(t, f"v:sil:{k}") for k, t in ajustes.SILENCIOS]
-            opciones.append(_boton("Hasta que lo quite", f"v:sil:{ajustes.SIEMPRE}"))
+            opciones = [_boton(t, f"v:silenciar:{k}") for k, t in ajustes.SILENCIOS]
+            opciones.append(
+                _boton("Hasta que lo quite", f"v:silenciar:{ajustes.SIEMPRE}")
+            )
             if ajustes.silenciado_hasta(self.config, self.ahora()):
-                opciones.append(_boton("🔔 Quitar el silencio", "v:sil:quitar"))
+                opciones.append(_boton("🔔 Quitar el silencio", "v:silenciar:quitar"))
             texto = (
                 "🔕 ¿Cuánto tiempo? Mientras tanto todo llega <b>sin sonido</b>, "
                 "también lo urgente: el bot sigue trabajando y no te pierdes nada"
@@ -530,7 +541,7 @@ class Escucha:
     def _elegido(self, clave: str, eleccion: str) -> str | None:
         """Guarda lo elegido con un botón; devuelve qué se ha hecho."""
         ahora = self.ahora()
-        if clave == "sil" and eleccion in (
+        if clave == "silenciar" and eleccion in (
             *dict(ajustes.SILENCIOS),
             ajustes.SIEMPRE,
             "quitar",
@@ -549,6 +560,10 @@ class Escucha:
             return f"El informe enseñará {eleccion} pujas"
         if clave == "reinicio" and eleccion == "si":
             with self.abrir_bd() as bd:
+                ultima = bd.ultima_epoca()
+                # Un doble toque (o el botón de antes) no anota dos reinicios.
+                if ultima and ahora - ultima["anotada_en"] < REINICIO_REPETIDO:
+                    return "Ese reinicio ya estaba anotado"
                 bd.anotar_epoca(ahora, "manual", ahora)
             return "Reinicio anotado: empieza una época nueva"
         if clave == "deshacer" and eleccion == "si":

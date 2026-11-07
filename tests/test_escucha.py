@@ -363,12 +363,12 @@ def test_ajustes_silenciar_y_quitar():
     assert "Sin silenciar" in e.notifier.textos()[-1]
     e.atender(_boton("o:silenciar"))
     datos = [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
-    assert "v:sil:2h" in datos and "v:sil:quitar" not in datos
-    e.atender(_boton("v:sil:2h"))
+    assert "v:silenciar:2h" in datos and "v:silenciar:quitar" not in datos
+    e.atender(_boton("v:silenciar:2h"))
     texto = e.notifier.textos()[-1]
     assert "✅ Avisos silenciados" in texto and "hasta el 07/11 15:00" in texto
     assert e.config["notificaciones"]["silenciar_hasta"].startswith("2026-11-07T14:00")
-    e.atender(_boton("v:sil:quitar"))
+    e.atender(_boton("v:silenciar:quitar"))
     assert "Sin silenciar" in e.notifier.textos()[-1]
 
 
@@ -404,9 +404,23 @@ def test_marcar_y_deshacer_un_reinicio():
     bd.epocas = []
     bd.inicio_epoca = lambda ahora: max(bd.epocas, default=None)
     bd.anotar_epoca = lambda inicio, origen, anotada: bd.epocas.append(inicio)
+    bd.ultima_epoca = lambda: (
+        {"inicio": bd.epocas[-1], "anotada_en": bd.epocas[-1]} if bd.epocas else None
+    )
     e, _ = _escucha(bd=bd)
     e.atender(_boton("o:deshacer"))
     assert "No hay ningún reinicio" in e.notifier.textos()[-1]
     e.atender(_boton("o:reinicio"))
     e.atender(_boton("v:reinicio:si"))
     assert bd.epocas == [AHORA] and "Reinicio anotado" in e.notifier.textos()[-1]
+    e.atender(_boton("v:reinicio:si"))  # doble toque: no anota otro
+    assert bd.epocas == [AHORA] and "ya estaba anotado" in e.notifier.textos()[-1]
+    # Con la sesión en otra liga, no se puede marcar.
+    bd.liga_bien_segun_recogidas = lambda: False
+    assert e.bloqueado("v:reinicio:si") and not e.bloqueado("v:pujas:5")
+
+
+def test_un_ajuste_desconocido_vuelve_a_ajustes():
+    e, _ = _escucha()
+    e.atender(_boton("v:nada:1"))
+    assert "AJUSTES" in e.notifier.textos()[-1]
