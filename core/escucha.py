@@ -226,14 +226,30 @@ class Escucha:
             or str(mensaje.get("chat", {}).get("id")) != self.notifier.chat_id
         ):
             return  # de otro chat: no se contesta
-        if boton:
-            aviso = self.pulsado(boton.get("data", ""), mensaje["message_id"])
-            try:
-                self.notifier.responder_boton(boton["id"], aviso)
-            except ErrorTelegram as e:  # solo quita el relojito: se sigue igual
-                log.warning("Telegram: %s", e)
+        if not boton:
+            self.escrito((mensaje.get("text") or "").strip())
             return
-        self.escrito((mensaje.get("text") or "").strip())
+        dato = boton.get("data", "")
+        bloqueado = self.bloqueado(dato)
+        # Primero se quita el relojito (y se enseña el aviso del candado): lo que
+        # viene puede tardar unos segundos (el motor).
+        try:
+            self.notifier.responder_boton(
+                boton["id"], AVISO_CANDADO if bloqueado else None
+            )
+        except ErrorTelegram as e:
+            log.warning("Telegram: %s", e)
+        if bloqueado:
+            return
+        if dato == CANDADO:  # un menú viejo con candado, y ya está listo
+            dato = MENU
+        self.pulsado(dato, mensaje["message_id"])
+
+    def bloqueado(self, dato: str) -> bool:
+        if dato == MENU or dato in SIN_CANDADO:
+            return False
+        with self.abrir_bd() as bd:
+            return bool(self.pendiente(bd))
 
     def escrito(self, texto: str) -> None:
         if texto.startswith("/"):
@@ -244,6 +260,10 @@ class Escucha:
             else:
                 self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
             return
+        if self.esperando is not None and self.bloqueado(f"p:{self.esperando}"):
+            self.esperando = None  # se ha bloqueado mientras esperaba (otra liga...)
+            self.notifier.mandar(AVISO_CANDADO, boton_volver())
+            return
         if self.esperando == "jugador":
             self._buscar(texto)
         elif self.esperando == "vender":
@@ -251,18 +271,14 @@ class Escucha:
         else:
             self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
 
-    def pulsado(self, dato: str, mensaje_id: int) -> str | None:
-        """Hace lo del botón; devuelve el texto del aviso pequeño de Telegram, si
-        hay que enseñar uno (un botón con candado)."""
+    def pulsado(self, dato: str, mensaje_id: int) -> None:
+        """Hace lo del botón (el candado ya se ha mirado en `atender`)."""
         tipo, _, valor = dato.partition(":")
         if dato == MENU:
             self.esperando = None
             texto, botones = self._menu()
             self.responder(mensaje_id, texto, botones)
-            return None
-        if dato == CANDADO or (dato not in SIN_CANDADO and not self.listo()):
-            return AVISO_CANDADO
-        if tipo == "n" and valor in SUBMENUS:
+        elif tipo == "n" and valor in SUBMENUS:
             self.esperando = None
             _, titulo, explicacion, _ = SUBMENUS[valor]
             texto = mensajes.submenu(titulo, explicacion)
@@ -281,30 +297,35 @@ class Escucha:
             self.esperando = None
             atras = _submenu_de("p:jugador")
             self.responder(mensaje_id, self._ficha(int(valor)), boton_volver(atras))
-        return None
 
     # --- ¿Está listo? -----------------------------------------------------------------
 
-    def pendiente(self) -> list[str]:
+    @staticmethod
+    def estado_liga(bd: BaseDatos) -> bool | None:
+        """Si la sesión está en la liga del bot según las recogidas (None: aún no se
+        sabe). Lo usan el candado y ℹ️ Estado."""
+        return None if bd.liga() is None else bd.liga_bien_segun_recogidas()
+
+    def pendiente(self, bd: BaseDatos) -> list[str]:
         """Lo que falta para que el bot pueda recomendar, en el orden de hacerlo."""
-        with self.abrir_bd() as bd:
-            liga = bd.liga()
-            buena = bd.liga_bien_segun_recogidas()
-        falta = []
-        if liga is None or buena is None:
-            falta.append(
-                "La primera recogida de datos: se hace sola en la próxima tarea "
-                "programada (o en el ordenador: <code>python main.py recoger</code>)"
-            )
-        elif buena is False:
-            falta.append(
+        liga = self.estado_liga(bd)
+        if liga is True:
+            return []
+        if liga is False:
+            return [
                 "La sesión de Mister está en otra liga: vuelve a la tuya en la web "
                 "(o, si es a propósito, <code>python main.py liga --cambiar</code>)"
-            )
-        return falta
-
-    def listo(self) -> bool:
-        return not self.pendiente()
+            ]
+        ultima = bd.ultima_ejecucion()
+        if ultima is not None and ultima["estado"] == "error":
+            return [
+                "Una recogida de datos que funcione: las últimas han fallado (mira "
+                "ℹ️ Estado y el log del bot)"
+            ]
+        return [
+            "La primera recogida de datos: se hace sola en la próxima tarea "
+            "programada (o en el ordenador: <code>python main.py recoger</code>)"
+        ]
 
     # --- Respuestas -----------------------------------------------------------------
 
@@ -329,7 +350,7 @@ class Escucha:
     def _menu(self) -> tuple[str, list[list[dict]]]:
         with self.abrir_bd() as bd:
             ultima = bd.ultima_ejecucion()
-        pendiente = self.pendiente()
+            pendiente = self.pendiente(bd)
         texto = mensajes.menu(ultima["fin"] if ultima else None, pendiente)
         return texto, botones_menu(listo=not pendiente)
 
@@ -352,7 +373,7 @@ class Escucha:
             if cual == "estado":
                 return self._estado(bd)
             if cual == "configurar":
-                return mensajes.configurar(self.pendiente())
+                return mensajes.configurar(self.pendiente(bd))
             if cual == "voy":
                 from core.tareas import texto_semanal
 
@@ -375,7 +396,7 @@ class Escucha:
         siguiente = scheduler.siguiente(ahora, jornadas_conocidas(bd), self.config)
         # Si la liga está bien se sabe por las recogidas: aquí no se pregunta a
         # Mister (el menú no le hace peticiones).
-        liga_ok = None if bd.liga() is None else bd.liga_bien_segun_recogidas()
+        liga_ok = self.estado_liga(bd)
         return mensajes.estado_bot(
             bd.ultima_ejecucion(), liga_ok, bd.inicio_epoca(ahora), siguiente
         )

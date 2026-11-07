@@ -189,7 +189,34 @@ def test_con_la_sesion_en_otra_liga_tambien_hay_candado():
     e, _ = _escucha(bd=bd)
     e.atender(_boton("s:configurar"))
     assert "otra liga" in e.notifier.textos()[-1]
-    assert e.pulsado("s:once", 5) is not None
+    assert e.bloqueado("s:once")
+
+
+def test_lo_que_se_escribe_tambien_respeta_el_candado():
+    bd = BdFalsa()
+    e, llamadas = _escucha(bd=bd)
+    e.atender(_boton("p:vender"))
+    bd.liga_bien_segun_recogidas = lambda: False  # la sesión se va a otra liga
+    e.escrito("5M")
+    assert llamadas == [] and e.esperando is None
+    assert e.notifier.textos()[-1].startswith("🔒")
+
+
+def test_un_menu_viejo_con_candado_se_rehace_si_ya_esta_listo():
+    e, _ = _escucha()
+    e.atender(_boton("l"))
+    assert e.notifier.avisos[-1] is None  # sin aviso de candado
+    _, texto, botones = e.notifier.salida[-1]
+    assert "MENÚ" in texto and not botones[0][0]["text"].startswith("🔒")
+
+
+def test_si_las_recogidas_fallan_lo_dice():
+    bd = BdFalsa()
+    bd.liga_bien_segun_recogidas = lambda: None
+    bd.ejecucion = {**bd.ejecucion, "estado": "error", "error": "ContratoRoto: x"}
+    e, _ = _escucha(bd=bd)
+    e.atender(_boton("s:configurar"))
+    assert "han fallado" in e.notifier.textos()[-1]
 
 
 def test_solo_contesta_a_su_chat():

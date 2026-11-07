@@ -483,7 +483,8 @@ def menu(datos_de: datetime | None, pendiente: list[str] | None = None) -> str:
     if pendiente:
         lineas.append("🔒 Antes de nada, termina la configuración: pulsa ⚙️ Configurar")
     else:
-        lineas.append("Elige qué quieres ver. Solo enseño: no toco nada en Mister.")
+        lineas.append("Elige qué quieres ver.")
+    lineas.append("Solo enseño: no toco nada en Mister.")
     if datos_de is not None:
         momento = datos_de.astimezone(MADRID)
         lineas.append(
