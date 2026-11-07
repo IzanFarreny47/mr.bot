@@ -476,12 +476,15 @@ def prueba() -> str:
 # --- Menú de Telegram (core/escucha.py) ---------------------------------------------
 
 
-def menu(datos_de: datetime | None) -> str:
-    """🏠 La cabecera del menú: qué hay y de cuándo son los datos."""
-    lineas = [
-        "🏠 <b>MENÚ</b>",
-        "Elige qué quieres ver. Solo enseño: no toco nada en Mister.",
-    ]
+def menu(datos_de: datetime | None, pendiente: list[str] | None = None) -> str:
+    """🏠 La cabecera del menú: qué hay y de cuándo son los datos. Con `pendiente`
+    (lo que falta para que el bot esté listo), lo dice."""
+    lineas = ["🏠 <b>MENÚ</b>"]
+    if pendiente:
+        lineas.append("🔒 Antes de nada, termina la configuración: pulsa ⚙️ Configurar")
+    else:
+        lineas.append("Elige qué quieres ver.")
+    lineas.append("Solo enseño: no toco nada en Mister.")
     if datos_de is not None:
         momento = datos_de.astimezone(MADRID)
         lineas.append(
@@ -489,6 +492,19 @@ def menu(datos_de: datetime | None) -> str:
             f"{momento:%d/%m %H:%M}</i>"
         )
     return "\n".join(lineas)
+
+
+def submenu(titulo: str, explicacion: str) -> str:
+    """La cabecera de un submenú (📋 HOY, 🔎 CONSULTAR...)."""
+    return f"<b>{titulo}</b>\n{explicacion}"
+
+
+def configurar(pendiente: list[str]) -> str:
+    """⚙️ Lo que falta para que el bot esté listo, en orden."""
+    if not pendiente:
+        return "⚙️ <b>CONFIGURACIÓN</b>\n✅ Todo listo: ya puedes usar el menú entero"
+    filas = [f"▫️ {texto}" for texto in pendiente]
+    return "\n".join(["⚙️ <b>CONFIGURACIÓN</b>", "Falta:", *filas])
 
 
 def _con_porques(
@@ -529,7 +545,7 @@ def ventas(resultado: ResultadoMotor) -> str:
 
 
 def clausulas(resultado: ResultadoMotor, config: dict) -> str:
-    """🔒 Blindajes (mis cláusulas en riesgo) y clausulazos que compensan."""
+    """🛡️ Blindajes (mis cláusulas en riesgo) y clausulazos que compensan."""
     if resultado.precio is None:
         return "\n".join(f"• {e(a)}" for a in resultado.alertas)
     porques: list[str] = []
@@ -541,7 +557,7 @@ def clausulas(resultado: ResultadoMotor, config: dict) -> str:
     if clausulazos:
         filas += [""] * bool(filas) + ["<b>Clausulazos</b>", *clausulazos]
     return _con_porques(
-        _titulo("🔒", "CLÁUSULAS"),
+        _titulo("🛡️", "CLÁUSULAS"),
         filas,
         porques,
         "Nada que hacer: tus cláusulas están bien y no hay clausulazos que compensen",

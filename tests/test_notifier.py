@@ -213,3 +213,12 @@ def test_editar_con_el_mismo_texto_no_es_un_fallo():
     otro = notifier(_Sesion(_Respuesta(400, {"ok": False, "description": "otro"})))
     with pytest.raises(ErrorTelegram):
         otro.editar(9, "x")
+
+
+def test_responder_boton_con_aviso():
+    sesion = _Sesion()
+    n = notifier(sesion)
+    n.responder_boton("b1")
+    assert "text" not in sesion.enviados[-1]
+    n.responder_boton("b1", "🔒 Primero termina la configuración")
+    assert sesion.enviados[-1]["text"].startswith("🔒")

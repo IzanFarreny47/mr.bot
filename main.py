@@ -888,8 +888,10 @@ def main(argv: list[str] | None = None) -> int:
         except LigaDistinta as e:
             # El mismo aviso que el de las tareas: uno solo, se olvide desde donde
             # se olvide.
-            error, codigo = str(e), 3
-            _avisar_error(notifier, bd, ORDEN_LIGA, error, firma=e.sesion)
+            # En `ejecuciones`, con el tipo delante como en las tareas: el menú lo
+            # busca así para saber si la liga está bien.
+            error, codigo = f"{type(e).__name__}: {e}", 3
+            _avisar_error(notifier, bd, ORDEN_LIGA, str(e), firma=e.sesion)
         except MisterError as e:
             error = f"{type(e).__name__}: {e}"
         except BaseException as e:
