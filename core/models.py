@@ -11,6 +11,7 @@ from datetime import date, datetime
 
 # Mister numera las posiciones 1 PT, 2 DF, 3 MC, 4 DL.
 POSICIONES = {1: "POR", 2: "DEF", 3: "MED", 4: "DEL"}
+ORDEN_POSICIONES = tuple(POSICIONES.values())
 
 
 @dataclass(frozen=True, slots=True)

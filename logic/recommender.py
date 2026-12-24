@@ -22,7 +22,8 @@ from logic.capitanes import capitanes_que_faltan
 from logic.clausulas import (
     Ataque,
     Defensa,
-    mejor_ataque,
+    candidatos_ataque,
+    elegir_ataques,
     preparar_defensa,
     recomendar_clausulas,
     riesgos_clausula,
@@ -37,7 +38,7 @@ from logic.expected_points import PrediccionPuntos
 from logic.features import DatosMotor, Features, Situacion, calcular_features
 from logic.formato import coma, millones, mult
 from logic.market_trend import PrediccionValor
-from logic.ofertas import evaluar_ofertas
+from logic.ofertas import evaluar_ofertas, sugerir_ofertas
 from logic.optimizer import (
     Once,
     cambia_multiplicador,
@@ -411,40 +412,31 @@ def _repartir_dinero(
     las pujas elegían primero y una mediana podía dejar sin dinero a un clausulazo mucho
     mejor."""
 
-    def compras_con(p: PlanDia, config: dict) -> ResultadoCompras:
+    def compras_con(p: PlanDia) -> ResultadoCompras:
         return recomendar_compras(
-            e.situacion, e.mercado, mi_plantilla, e.features, e.precio, config, p,
+            e.situacion, e.mercado, mi_plantilla, e.features, e.precio, e.config, p,
             e.modelo, e.riesgos,
         )  # fmt: skip
 
-    def ataque_con(p: PlanDia) -> list[Ataque]:
-        return mejor_ataque(
-            e.situacion, e.defensa.contexto, e.perfiles, e.rivales, e.features,
-            e.precio, e.modelo, p, e.config,
-        )  # fmt: skip
-
-    compras = compras_con(plan, e.config)
-    ataque = ataque_con(plan)
+    compras = compras_con(plan)
+    candidatos, _ = candidatos_ataque(
+        e.situacion, e.defensa.contexto, e.perfiles, e.rivales, e.features, e.precio,
+        e.modelo, e.config,
+    )  # fmt: skip
+    ataque = elegir_ataques(candidatos, plan)
     if not ataque or not compras.pujas:
         return compras
 
     def total(c: ResultadoCompras, a: list[Ataque]) -> float:
         return sum(r.score for r in c.pujas) + sum(x.beneficio for x in a)
 
-    despues = ataque_con(plan.con(compras.recomendaciones))
+    despues = elegir_ataques(candidatos, plan.con(compras.recomendaciones))
     if {a.jugador_id for a in despues} == {a.jugador_id for a in ataque}:
         return compras  # caben los dos
-    # Con dinero apartado no se financian pujas vendiendo: ese cálculo parte del saldo
-    # entero y se gastaría lo apartado.
-    mercado = e.config["mercado"]
-    sin_financiar = {
-        **e.config,
-        "mercado": {**mercado, "financiar": {**mercado["financiar"], "activo": False}},
-    }
     con_reserva = compras_con(
-        plan.apartar(sum(a.clausula for a in ataque), len(ataque)), sin_financiar
+        plan.apartar(sum(a.clausula for a in ataque), len(ataque))
     )
-    seguro = ataque_con(plan.con(con_reserva.recomendaciones))
+    seguro = elegir_ataques(candidatos, plan.con(con_reserva.recomendaciones))
     gana = total(con_reserva, seguro) > total(compras, despues)
     return con_reserva if gana else compras
 
@@ -472,12 +464,9 @@ def _decisiones(
     inputs["ventas"] = ventas.inputs
 
     ofertas = evaluar_ofertas(
-        e.situacion, e.perfiles, e.rivales, e.features, e.precio, e.modelo, plan,
-        e.config,
-    )  # fmt: skip
-    recibidas = [r for r in ofertas.recomendaciones if r.tipo == "oferta_recibida"]
-    plan = plan.con(recibidas)
-    inputs["ofertas"] = ofertas.inputs
+        e.situacion, e.perfiles, e.features, e.precio, e.modelo, plan, e.config
+    )
+    plan = plan.con(ofertas.recibidas)
 
     clausulas = recomendar_clausulas(
         e.situacion, e.defensa, e.perfiles, e.rivales, e.features, e.precio, e.modelo,
@@ -488,13 +477,11 @@ def _decisiones(
 
     # Las ofertas a rivales, con lo que quede: casi ninguna se acepta, y antes su dinero
     # dejaba sin presupuesto a los clausulazos, que son seguros.
-    sugeridas: list[Recomendacion] = []
-    for r in ofertas.recomendaciones:
-        if r.tipo != "oferta_rival" or r.jugador_id in plan.entran:
-            continue
-        if plan.plazas_libres > 0 and r.importe <= plan.disponible_jornada(False):
-            sugeridas.append(r)
-            plan = plan.con([r])
+    sugeridas = sugerir_ofertas(
+        e.situacion, e.perfiles, e.rivales, e.features, e.precio, plan, e.config
+    )
+    inputs["ofertas"] = ofertas.inputs | sugeridas.inputs
+    plan = plan.con(sugeridas.recomendaciones)
 
     saldo = gestionar_saldo(
         e.situacion, e.perfiles, e.features, e.precio, e.config, plan
@@ -514,8 +501,8 @@ def _decisiones(
     recomendaciones = (
         *saldo.recomendaciones,
         *ventas.recomendaciones,
-        *recibidas,
-        *sugeridas,
+        *ofertas.recibidas,
+        *sugeridas.recomendaciones,
         *clausulas.recomendaciones,
         *compras.recomendaciones,
     )

@@ -77,6 +77,9 @@ class PlanDia:
     # Euros de las pujas que se pagan vendiendo antes de la jornada (D1): D6 no lo
     # trata como saldo negativo por sorpresa, sino como ventas que hay que hacer.
     financiado: int = 0
+    # Euros guardados para un clausulazo. Con dinero apartado no se pagan pujas
+    # vendiendo: ese cálculo parte del saldo entero y se gastaría lo apartado.
+    apartado: int = 0
 
     @property
     def plazas_libres(self) -> int:
@@ -97,6 +100,7 @@ class PlanDia:
             saldo_hoy=None if self.saldo_hoy is None else self.saldo_hoy - euros,
             saldo_jornada=self.saldo_jornada - euros,
             plazas=self.plazas - plazas,
+            apartado=self.apartado + euros,
         )
 
     def disponible_jornada(self, usa_reserva: bool) -> int:

@@ -146,7 +146,7 @@ def test_el_capitan_x3_deja_de_serlo_cuando_su_valor_pasa_de_5m():
     assert (despues.capitan_id == 11) == (despues.multiplicador == 2)
 
 
-def test_el_perfil_guarda_que_jornadas_ya_jugo():
+def test_el_perfil_sabe_que_jornadas_ya_jugo():
     j = features_jugador(
         proximos=(
             PartidoFuturo(1, 8, 2, True, None),
@@ -156,7 +156,7 @@ def test_el_perfil_guarda_que_jornadas_ya_jugo():
     pts = predecir(j, disponibilidad(1), contexto([j]), CONFIG_MODELOS)
     valor = type("V", (), {"valor": 5_000_000, "delta_7d": 0})()
     p = perfil_jugador(j, disponibilidad(1), pts, valor, 5_000_000)
-    assert p.ya_jugadas == {1}
+    assert p.p_en(0) > 0 and p.p_en(1) == 0
     assert candidatos_jornada([p], 1)[0].p_juega == 0
 
 

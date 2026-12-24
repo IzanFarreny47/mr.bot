@@ -33,7 +33,7 @@ HORIZONTES = (1, 7)
 VALOR_MINIMO = 200_000
 CAMBIO_MAXIMO = 1.0
 MESES_MINIMOS = 3  # meses con los que se empieza a validar
-DIAS_AÑO = 365  # el máximo y el mínimo del año, como `features._DIAS_VALOR`
+DIAS_AÑO = 365  # el máximo y el mínimo del año, como `features.DIAS_HISTORIAL`
 
 
 @dataclass(frozen=True, slots=True)

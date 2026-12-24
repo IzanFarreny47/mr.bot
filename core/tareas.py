@@ -92,8 +92,8 @@ def recomendar(
     """Calcula las recomendaciones con lo que hay en la BD y las guarda. Con
     `objetivo_venta` calcula también el plan de venta para llegar a ese saldo."""
     datos = cargar_datos(bd, ahora)
-    # Los valores de hoy sirven para ayer: leerlos dos veces era media ejecución.
-    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1), datos.valores)
+    # De ayer M3 solo mira las bajas y la titularidad: sin valores, que no las cambian.
+    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1), [])
     situacion = cargar_situacion(bd, ahora)
     resultado = ejecutar_motor(
         datos, datos_ayer, situacion, config, ahora, objetivo_venta
@@ -307,7 +307,12 @@ def _vigilar(tarea: Tarea, e: Entorno) -> str:
     recoger_registrado(e, "vigilar", ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora(), guardar=False)
     avisos = mensajes.avisos(resultado)
-    if not any(a.urgente and e.notifier.es_nuevo(e.bd, a) for a in avisos):
+    nuevos = {
+        a.clave: elementos_nuevos(e.bd, a) if a.por_elementos else a.firma
+        for a in avisos
+        if a.urgente and e.notifier.es_nuevo(e.bd, a)
+    }
+    if not nuevos:
         # Lo resuelto se olvida (si vuelve, es nuevo); lo nuevo no urgente, al informe.
         # De una lista que solo ha menguado se guarda la de ahora, sin decir nada.
         anotar(
@@ -322,11 +327,6 @@ def _vigilar(tarea: Tarea, e: Entorno) -> str:
         )
         return "sin_novedad"
     guardar_recomendaciones(e.bd, resultado)
-    nuevos = {
-        a.clave: elementos_nuevos(e.bd, a) if a.por_elementos else a.firma
-        for a in avisos
-        if a.urgente and e.notifier.es_nuevo(e.bd, a)
-    }
     enviar_telegram(
         resultado,
         e.config,

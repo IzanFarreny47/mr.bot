@@ -27,8 +27,7 @@ class EPJornada:
     rival_id: int
     local: bool | None
     mu: float  # puntos si juega
-    ep: float  # p_juega × mu
-    jugado: bool = False  # partido adelantado que ya se jugó (ep = 0)
+    ep: float  # p_juega × mu (0 si se adelantó y ya se jugó)
     p_juega: float = 0.0  # la de esa jornada (un sancionado vuelve a la siguiente)
 
 
@@ -191,7 +190,6 @@ def predecir(
                 p.local,
                 mu_k,
                 p_k * mu_k,
-                p.jugado,
                 p_k,
             )
         )
@@ -215,7 +213,7 @@ def predecir(
 
     ep_proxima = jornadas[0].ep if jornadas else 0.0
     ep_horizonte = sum(gamma**i * e.ep for i, e in enumerate(jornadas[:horizonte]))
-    proxima_jugada = bool(jornadas) and jornadas[0].jugado
+    proxima_jugada = bool(jornadas) and j.proximos[0].jugado
     if proxima_jugada:
         factores.append(Factor("Su partido de la próxima jornada ya se jugó", -mu))
     if jornadas and not proxima_jugada and disp.p_juega < 1:

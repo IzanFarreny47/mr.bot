@@ -240,14 +240,14 @@ def _acertados():
 
 
 def test_sin_sesgo_esta_al_dia():
-    assert revisar_sesgos(_acertados(), CONFIG).estado == "al_dia"
+    assert revisar_sesgos(_acertados()).estado == "al_dia"
 
 
 def test_avisa_si_a_los_caros_les_quita_puntos():
     caros = _con_ep(
         _acertados(), lambda c: c.puntos - (3 if c.jugador.valor > 12e6 else 0)
     )
-    r = revisar_sesgos(caros, CONFIG)
+    r = revisar_sesgos(caros)
     assert r.estado == "revisar"
     assert "> 12M: predice 3,0 pts de menos" in r.texto
     assert "< 2M" not in r.texto
@@ -255,14 +255,14 @@ def test_avisa_si_a_los_caros_les_quita_puntos():
 
 def test_un_sesgo_pequeno_o_viejo_no_avisa():
     pequeno = _con_ep(_acertados(), lambda c: c.puntos + 0.3)
-    assert revisar_sesgos(pequeno, CONFIG).estado == "al_dia"
+    assert revisar_sesgos(pequeno).estado == "al_dia"
     viejo = _con_ep(_acertados(), lambda c: c.puntos + (5 if c.jornada < 2 else 0))
-    assert revisar_sesgos(viejo, CONFIG).estado == "al_dia"
+    assert revisar_sesgos(viejo).estado == "al_dia"
 
 
 def test_con_pocos_casos_no_se_opina_de_sesgos():
-    assert revisar_sesgos([], CONFIG).estado == "faltan_datos"
-    assert revisar_sesgos(casos_de_puntos(1, 10), CONFIG).estado == "faltan_datos"
+    assert revisar_sesgos([]).estado == "faltan_datos"
+    assert revisar_sesgos(casos_de_puntos(1, 10)).estado == "faltan_datos"
 
 
 def test_avisa_si_hace_semanas_que_no_se_puede_medir_ninguna_jornada():

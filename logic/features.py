@@ -13,12 +13,13 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 from core.database import BaseDatos
 from core.tiempo import dia_madrid
 
 _MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
-_DIAS_VALOR = 365  # historial de valor que se mira (el nombre de valor_max_365)
+DIAS_HISTORIAL = 365  # historial de valor que se mira (el nombre de valor_max_365)
 DIAS_JORNADA = 7  # una jornada a la semana: sitúa las que siguen a la próxima
 
 
@@ -193,7 +194,7 @@ def cargar_datos(
         calendario=bd.calendario_todo(),
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
-        valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR)
+        valores=bd.valores_hasta(dia_madrid(fecha_corte), DIAS_HISTORIAL)
         if valores is None
         else valores,
         estados=_estados(bd, fecha_corte),
@@ -389,7 +390,7 @@ def _series_de_valor(
     valores: list[dict], dia: date
 ) -> dict[int, list[tuple[date, int]]]:
     """(día, valor) de cada jugador en el último año hasta `dia`, por orden."""
-    desde = dia - timedelta(days=_DIAS_VALOR)
+    desde = dia - timedelta(days=DIAS_HISTORIAL)
     series: dict[int, list[tuple[date, int]]] = defaultdict(list)
     for v in valores:
         if desde < v["fecha"] <= dia:
@@ -619,22 +620,18 @@ def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, ob
     # De la última hacia atrás: la racha se corta si falta un día, no cambia o cambia de
     # signo, y la volatilidad solo mira los últimos días (no el año entero).
     racha = 0
-    for i in range(len(serie) - 1, 0, -1):
-        (a_fecha, a), (b_fecha, b) = serie[i - 1], serie[i]
+    for (b_fecha, b), (a_fecha, a) in pairwise(reversed(serie)):
         signo = (b > a) - (b < a)
         if b_fecha - a_fecha != timedelta(days=1) or signo == 0 or racha * signo < 0:
             break
         racha += signo
     resultado["racha"] = racha
     desde = ultima - timedelta(days=dias_volatilidad)
-    recientes = []
-    for i in range(len(serie) - 1, 0, -1):
-        (a_fecha, a), (b_fecha, b) = serie[i - 1], serie[i]
-        if b_fecha <= desde:
-            break
-        if b_fecha - a_fecha == timedelta(days=1):
-            recientes.append(b / a - 1 if a else 0.0)
-    recientes.reverse()
+    recientes = [
+        b / a - 1 if a else 0.0
+        for (a_fecha, a), (b_fecha, b) in pairwise(serie[-(dias_volatilidad + 1) :])
+        if b_fecha > desde and b_fecha - a_fecha == timedelta(days=1)
+    ]
     resultado["volatilidad"] = _desviacion(recientes)
 
     valores = [v for _, v in serie]

@@ -34,11 +34,18 @@ from itertools import combinations
 from typing import TYPE_CHECKING
 
 from core.tiempo import dia_madrid
-from logic.features import DIAS_JORNADA, Features, Situacion
+from logic.features import DIAS_JORNADA, Features, Situacion, horizonte_maximo
 from logic.formato import coma, hora_madrid, millones, pct
+from logic.optimizer import multiplicador_capitan
 from logic.rivals import ModeloRivales, es_rival_directo
 from logic.tipos import Factor, Recomendacion, principales
-from logic.valuation import PerfilJugador, PrecioPunto, ep_horizonte, valor_para_mi
+from logic.valuation import (
+    PerfilJugador,
+    PrecioPunto,
+    cambio_esperado,
+    ep_horizonte,
+    valor_para_mi,
+)
 
 if TYPE_CHECKING:
     from logic.plan import PlanDia
@@ -400,9 +407,7 @@ def jornadas_de_ataque(situacion: Situacion, config: dict) -> range:
     """Las que cuentan al pagar una cláusula: más que en una puja
     (`clausulas.horizonte_ataque`), porque la prima se paga una vez y el jugador se
     queda."""
-    horizonte = max(
-        config["horizonte_jornadas"], config["clausulas"].get("horizonte_ataque", 0)
-    )
+    horizonte = horizonte_maximo(config)
     return range(int(jornada_en_curso(situacion) and horizonte > 1), horizonte)
 
 
@@ -603,6 +608,26 @@ def elegir_blindajes(
 # --- Ataque: a quién clausular --------------------------------------------------------
 
 
+def _valor_maximo(
+    p: PerfilJugador,
+    mi_plantilla: list[PerfilJugador],
+    precio: PrecioPunto,
+    config: dict,
+    ks: range,
+) -> float:
+    """Más no puede valer para mí: titular y capitán en todas las jornadas, y en el
+    puesto del peor de los míos si resta puntos."""
+    puntos = 0.0
+    for k in ks:
+        if k < len(p.eps):
+            peor = min((m.eps[k] for m in mi_plantilla if k < len(m.eps)), default=0.0)
+            multiplicador = multiplicador_capitan(p.valor_en(k), config)
+            suyos = multiplicador * max(0.0, p.eps[k]) - min(0.0, peor)
+            puntos += config["descuento_jornadas"] ** k * suyos
+    subida = max(0, cambio_esperado(p.delta_7d, config))
+    return p.valor + subida + puntos * precio.euros_por_punto
+
+
 def candidatos_ataque(
     situacion: Situacion,
     ctx: ContextoClausulas,
@@ -614,7 +639,11 @@ def candidatos_ataque(
     config: dict,
 ) -> tuple[list[Ataque], list[dict]]:
     """`(candidatos, protegidos)`: los clausulables cuyo beneficio supera el umbral y,
-    aparte, los que lo superarían pero siguen protegidos (con su fecha)."""
+    aparte, los que lo superarían pero siguen protegidos (con su fecha). Ninguno en las
+    horas de bloqueo antes de la jornada."""
+    corte = situacion.fecha_corte
+    if any(a <= corte for a, _ in bloqueos(situacion, corte, config)):
+        return [], []
     cfg = config["clausulas"]
     mi_plantilla = list(perfiles.values())
     en_curso = jornada_en_curso(situacion)
@@ -632,16 +661,17 @@ def candidatos_ataque(
             perfil = perfiles_rivales.get(jid)
             if not cl or cl <= 0 or perfil is None or jid not in features.jugadores:
                 continue
+            bonus = cfg["bonus_rival_directo"] if directo else 0
+            # Casi ninguno llega: se descartan sin calcular mis onces con cada uno (era
+            # la cuarta parte de lo que tarda el motor). El 1, por los redondeos.
+            techo = _valor_maximo(perfil, mi_plantilla, precio, config, ks) + bonus + 1
+            if techo - cl <= cfg["umbral_beneficio_ataque"]:
+                continue
             valor_justo = valor_para_mi(
                 perfil, mi_plantilla, precio, config, ks
             ).valor_justo
             blindaje = coste_subir(cl, cfg["pasos_blindaje_tras_robo"], config)
-            beneficio = (
-                valor_justo
-                - cl
-                - blindaje
-                + (cfg["bonus_rival_directo"] if directo else 0)
-            )
+            beneficio = valor_justo - cl - blindaje + bonus
             if beneficio <= cfg["umbral_beneficio_ataque"]:
                 continue
             escudo = bool(j.get("escudo"))
@@ -684,25 +714,9 @@ def candidatos_ataque(
     return candidatos, protegidos
 
 
-def mejor_ataque(
-    situacion: Situacion,
-    ctx: ContextoClausulas,
-    perfiles: dict[int, PerfilJugador],
-    perfiles_rivales: dict[int, PerfilJugador],
-    features: Features,
-    precio: PrecioPunto,
-    modelo: ModeloRivales,
-    plan: PlanDia,
-    config: dict,
-) -> list[Ataque]:
-    """Los clausulazos que más compensan con el dinero y las plazas del `plan` (ninguno
-    en las horas de bloqueo antes de la jornada)."""
-    corte = situacion.fecha_corte
-    if any(a <= corte for a, _ in bloqueos(situacion, corte, config)):
-        return []
-    candidatos, _ = candidatos_ataque(
-        situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
-    )
+def elegir_ataques(candidatos: list[Ataque], plan: PlanDia) -> list[Ataque]:
+    """Los clausulazos que más compensan con el dinero, las plazas y los clausulazos que
+    le quedan al `plan`. Atacar no puede tirar de la reserva."""
     return mejor_combinacion(
         [c for c in candidatos if c.jugador_id not in plan.entran],
         min(plan.clausulazos_restantes, plan.plazas_libres),
@@ -916,19 +930,12 @@ def recomendar_clausulas(
     gasto_defensa = sum(b.coste for b in blindajes)
     plan_defensa = plan.con(recomendaciones)
 
-    candidatos, protegidos = (
-        ([], [])
-        if bloqueo is not None
-        else candidatos_ataque(
-            situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
-        )
+    candidatos, protegidos = candidatos_ataque(
+        situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
     )
     candidatos = [c for c in candidatos if c.jugador_id not in plan.entran]
     maximo = min(plan.clausulazos_restantes, plan_defensa.plazas_libres)
-    # Blindar puede tirar de la reserva (es para defenderse); atacar no.
-    elegidos = mejor_combinacion(
-        candidatos, maximo, plan_defensa.presupuesto("clausula", "clausular")
-    )
+    elegidos = elegir_ataques(candidatos, plan_defensa)
     recomendaciones += [
         _recomendacion_clausular(a, cfg["bonus_rival_directo"], cierre)
         for a in elegidos

@@ -484,8 +484,6 @@ class Escucha:
             return mensajes.radar(r)
         if cual == "mercado":
             return mensajes.mercado(r, self.config)
-        if cual == "ventas":
-            return mensajes.ventas(r)
         if cual == "clausulas":
             return mensajes.clausulas(r, self.config)
         return mensajes.once(r)

@@ -40,7 +40,7 @@ def _faltan(candidatos, config=CFG, mis=None, **cambios):
 def test_un_barato_que_puntua_mucho_mejora_al_capitan():
     # Mi capitán: 6 pts x2 (+6). El barato: 6 pts x3 (+12), y además entra en el once.
     (c,) = _faltan([perfil(50, "DEL", 6.0, 3_000_000)])
-    assert (c["jugador_id"], c["extra_capitan"], c["dueno_id"]) == (50, 12.0, None)
+    assert (c["jugador_id"], c["dueno_id"]) == (50, None)
     assert c["mejora"] >= 6
 
 

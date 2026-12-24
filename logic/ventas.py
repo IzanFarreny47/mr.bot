@@ -99,7 +99,7 @@ def precio_venta_esperado(
     return round(perfil.valor * factor)
 
 
-def _fuerza_calendario(
+def fuerza_calendario(
     j: FeaturesJugador, features: Features, config: dict
 ) -> tuple[float, int] | None:
     """(fuerza media de los rivales del horizonte, cuántos) o None sin partidos.
@@ -170,7 +170,7 @@ def _detectar(
             )
         )
 
-    calendario = _fuerza_calendario(j, features, config)
+    calendario = fuerza_calendario(j, features, config)
     margen = config["mercado"]["margen_calendario"]
     if calendario is not None and calendario[0] <= 1 - margen:
         fuerza, n = calendario

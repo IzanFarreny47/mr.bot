@@ -11,7 +11,6 @@ defensivo (quitarle un jugador a un rival directo) y las pujas rivales esperadas
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
 
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
@@ -31,7 +30,12 @@ from logic.valuation import (
     mejor_once,
     valor_para_mi,
 )
-from logic.ventas import coste_plan_venta, plan_financiacion, precio_venta_esperado
+from logic.ventas import (
+    coste_plan_venta,
+    fuerza_calendario,
+    plan_financiacion,
+    precio_venta_esperado,
+)
 
 CLARA = "clara"
 INTERESANTE = "interesante"
@@ -71,7 +75,7 @@ class Compra:
     recorte_riesgo: float = 0.0
     texto_riesgo: str | None = None
     cambio_7d: float = 0.0  # M3: cambio de valor esperado en 7 días (fracción)
-    cierra: datetime | None = None  # cuándo se resuelve la oferta
+    cierra: str | None = None  # cuándo se resuelve la oferta (ISO)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,13 +151,9 @@ def _tipos(
     ):
         ganancia = valoracion.valor_puntos + max(0, perfil.delta_7d)
         tipos.append(("vuelta_lesion", float(ganancia)))
-    rivales = [
-        features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
-        for p in j.proximos[: config["horizonte_jornadas"]]
-        if not p.jugado
-    ]
+    calendario = fuerza_calendario(j, features, config)
     # Fuerza > 1: la posición puntúa más que su media contra ese rival (rival fácil).
-    if rivales and sum(rivales) / len(rivales) >= 1 + cfg["margen_calendario"]:
+    if calendario and calendario[0] >= 1 + cfg["margen_calendario"]:
         tipos.append(("calendario", float(valoracion.valor_puntos)))
     if revaloriza and not puntua:
         tipos.append(("especulativa", float(perfil.delta_7d)))
@@ -294,6 +294,8 @@ def evaluar_oferta(
     defensivo al valor justo. Con `riesgo` (M4) la puja máxima se multiplica por
     `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
+    cierre = oferta.get("fecha_cierre")
+    cierra = cierre.isoformat() if cierre else None
     oferta = {**oferta, "posicion": j.posicion, "delta_pct_7d": j.delta_pct_7d}
     ks = jornadas_que_cuentan(features, config)
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
@@ -341,7 +343,6 @@ def evaluar_oferta(
             )
         else:
             motivo = "No te llega el saldo o el límite por jugador"
-        cierre = oferta.get("fecha_cierre")
         return {
             "jugador_id": perfil.jugador_id,
             "nombre": j.nombre,
@@ -350,7 +351,7 @@ def evaluar_oferta(
             "valor_justo": valoracion.valor_justo,
             "puja_maxima": puja_maxima,
             "maximo_valor": int(maxima),
-            "cierra": cierre.isoformat() if cierre else None,
+            "cierra": cierra,
             "motivo": motivo,
         }
     puja, p, beneficio = mejor
@@ -408,7 +409,7 @@ def evaluar_oferta(
         recorte_riesgo=recorte_riesgo,
         texto_riesgo=texto_riesgo,
         cambio_7d=perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0,
-        cierra=oferta.get("fecha_cierre"),
+        cierra=cierra,
     )
 
 
@@ -477,7 +478,7 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "recorte_riesgo": compra.recorte_riesgo,
             "texto_riesgo": compra.texto_riesgo,
             "cambio_7d": compra.cambio_7d,
-            "cierra": compra.cierra.isoformat() if compra.cierra else None,
+            "cierra": compra.cierra,
         },
     )
 
@@ -511,7 +512,7 @@ def _contexto(compra: Compra) -> dict:
         "valor_justo": compra.valor_justo,
         "puja_maxima": compra.puja_maxima,
         "beneficio": round(compra.beneficio),
-        "cierra": compra.cierra.isoformat() if compra.cierra else None,
+        "cierra": compra.cierra,
         "motivo": motivo,
     }
 
@@ -740,10 +741,12 @@ def recomendar_compras(
         )
 
     base = eleccion = seleccionar(disponible)
-    financiacion = _financiar(
-        base, seleccionar, disponible, situacion, mi_plantilla, features, precio,
-        config,
-    )  # fmt: skip
+    financiacion = None
+    if not plan.apartado:
+        financiacion = _financiar(
+            base, seleccionar, disponible, situacion, mi_plantilla, features, precio,
+            config,
+        )  # fmt: skip
     financiado = 0
     if financiacion is not None:
         eleccion, financiado, inputs_financiacion = financiacion

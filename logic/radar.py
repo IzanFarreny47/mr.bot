@@ -7,10 +7,10 @@ con las recomendaciones (`ResultadoMotor.managers` los da para mostrarlos)."""
 
 from __future__ import annotations
 
+from core.models import ORDEN_POSICIONES
 from logic.features import Situacion
 from logic.valuation import PerfilJugador, mejor_once
 
-_LINEAS = ("POR", "DEF", "MED", "DEL")
 _DIFERENCIA_MINIMA = 0.3  # puntos por jugador: menos no dice nada
 
 
@@ -18,13 +18,10 @@ def _manager(
     m: dict, plantilla: list[PerfilJugador], config: dict
 ) -> tuple[dict, dict[str, float]]:
     once = mejor_once(plantilla, 0, config)
-    por_linea = {
-        linea: sum(p.posicion == linea for p in plantilla) for linea in _LINEAS
-    }
     medias: dict[str, float] = {}
     if once is not None:
         eps = {p.jugador_id: p.eps[0] if p.eps else 0.0 for p in plantilla}
-        for linea in _LINEAS:
+        for linea in ORDEN_POSICIONES:
             suyos = [
                 eps[j]
                 for j, pos in zip(once.titulares, once.posiciones, strict=True)
@@ -37,7 +34,6 @@ def _manager(
         "es_yo": bool(m["es_yo"]),
         "ep": round(once.ep_total, 1) if once is not None else None,
         "jugadores": len(plantilla),
-        "por_linea": por_linea,
         "completo": once is not None and once.completo,
     }
     return fila, medias

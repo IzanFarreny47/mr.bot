@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from core import backtest_puntos, backtest_rivales, backtest_valor
+from core.models import ORDEN_POSICIONES
 from core.tiempo import dia_madrid
 from logic.features import cargar_datos, cargar_situacion, fechas_efectivas
 from logic.formato import coma, millones, pct
@@ -30,9 +31,6 @@ class Revision:
     modelo: str  # "M3", "M5", "M1-M2"
     estado: str  # al_dia | faltan_datos | propuesta | revisar
     texto: str
-
-
-_POSICIONES = ("POR", "DEF", "MED", "DEL")
 
 
 def _fecha(texto) -> date | None:
@@ -214,7 +212,7 @@ _JORNADAS_SESGO = 8
 _SEMANAS_SIN_JORNADAS = 3
 
 
-def revisar_sesgos(casos: list[backtest_puntos.Caso], config: dict) -> Revision:
+def revisar_sesgos(casos: list[backtest_puntos.Caso]) -> Revision:
     """Si el bot se equivoca siempre hacia el mismo lado con un grupo (precio o
     posición) en las últimas jornadas. El error medio no lo ve: a las
     estrellas les quitaba casi 3 puntos y, siendo pocas, el total casi no cambiaba."""
@@ -223,7 +221,7 @@ def revisar_sesgos(casos: list[backtest_puntos.Caso], config: dict) -> Revision:
     grupos = {
         nombre: [c for c in recientes if desde <= c.jugador.valor < hasta]
         for nombre, desde, hasta in _FRANJAS_SESGO
-    } | {p: [c for c in recientes if c.jugador.posicion == p] for p in _POSICIONES}
+    } | {p: [c for c in recientes if c.jugador.posicion == p] for p in ORDEN_POSICIONES}
     malos, medidos = [], 0
     for nombre, grupo in grupos.items():
         if len(grupo) < _MIN_CASOS_SESGO:
@@ -311,7 +309,7 @@ def proponer(
     """Las revisiones y los parámetros nuevos de los modelos que salen con "propuesta"
     (para 🔧 Bot → 🧪 Modelos). Lo que cambia de golpe no se propone: hay que mirarlo a
     mano con `python main.py calibrar`."""
-    datos = _leer(bd, config, ahora)
+    datos = leer(bd, config, ahora)
     revisiones = _revisar(datos, config, ahora)
     propuestas = {r.modelo for r in revisiones if r.estado == "propuesta"}
     cambios = {}
@@ -387,7 +385,8 @@ class _Datos:
     acabadas: list[datetime]  # el fin efectivo de cada jornada acabada
 
 
-def _leer(bd, config: dict, ahora: datetime) -> _Datos:
+def leer(bd, config: dict, ahora: datetime) -> _Datos:
+    """Todo lo que miran las revisiones y `calibrar`."""
     historico = bd.valores_hasta(dia_madrid(ahora), 2 * 365)  # una vez para todo
     return _Datos(
         pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"]),
@@ -415,11 +414,11 @@ def _revisar(datos: _Datos, config: dict, ahora: datetime) -> list[Revision]:
         revisar_valor(datos.valores, config, dia_madrid(ahora)),
         revisar_rivales(datos.resueltas, datos.modelo, config),
         revisar_puntos(datos.casos, config),
-        revisar_sesgos(datos.casos, config),
+        revisar_sesgos(datos.casos),
         *([datos_viejos] if datos_viejos is not None else []),
     ]
 
 
 def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
     """Todas las revisiones con lo que hay en la BD (sin red)."""
-    return _revisar(_leer(bd, config, ahora), config, ahora)
+    return _revisar(leer(bd, config, ahora), config, ahora)

@@ -15,6 +15,10 @@ import requests
 from dotenv import load_dotenv
 
 RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(RAIZ))
+
+from core.paths import solo_mio  # noqa: E402
+
 ENV = RAIZ / ".env"
 API = "https://api.telegram.org/bot{token}/{metodo}"
 
@@ -45,7 +49,7 @@ def _guardar(chat_id: int) -> None:
     else:
         texto = texto.rstrip("\n") + "\n" + linea + "\n"
     ENV.write_text(texto, encoding="utf-8")
-    ENV.chmod(0o600)  # lleva los tokens: solo para su dueño
+    solo_mio(ENV)  # lleva los tokens
 
 
 def main() -> int:

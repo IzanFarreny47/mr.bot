@@ -1,11 +1,12 @@
 import json
 from copy import deepcopy
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from logic.features import JornadaProxima
-from logic.ofertas import NECESITAS_SALDO, OTRA_MEJOR, evaluar_ofertas
+from logic.ofertas import NECESITAS_SALDO, OTRA_MEJOR, evaluar_ofertas, sugerir_ofertas
 from logic.plan import plan_inicial
 from logic.tipos import Recomendacion
 from logic.valuation import precio_punto, valor_para_mi
@@ -84,15 +85,20 @@ def correr(
         p.jugador_id: p for js in (rivales or {}).values() for p, _ in js
     }
     feats = contexto_de([*mis, *perfiles_rivales.values()], extras=extras)
-    return evaluar_ofertas(
-        sit,
-        {p.jugador_id: p for p in mis},
-        perfiles_rivales,
-        feats,
-        precio,
-        modelo({RIVAL: distancia}),
-        plan_inicial(sit, config).con(pujas),
-        config,
+    perfiles = {p.jugador_id: p for p in mis}
+    plan = plan_inicial(sit, config).con(pujas)
+    r = evaluar_ofertas(
+        sit, perfiles, feats, precio, modelo({RIVAL: distancia}), plan, config
+    )
+    sugeridas = sugerir_ofertas(
+        sit, perfiles, perfiles_rivales, feats, precio, plan, config
+    )
+    return SimpleNamespace(
+        recomendaciones=(*r.recibidas, *sugeridas.recomendaciones),
+        recibidas=r.recibidas,
+        aceptadas=r.aceptadas,
+        sugerencias=sugeridas.recomendaciones,
+        inputs=r.inputs | sugeridas.inputs,
     )
 
 

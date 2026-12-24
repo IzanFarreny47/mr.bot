@@ -6,7 +6,7 @@ barata del once y no salía en ningún sitio: las pujas solo miran el mercado de
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 
 from logic.features import Features, Situacion
 from logic.optimizer import multiplicador_capitan
@@ -15,7 +15,7 @@ from logic.valuation import PerfilJugador, ep_marginal, jornadas_que_cuentan, me
 
 def _extra(p: PerfilJugador, k: int, config: dict) -> float:
     """Puntos que suma de más por ser el capitán de la jornada `k`."""
-    if k >= len(p.eps) or k in p.ya_jugadas:
+    if k >= len(p.eps):
         return 0.0
     return (multiplicador_capitan(p.valor_en(k), config) - 1) * p.eps[k]
 
@@ -47,7 +47,6 @@ def capitanes_que_faltan(
     features: Features,
     perfil: Callable[[int], PerfilJugador | None],
     config: dict,
-    ids: Iterable[int] | None = None,
 ) -> list[dict]:
     """Los de más multiplicador que mejorarían a mi capitán, con su dueño y cómo se
     consiguen: lo que sumarían a mi once por jornada (`capitanes.mejora_minima`), de más
@@ -68,7 +67,7 @@ def capitanes_que_faltan(
     maximo = max(multiplicador_capitan(v, config) for v in (1, 10**9))
     minimo_p = config["disponibilidad"]["umbral_alinear"]
     candidatos = []
-    for jid in ids if ids is not None else features.jugadores:
+    for jid in features.jugadores:
         if jid in por_id:
             continue
         p = perfil(jid)
@@ -86,7 +85,7 @@ def capitanes_que_faltan(
     candidatos.sort(key=lambda c: (-c[0], c[1].jugador_id))
     pesos = sum(config["descuento_jornadas"] ** i for i in horizonte)
     salida = []
-    for extra, p in candidatos[: 3 * cfg["maximo"]]:
+    for _, p in candidatos[: 3 * cfg["maximo"]]:
         mejora = ep_marginal(p, mios, config, horizonte) / pesos
         if mejora < cfg["mejora_minima"]:
             continue
@@ -97,7 +96,6 @@ def capitanes_que_faltan(
                 "nombre": features.jugadores[p.jugador_id].nombre,
                 "posicion": p.posicion,
                 "valor": p.valor,
-                "extra_capitan": round(extra, 1),
                 "mejora": round(mejora, 1),
                 "dueno_id": dueno,
                 **como,

@@ -15,17 +15,17 @@ from datetime import datetime, timedelta
 from html import escape
 from typing import Any
 
+from core.models import ORDEN_POSICIONES
 from core.notifier import Aviso
 from core.tiempo import MADRID, dia_madrid
 from logic.evaluacion import NOMBRES
-from logic.formato import coma, corto, mult, pct
+from logic.formato import coma, corto, hora_madrid, mult, pct
 from logic.recommender import ResultadoMotor
 from logic.simulacion import CompraSimulada, ResumenSimulacion
 from logic.tipos import Recomendacion
 
 _BAJAS = {"lesion": "lesionado", "sancion": "sancionado"}
 _DIAS = ("LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB", "DOM")
-_LINEAS_CAMPO = ("POR", "DEF", "MED", "DEL")
 _EUROS = re.compile(r"-?\d{1,3}(?:\.\d{3})+ €")
 
 
@@ -394,7 +394,7 @@ def _once_completo(resultado: ResultadoMotor) -> list[str]:
     """Una línea por línea del campo, de la portería a la delantera."""
     once = resultado.once
     jugadores = resultado.inputs["jugadores"]
-    por_linea: dict[str, list[str]] = {p: [] for p in _LINEAS_CAMPO}
+    por_linea: dict[str, list[str]] = {p: [] for p in ORDEN_POSICIONES}
     for jid, posicion in zip(once.titulares, once.posiciones, strict=True):
         nombre = _nombre(jugadores[jid]["nombre"])
         if jid == once.capitan_id:
@@ -506,16 +506,15 @@ def cambios_prejornada(
 
 def sin_datos(desde: datetime, ultima: datetime | None, error: str) -> str:
     """Mister lleva horas sin contestar: con qué datos se está decidiendo."""
-    texto = f"Mister no contesta desde {_momento(desde)} ({error})."
+    texto = f"Mister no contesta desde el {_momento(desde)} ({error})."
     if ultima is not None:
-        texto += f" Lo último que sé es de {_momento(ultima)}: mira la web antes de"
+        texto += f" Lo último que sé es del {_momento(ultima)}: mira la web antes de"
         texto += " pujar."
     return texto + " Sigo intentándolo."
 
 
 def _momento(m: datetime) -> str:
-    local = m.astimezone(MADRID)
-    return f"el {_DIAS[local.weekday()].lower()} {local:%d/%m} a las {local:%H:%M}"
+    return f"{_DIAS[m.astimezone(MADRID).weekday()].lower()} {hora_madrid(m)}"
 
 
 def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
@@ -844,8 +843,7 @@ def _no_compensa(c: dict, ahora: datetime) -> str:
         texto = f"como mucho {maximo}, y sale por {salida}"
     else:
         texto = f"hasta {maximo} (sale por {salida}). {e(acortar(c['motivo']))}"
-    cierre = cierre_corto(c.get("cierra"), ahora)
-    return texto + (f" · cierra {cierre}" if cierre else "")
+    return texto + _cierra(c.get("cierra"), ahora)
 
 
 def recordatorio(
@@ -1113,7 +1111,7 @@ def estado_bot(
             f"({e(ultima['estado'])})"
         )
         if ultima["estado"] == "error" and datos_de is not None:
-            lineas.append(f"📅 Los datos que usa son del {_momento(datos_de)[3:]}")
+            lineas.append(f"📅 Los datos que usa son del {_momento(datos_de)}")
     if liga_ok is not None:
         lineas.append(
             "✅ Liga: la de siempre" if liga_ok else "🚨 Liga: la sesión está en otra"

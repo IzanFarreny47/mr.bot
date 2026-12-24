@@ -488,28 +488,21 @@ def texto_evaluacion(resumen: dict) -> str:
 
 
 def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
-    import pandas as pd
-
-    from core import backtest_puntos, backtest_rivales
+    from core import backtest_puntos, backtest_rivales, recalibracion
     from core.backtest_valor import calibrar, calibrar_sorpresa, panel
 
-    valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
-    modelo = rivales(config, bd, ahora)
-    p = panel(valores, config["features"]["dias_volatilidad"])
-    historico = bd.valores_hasta(dia_madrid(ahora), 2 * 365)  # una vez para todas
-    casos = backtest_puntos.recorrer(
-        lambda corte: cargar_datos(bd, corte, historico), config, ahora
-    )
+    datos = recalibracion.leer(bd, config, ahora)
+    p = panel(datos.valores, config["features"]["dias_volatilidad"])
     return {
         "valor": calibrar(p, config),
         "sorpresa": calibrar_sorpresa(
             p, bd.puntos_hasta(ahora), bd.jornadas_todas(), config
         ),
-        "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
-        "puntos": backtest_puntos.comparar_casos(casos),
+        "rivales": backtest_rivales.calibrar(datos.resueltas, datos.modelo, config),
+        "puntos": backtest_puntos.comparar_casos(datos.casos),
         "ajuste_puntos": (
-            backtest_puntos.validar(casos, config),
-            backtest_puntos.ajustar(casos),
+            backtest_puntos.validar(datos.casos, config),
+            backtest_puntos.ajustar(datos.casos),
         ),
     }
 
