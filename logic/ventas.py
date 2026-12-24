@@ -212,7 +212,13 @@ def _evaluar(
         perfil, mi_plantilla, precio, config, jornadas_que_cuentan(features, config)
     )
     venta = precio_venta_esperado(perfil, precio, config)
-    ganancia = venta - val.valor_justo
+    # Quien baja sigue bajando: en las jornadas en que se cuentan sus puntos pierde más
+    # que en los 7 días de la predicción (`venta.factor_bajada`), sin pasar del mínimo.
+    baja_7d = min(0, val.valor_financiero - perfil.valor)
+    suelo = config["tendencia_valor"].get("valor_minimo", 0) - perfil.valor
+    resto = max(round(cfg["factor_bajada"] * baja_7d), min(suelo, baja_7d)) - baja_7d
+    valor_justo = val.valor_justo + resto
+    ganancia = venta - valor_justo
     señales = _detectar(
         perfil, val.ep_marginal_h, venta, sen, j, features, precio, config
     )
@@ -252,7 +258,7 @@ def _evaluar(
         posicion=perfil.posicion,
         valor=perfil.valor,
         precio_venta_esperado=venta,
-        valor_justo=val.valor_justo,
+        valor_justo=valor_justo,
         ganancia=ganancia,
         ep_marginal_h=val.ep_marginal_h,
         clasificacion=clasificacion,

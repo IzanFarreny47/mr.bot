@@ -75,6 +75,12 @@ venta:                         # D2 (logic/ventas.py)
   liquidez_permanente: true    # tener siempre prescindibles en el mercado
   factor_precio_juego: 1.0     # el juego puja ≈ el valor del jugador
   umbral_venta: 300000         # ganancia (€) para recomendar vender
+  # Cuántas veces la bajada de 7 días se pierde teniéndolo las 4 jornadas del horizonte.
+  # 2026-12-24, 1.442 casos de las 8 plantillas (oct-nov): los que se predecía que
+  # bajaban cayeron a 28 días 3 veces lo de 7. Con 2, se adelantan 20 ventas y 17 salen
+  # bien (de media, +0,96M contando los puntos perdidos); con 1,5, 16 de 18; con 2,25,
+  # 19 de 23.
+  factor_bajada: 2.0
   umbral_bajada: 0.03          # bajada esperada en 7 días que cuenta como señal
   umbral_titularidad: 0.4      # P(titular) por debajo: señal de pérdida de rol
   umbral_ep_prescindible: 0.5  # pts extra en mi once (horizonte) por debajo: prescindible
@@ -317,6 +323,12 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
     media_previa: 2.4          # puntos por jornada de ese jugador medio (no jugar = 0)
   peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
   peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
+  # A 7 días, además, con una lesión o duda de estos días como mucho (los que dice la
+  # fuente) y por debajo de este valor. 2026-12-24, 76 casos de 35 jugadores: caían 15 pp
+  # más de lo previsto (a los caros, 3). Con 0,08, el error baja de 15,9 a 12,1 pp en la
+  # primera mitad (antes del 20-nov) y de 16,4 a 14,1 en la segunda; se deja por debajo
+  # de lo que sale (0,10 daba algo menos de error) por ser pocos casos.
+  baja_reciente: {peso: 0.08, dias: 3, valor_maximo: 8000000}
   max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
   max_pct_7d: 0.5              # tope de la variación a 7 días predicha (fracción)
   techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo

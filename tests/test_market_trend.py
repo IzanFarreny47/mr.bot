@@ -297,3 +297,23 @@ def test_ninguna_prediccion_baja_del_valor_minimo_de_mister():
     assert en_el_minimo.pct_7d >= 0 and en_el_minimo.delta_7d >= 0
     cerca = _predecir(_j(valor=170_000, **cae), config=config)
     assert cerca.valor + cerca.delta_7d >= 160_000 - 1
+
+
+@pytest.mark.parametrize(
+    ("estado", "desde", "valor", "resta"),
+    [
+        ("duda", "Desde 16/10 (2 días)", 5_000_000, 0.08),
+        ("lesion", "Desde 18/10 (0 días)", 5_000_000, 0.08),
+        ("duda", "Desde 14/10 (4 días)", 5_000_000, 0.0),  # ya se ve en la inercia
+        ("duda", "Desde 16/10 (2 días)", 9_000_000, 0.0),  # a los caros no
+        ("disponible", "Desde 16/10 (2 días)", 5_000_000, 0.0),
+        ("duda", None, 5_000_000, 0.0),
+    ],
+)
+def test_la_caida_por_una_lesion_reciente(estado, desde, valor, resta):
+    config = deepcopy(CONFIG)
+    config["tendencia_valor"]["baja_reciente"]["peso"] = 0.08
+    j = _j(valor=valor, estado_externo=estado, desde_externa=desde)
+    p = _predecir(j, config=config, estado_ayer="lesion")
+    assert p.pct_7d == pytest.approx(-resta)
+    assert p.pct_1d == pytest.approx(-resta / 7)
