@@ -1730,11 +1730,16 @@ class BaseDatos:
         hasta el corte, ya emparejados con Mister (los no emparejados se descartan)."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
+            # El último día de cada fuente, una vez: como subconsulta de cada fila,
+            # se recalculaba miles de veces.
+            "WITH u AS MATERIALIZED (SELECT fuente, MAX(fecha) AS fecha "
+            "FROM estado_jugador WHERE leido_en <= ? GROUP BY fuente) "
             "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
-            "e.vuelta FROM estado_jugador e JOIN mapeo_jugadores m "
+            "e.vuelta FROM u CROSS JOIN estado_jugador e "
+            "ON e.fuente = u.fuente AND e.fecha = u.fecha "
+            "JOIN mapeo_jugadores m "
             "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
-            "WHERE e.leido_en <= ? AND e.fecha = (SELECT MAX(x.fecha) "
-            "FROM estado_jugador x WHERE x.fuente = e.fuente AND x.leido_en <= ?) "
+            "WHERE e.leido_en <= ? "
             "ORDER BY e.fuente, m.jugador_id",
             (ts, ts),
         )
@@ -2085,12 +2090,14 @@ class BaseDatos:
             "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta, "
             "p.valor, p.clausula, p.clausula_floor, p.clausula_multiplicador, "
             "p.clausula_paso, p.escudo "
-            "FROM plantillas_snapshot p "
-            "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "FROM (SELECT x.manager_id AS mid, MAX(x.fecha) AS fecha "
+            "FROM plantillas_snapshot x JOIN managers m "
+            "ON m.id = x.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "WHERE x.leido_en <= ? GROUP BY x.manager_id) u "
+            "CROSS JOIN plantillas_snapshot p "
+            "ON p.fecha = u.fecha AND p.manager_id = u.mid "
             "LEFT JOIN jugadores j ON j.id = p.jugador_id "
-            "WHERE p.leido_en <= ? AND p.fecha = (SELECT MAX(x.fecha) "
-            "FROM plantillas_snapshot x WHERE x.manager_id = p.manager_id "
-            "AND x.leido_en <= ?) ORDER BY p.manager_id, p.jugador_id",
+            "WHERE p.leido_en <= ? ORDER BY p.manager_id, p.jugador_id",
             (ts, ts),
         )
         plantillas: dict[int, list[dict]] = {}
@@ -2659,7 +2666,12 @@ class BaseDatos:
         que ya tienen resultado evaluado."""
         recomendaciones = list(recomendaciones)
         dia = dia_madrid(fecha_corte).isoformat()
-        inputs_json = json.dumps(inputs, ensure_ascii=False)
+        # Todo lo usado para decidir va una vez por tanda, en la primera; las demás,
+        # solo lo que se consulta (repetirlo entero era la cuarta parte de la BD).
+        completos = json.dumps(inputs, ensure_ascii=False)
+        basicos = json.dumps(
+            {k: inputs[k] for k in ("fecha_corte", "jornada") if k in inputs}
+        )
         with self._con:
             for tipo in {r.tipo for r in recomendaciones}:
                 self._con.execute(
@@ -2687,12 +2699,12 @@ class BaseDatos:
                             ],
                             ensure_ascii=False,
                         ),
-                        inputs_json,
+                        basicos if i else completos,
                         # Solo el once: es lo único que se evalúa con su detalle.
                         json.dumps(r.detalle, ensure_ascii=False)
                         if r.tipo == "alineacion" and r.detalle
                         else None,
                     )
-                    for r in recomendaciones
+                    for i, r in enumerate(recomendaciones)
                 ],
             )

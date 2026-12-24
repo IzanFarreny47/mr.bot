@@ -388,13 +388,19 @@ class _Datos:
 
 
 def _leer(bd, config: dict, ahora: datetime) -> _Datos:
+    historico = bd.valores_hasta(dia_madrid(ahora), 2 * 365)  # una vez para todo
     return _Datos(
         pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"]),
         backtest_rivales.resueltas_desde_bd(bd, ahora),
         construir_modelo(
-            cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
+            cargar_datos(bd, ahora, historico),
+            cargar_situacion(bd, ahora),
+            config,
+            ahora,
         ),
-        backtest_puntos.recorrer(lambda c: cargar_datos(bd, c), config, ahora),
+        backtest_puntos.recorrer(
+            lambda c: cargar_datos(bd, c, historico), config, ahora
+        ),
         [
             fin
             for _, fin in fechas_efectivas(bd.jornadas_todas()).values()

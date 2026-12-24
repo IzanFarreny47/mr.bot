@@ -78,7 +78,9 @@ class Mundo:
         monkeypatch.setattr(tareas, "recoger_valores", lambda *a, **k: self.valores)
         monkeypatch.setattr(tareas, "recoger", self._recoger)
         monkeypatch.setattr(tareas, "ejecutar_motor", self._motor)
-        monkeypatch.setattr(tareas, "cargar_datos", lambda *a: None)
+        monkeypatch.setattr(
+            tareas, "cargar_datos", lambda *a: SimpleNamespace(valores=[])
+        )
         monkeypatch.setattr(tareas, "cargar_situacion", lambda *a: None)
         monkeypatch.setattr(tareas.mensajes, "avisos", lambda r: list(self.avisos))
         monkeypatch.setattr(

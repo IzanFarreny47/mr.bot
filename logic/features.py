@@ -178,8 +178,12 @@ def _estados(bd: BaseDatos, fecha_corte: datetime) -> list[dict]:
     return bd.estados_catalogo_en(fecha_corte) or externos
 
 
-def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
-    """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
+def cargar_datos(
+    bd: BaseDatos, fecha_corte: datetime, valores: list[dict] | None = None
+) -> DatosMotor:
+    """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos.
+    `valores`: los de `BaseDatos.valores_hasta` ya leídos para otro corte cercano o
+    posterior (son 190.000 filas): quien los usa solo mira los de hasta el suyo."""
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
     efectivas = fechas_efectivas(jornadas)
@@ -189,7 +193,9 @@ def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
         calendario=bd.calendario_todo(),
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
-        valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
+        valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR)
+        if valores is None
+        else valores,
         estados=_estados(bd, fecha_corte),
         # Solo las de la jornada para la que se decide (auditoría 2026-11-19, M1-7).
         alineaciones=bd.alineaciones_externas_en(
@@ -377,6 +383,20 @@ def _por_jugador(filas: Iterable[dict]) -> dict[int, list[dict]]:
     for fila in filas:
         grupos[fila["jugador_id"]].append(fila)
     return grupos
+
+
+def _series_de_valor(
+    valores: list[dict], dia: date
+) -> dict[int, list[tuple[date, int]]]:
+    """(día, valor) de cada jugador en el último año hasta `dia`, por orden."""
+    desde = dia - timedelta(days=_DIAS_VALOR)
+    series: dict[int, list[tuple[date, int]]] = defaultdict(list)
+    for v in valores:
+        if desde < v["fecha"] <= dia:
+            series[v["jugador_id"]].append((v["fecha"], v["valor"]))
+    for serie in series.values():
+        serie.sort()  # ya vienen en orden de la BD: no cuesta nada
+    return series
 
 
 def _ultimo_dia_por_fuente(filas: list[dict], dia: date) -> list[dict]:
@@ -596,28 +616,25 @@ def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, ob
                 resultado[f"delta_pct_{k}d"] = (1 + ritmo) ** k - 1
                 resultado[f"delta_{k}d"] = round(valor * resultado[f"delta_pct_{k}d"])
 
-    # Variaciones entre días consecutivos (la racha se corta si falta un día).
-    variaciones = [
-        (b_fecha, b / a - 1 if a else 0.0, b - a)
-        for (a_fecha, a), (b_fecha, b) in zip(serie, serie[1:], strict=False)
-        if b_fecha - a_fecha == timedelta(days=1)
-    ]
+    # De la última hacia atrás: la racha se corta si falta un día, no cambia o cambia de
+    # signo, y la volatilidad solo mira los últimos días (no el año entero).
     racha = 0
-    signo_racha = 0
-    dia_esperado = ultima
-    for fecha, _, cambio in reversed(variaciones):
-        signo = (cambio > 0) - (cambio < 0)
-        if fecha != dia_esperado or signo == 0 or signo_racha not in (0, signo):
+    for i in range(len(serie) - 1, 0, -1):
+        (a_fecha, a), (b_fecha, b) = serie[i - 1], serie[i]
+        signo = (b > a) - (b < a)
+        if b_fecha - a_fecha != timedelta(days=1) or signo == 0 or racha * signo < 0:
             break
-        signo_racha = signo
         racha += signo
-        dia_esperado -= timedelta(days=1)
     resultado["racha"] = racha
-    recientes = [
-        v
-        for fecha, v, _ in variaciones
-        if fecha > ultima - timedelta(days=dias_volatilidad)
-    ]
+    desde = ultima - timedelta(days=dias_volatilidad)
+    recientes = []
+    for i in range(len(serie) - 1, 0, -1):
+        (a_fecha, a), (b_fecha, b) = serie[i - 1], serie[i]
+        if b_fecha <= desde:
+            break
+        if b_fecha - a_fecha == timedelta(days=1):
+            recientes.append(b / a - 1 if a else 0.0)
+    recientes.reverse()
     resultado["volatilidad"] = _desviacion(recientes)
 
     valores = [v for _, v in serie]
@@ -743,20 +760,12 @@ def calcular_features(
         (e for e in datos.estadisticas if e["jornada_id"] in terminadas),
         key=lambda e: e["jornada_id"],
     )
-    valores = sorted(
-        (
-            v
-            for v in datos.valores
-            if dia - timedelta(days=_DIAS_VALOR) < v["fecha"] <= dia
-        ),
-        key=lambda v: v["fecha"],
-    )
+    series = _series_de_valor(datos.valores, dia)
     estados = _ultimo_dia_por_fuente(datos.estados, dia)
     alineaciones = _ultimo_dia_por_fuente(datos.alineaciones, dia)
 
     puntos_de = _por_jugador(puntos)
     stats_de = _por_jugador(estadisticas)
-    valores_de = _por_jugador(valores)
     estado_de = _primero_por_jugador(estados)
     alineacion_de = _primero_por_jugador(alineaciones)
     # Los próximos partidos empiezan en la jornada para la que se decide: una jornada
@@ -786,12 +795,11 @@ def calcular_features(
         jid = j["jugador_id"]
         filas = puntos_de.get(jid, [])
         stats = stats_de.get(jid, [])
-        serie = [(v["fecha"], v["valor"]) for v in valores_de.get(jid, [])]
         variables: dict[str, object] = {}
         variables |= _rendimiento(filas, config["ewma_alpha"], ventanas)
         variables |= _minutos(filas, stats, ventana, config["disponibilidad"])
         variables |= _estadisticas(stats, cfg["estadisticas"], ventana)
-        variables |= _valor(serie, cfg["dias_volatilidad"])
+        variables |= _valor(series.get(jid, []), cfg["dias_volatilidad"])
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
         lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
         if lesiones:

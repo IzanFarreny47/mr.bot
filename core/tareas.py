@@ -37,7 +37,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from core import copias, epocas, recalibracion, scheduler
+from core import copias, epocas, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.candado import candado
 from core.database import BaseDatos
@@ -47,7 +47,6 @@ from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier, anterior, elementos_nuevos
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
-from core.simulacion import simular
 from core.tiempo import dia_madrid
 from logic import mensajes
 from logic.evaluacion import resumen as resumen_evaluacion
@@ -92,7 +91,8 @@ def recomendar(
     """Calcula las recomendaciones con lo que hay en la BD y las guarda. Con
     `objetivo_venta` calcula también el plan de venta para llegar a ese saldo."""
     datos = cargar_datos(bd, ahora)
-    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1))
+    # Los valores de hoy sirven para ayer: leerlos dos veces era media ejecución.
+    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1), datos.valores)
     situacion = cargar_situacion(bd, ahora)
     resultado = ejecutar_motor(
         datos, datos_ayer, situacion, config, ahora, objetivo_venta
@@ -367,6 +367,11 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
 
 
 def _semanal(tarea: Tarea, e: Entorno) -> str:
+    # Aquí y no arriba: traen pandas y numpy (50 MB y un segundo), y las demás tareas y
+    # el menú no los usan. En una Raspberry Pi o un móvil se nota.
+    from core import recalibracion
+    from core.simulacion import simular
+
     _evaluar(e)
     try:
         revisiones = recalibracion.revisar(e.bd, e.config, e.ahora())

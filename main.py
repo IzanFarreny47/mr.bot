@@ -496,8 +496,9 @@ def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
     modelo = rivales(config, bd, ahora)
     p = panel(valores, config["features"]["dias_volatilidad"])
+    historico = bd.valores_hasta(dia_madrid(ahora), 2 * 365)  # una vez para todas
     casos = backtest_puntos.recorrer(
-        lambda corte: cargar_datos(bd, corte), config, ahora
+        lambda corte: cargar_datos(bd, corte, historico), config, ahora
     )
     return {
         "valor": calibrar(p, config),
@@ -762,7 +763,7 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
     if comando == "servicio":
         print("Servicio en marcha (Ctrl+C para pararlo). Log: DATA_DIR/logs/bot.log")
         try:
-            servicio(lambda: _entorno(token, notifier), candado_ruta)
+            servicio(lambda: _entorno(_token_actual() or token, notifier), candado_ruta)
         except KeyboardInterrupt:
             print("Servicio parado")
         return 0
@@ -853,10 +854,22 @@ def _reinicio(bd: BaseDatos, ahora: datetime, config: dict, deshacer: bool) -> s
     )
 
 
+def _token_actual() -> str | None:
+    """El del `.env`, leído cada vez: el servicio y el menú no se reinician al cambiar
+    la cookie."""
+    return dotenv_values(RAIZ / ".env").get("MISTER_REFRESH_TOKEN")
+
+
 def _escuchar() -> int:
     """El menú de Telegram: el token de Mister solo hace falta para recoger ahora."""
     from core.escucha import Escucha
-    from core.recalibracion import proponer
+
+    def proponer(*datos):
+        # Al pulsar 🧪 Modelos, no al arrancar: trae pandas (50 MB) y este proceso está
+        # siempre en marcha.
+        from core.recalibracion import proponer as proponer_modelos
+
+        return proponer_modelos(*datos)
 
     config = cargar_config()
     notifier = Notifier.desde_entorno(config)
@@ -866,8 +879,7 @@ def _escuchar() -> int:
     candado_ruta = data_dir() / "tareas.lock"
 
     def recoger_ya() -> str:
-        # Se lee cada vez: este proceso no se reinicia al cambiar la cookie en el .env.
-        token = dotenv_values(RAIZ / ".env").get("MISTER_REFRESH_TOKEN")
+        token = _token_actual()
         if not token:
             return "Falta MISTER_REFRESH_TOKEN en el .env del bot"
         with _entorno(token, notifier) as e:
