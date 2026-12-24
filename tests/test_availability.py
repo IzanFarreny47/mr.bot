@@ -27,15 +27,26 @@ def test_sancionado_no_juega():
     assert _predecir(estado_externo="sancion").p_juega == 0
 
 
-def test_el_porcentaje_externo_manda_sobre_el_estado():
-    p = _predecir(estado_externo="lesion", prob_disponible_externa=0.7)
-    assert p.p_disponible == pytest.approx(0.7)
+def _s(frecuencia, n=5, previa=0.3, k=1.5):
+    """La frecuencia suavizada como en `availability._suavizar`."""
+    return (frecuencia * n + previa * k) / (n + k)
+
+
+def test_el_porcentaje_externo_no_es_disponibilidad():
+    # El % de la lista de lesionados es P(titular) (va por la alineación probable):
+    # un lesionado no juega aunque traiga un %, y un "disponible" lo está del todo.
+    assert (
+        _predecir(estado_externo="lesion", prob_disponible_externa=0.7).p_disponible
+        == 0
+    )
+    disponible = _predecir(estado_externo="disponible", prob_disponible_externa=0.0)
+    assert disponible.p_disponible == 1 and disponible.p_juega > 0
 
 
 def test_duda_usa_factor_duda():
     p = _predecir(estado_externo="duda")
     assert p.p_disponible == pytest.approx(0.5)
-    assert p.p_juega == pytest.approx(0.5)  # titular o con banquillo seguro
+    assert 0.4 < p.p_juega < 0.5  # ya no titular seguro: frecuencias suavizadas
 
 
 def test_disponible_o_sin_estado_es_uno():
@@ -45,9 +56,9 @@ def test_disponible_o_sin_estado_es_uno():
 
 def test_titular_indiscutible_con_alineacion():
     p = _predecir(prob_titular_externa=0.9, rol_alineacion="titular")
-    # 0,5 × 0,9 + 0,3 × 0,8 + 0,2 × 0,8
-    assert p.p_titular == pytest.approx(0.85)
-    assert p.p_juega == pytest.approx(1.0)
+    # 0,5 × 0,9 + 0,3 × s(0,8) + 0,2 × s(0,8): 5 de 5 ya no es un 100 % seguro
+    assert p.p_titular == pytest.approx(0.5 * 0.9 + 0.5 * _s(0.8))
+    assert 0.9 < p.p_juega < 1.0
     assert p.confianza == pytest.approx(1.0)
     textos = " ".join(f.descripcion for f in p.factores)
     assert "Alineación probable: titular (90 %)" in textos
@@ -55,11 +66,13 @@ def test_titular_indiscutible_con_alineacion():
 
 def test_suplente_habitual_juega_por_banquillo():
     p = _predecir(pct_titular_ult=0.0, pct_jugo_ult=0.6, pct_minutos_ult=0.2)
-    # pesos renormalizados sin alineación: 0,6 y 0,4
-    assert p.p_titular == pytest.approx(0.08)
-    # P(entra) = 0,6 → 0,08 + 0,92 × 0,6
-    assert p.p_juega == pytest.approx(0.632)
-    esperados = 0.08 * 82 + (0.632 - 0.08) * 22
+    # pesos renormalizados sin alineación: 0,6 y 0,4, sobre frecuencias suavizadas
+    titular = 0.6 * _s(0.0) + 0.4 * _s(0.2)
+    assert p.p_titular == pytest.approx(titular)
+    # P(entra) = s(0,6) con la previa del banquillo (0,3)
+    juega = titular + (1 - titular) * _s(0.6)
+    assert p.p_juega == pytest.approx(juega)
+    esperados = titular * 82 + (juega - titular) * 22
     assert p.minutos_esperados == pytest.approx(esperados)
 
 
@@ -205,3 +218,12 @@ def test_los_parametros_salen_de_config():
     otra["disponibilidad"]["confianza_minima"] = 0.01
     ctx3 = contexto([poca], fecha_externa=None)
     assert predecir(poca, ctx3, otra).confianza < predecir(poca, ctx3, CONFIG).confianza
+
+
+def test_la_duda_de_esta_semana_no_cuenta_para_las_siguientes():
+    duda = _predecir(estado_externo="duda", prob_titular_externa=0.2)
+    assert duda.p_juega_despues > duda.p_juega
+    sancionado = _predecir(estado_externo="sancion")
+    assert sancionado.p_juega == 0 and sancionado.p_juega_despues > 0.5
+    lesionado = _predecir(estado_externo="lesion")
+    assert lesionado.p_juega_despues == 0  # la lesión sí se arrastra

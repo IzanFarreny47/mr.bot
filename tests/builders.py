@@ -237,6 +237,8 @@ CONFIG_MODELOS = {
         "pesos": {"alineacion": 0.5, "titularidades": 0.3, "minutos": 0.2},
         "p_titular_sin_datos": 0.3,
         "p_entra_banquillo_defecto": 0.3,
+        "jornadas_previas": 1.5,
+        "ventana_frecuencias": 5,
         "minutos_titular": 82,
         "minutos_suplente": 22,
         "confianza_sin_fuente": 0.7,

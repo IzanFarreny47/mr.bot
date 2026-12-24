@@ -32,7 +32,7 @@ def test_texto_del_resultado_en_castellano():
     assert "Banquillo:" in texto
     assert "Alternativas:" in texto
     assert "Avisos:" in texto
-    assert "juega al 100 %" in texto
+    assert "juega al " in texto
 
 
 def test_texto_sin_recomendacion_solo_muestra_el_aviso():

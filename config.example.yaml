@@ -175,12 +175,14 @@ tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
 disponibilidad:                # M1 (logic/availability.py)
   umbral_alinear: 0.6          # P(juega) mínima para recomendar alinearlo
   factor_duda: 0.5             # P(disponible) si la fuente dice "duda" y no da porcentaje
-  factor_vuelta_lesion: 0.6    # multiplica P(titular) en las primeras jornadas tras una lesión
+  factor_vuelta_lesion: 1.0    # multiplica P(titular) en las primeras jornadas tras una lesión. A 1 desde la auditoría del 2026-11-19 (M1-4): las ventanas ya cuentan como 0 las jornadas lesionado, así que el 0,6 lo penalizaba dos veces (P 0,24 frente al 0,49 que jugaron)
   jornadas_vuelta_lesion: 2    # cuántas jornadas dura ese efecto
   factor_europa: 0.85          # sin datos de partidos europeos todavía: no se usa
   pesos: {alineacion: 0.5, titularidades: 0.3, minutos: 0.2}  # P(titular); se renormalizan si falta alguna señal
   p_titular_sin_datos: 0.3     # jugador sin historial ni alineación probable
   p_entra_banquillo_defecto: 0.3  # P(juega | no es titular) si no se puede estimar
+  jornadas_previas: 1.5        # jornadas "ficticias" con la probabilidad por defecto que suavizan las frecuencias (sin esto, 5 de 5 = 100 % seguro; auditoría 2026-11-19, M1-3)
+  ventana_frecuencias: 5       # jornadas de las frecuencias de titular y de jugar (la ventana más larga de `features.ventanas`)
   minutos_titular: 82          # minutos esperados de un titular
   minutos_suplente: 22         # minutos esperados de quien entra desde el banquillo
   confianza_sin_fuente: 0.7    # multiplica la confianza sin datos externos recientes
