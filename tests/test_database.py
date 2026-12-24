@@ -630,6 +630,7 @@ def test_eventos_y_resultados_hasta_el_corte(bd):
         "comprador_id": 900001,
         "vendedor_id": None,
         "precio": 1_500_000,
+        "precio_salida": None,  # sin oferta vista con que emparejar
     }
     (res,) = bd.resultados_jornada_hasta(corte)
     assert (res["jornada_id"], res["manager_id"], res["cobro"]) == (1, 900001, 700_000)

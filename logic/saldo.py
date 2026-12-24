@@ -31,6 +31,17 @@ class ResultadoSaldo:
     inputs: dict
 
 
+def inicio_que_importa(situacion) -> datetime | None:
+    """El inicio de la jornada con que se mira el saldo (y si quedan mercados): la
+    próxima o, si ya ha empezado, la siguiente (empezarla con saldo es lo que
+    importa). Lo usan D6 y la financiación de pujas (D1), para que no se
+    contradigan (auditoría 2026-11-19, D-2)."""
+    inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
+    if inicio is not None and inicio <= situacion.fecha_corte:
+        inicio = min(situacion.inicios_jornadas, default=None)
+    return inicio
+
+
 def mercados_antes_de_jornada(
     fecha_corte: datetime, inicio_jornada: datetime, config: dict
 ) -> int:
@@ -75,12 +86,7 @@ def gestionar_saldo(
     plan de venta de emergencia."""
     proyectado = plan.saldo_jornada
     reserva = plan.reserva
-    inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
-    if inicio is not None and inicio <= situacion.fecha_corte:
-        # Con la jornada ya empezada, lo que importa es empezar la siguiente con
-        # saldo (antes avisaba de "no queda ningún mercado" de una jornada en juego:
-        # auditoría 2026-11-19, D-2).
-        inicio = min(situacion.inicios_jornadas, default=None)
+    inicio = inicio_que_importa(situacion)
     mercados = (
         mercados_antes_de_jornada(situacion.fecha_corte, inicio, config)
         if inicio is not None

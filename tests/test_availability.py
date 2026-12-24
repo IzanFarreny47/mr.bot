@@ -227,3 +227,10 @@ def test_la_duda_de_esta_semana_no_cuenta_para_las_siguientes():
     assert sancionado.p_juega == 0 and sancionado.p_juega_despues > 0.5
     lesionado = _predecir(estado_externo="lesion")
     assert lesionado.p_juega_despues == 0  # la lesión sí se arrastra
+
+
+def test_una_sancion_de_varios_partidos_se_arrastra():
+    larga = _predecir(
+        estado_externo="sancion", vuelta_externa="Vuelve en la jornada 20"
+    )
+    assert larga.p_juega_despues == 0

@@ -155,7 +155,11 @@ def predecir(
 
     # Las jornadas siguientes: sin la duda o la sanción de esta semana ni su
     # alineación probable (solo una lesión sigue).
-    p_disp_despues = p_disp if j.estado_externo == "lesion" else 1.0
+    # Una sanción con fecha de vuelta (de varios partidos) también se arrastra.
+    arrastra = j.estado_externo == "lesion" or (
+        j.estado_externo == "sancion" and bool(j.vuelta_externa)
+    )
+    p_disp_despues = p_disp if arrastra else 1.0
     tit_despues, _ = _p_titular_base(
         dataclasses.replace(j, prob_titular_externa=None), cfg
     )

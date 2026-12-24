@@ -19,7 +19,7 @@ from logic.plan import PlanDia
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
 from logic.rules import saldo_proyectado, tope_exposicion, validar_pujas
-from logic.saldo import mercados_antes_de_jornada
+from logic.saldo import inicio_que_importa, mercados_antes_de_jornada
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
     PerfilJugador,
@@ -598,9 +598,10 @@ def _financiar(
     saldo = saldo_proyectado(situacion)
     if not cfg["activo"] or saldo is None or saldo < 0:
         return None
-    if jornada is None or jornada.inicio is None:
+    inicio = inicio_que_importa(situacion)
+    if jornada is None or inicio is None:
         return None
-    if mercados_antes_de_jornada(situacion.fecha_corte, jornada.inicio, config) < 1:
+    if mercados_antes_de_jornada(situacion.fecha_corte, inicio, config) < 1:
         return None
     perfiles = {p.jugador_id: p for p in mi_plantilla}
     precios = sorted(

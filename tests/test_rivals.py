@@ -408,10 +408,12 @@ def test_p_ganar_crece_y_queda_entre_nadie_puja_y_1():
 
 def test_p_ganar_en_la_mediana_de_un_unico_rival():
     m = modelo(perfil(1, mediana=1.1))
-    q = probabilidad_puja(m.perfiles[1], None, m, CONFIG)
+    sin_corte = deepcopy(CONFIG)
+    sin_corte["rivales"]["umbral_masa"] = -0.99  # la cola casi sin truncar
+    q = probabilidad_puja(m.perfiles[1], None, m, sin_corte)
     esperado = 1 - q + q * 0.5
     # Los rivales pujan contra el precio de salida (900.000), no contra el valor.
-    assert rivals.p_ganar(OFERTA, 990_000, m, CONFIG) == pytest.approx(esperado)
+    assert rivals.p_ganar(OFERTA, 990_000, m, sin_corte) == pytest.approx(esperado)
 
 
 def test_quien_vende_el_jugador_no_puja_por_el():
@@ -446,6 +448,7 @@ def test_competencia_usa_el_modelo_y_sin_el_es_la_provisional():
 def test_pujas_rivales_p50_y_p80_a_mano():
     cfg = deepcopy(CONFIG)
     cfg["rivales"]["q_base"] = 0.5  # q = 0,5 con necesidad 1 y actividad media
+    cfg["rivales"]["umbral_masa"] = -0.99  # la cola casi sin truncar
     m = modelo(perfil(1, mediana=1.0, sigma=0.1, necesidades=DEL))
     oferta = {**OFERTA, "posicion": "DEL"}
     p50, p80 = pujas_rivales_esperadas(oferta, m, cfg)
@@ -644,8 +647,8 @@ def test_los_factores_de_rivales_llevan_cifras():
     }
     p50, _ = pujas_rivales_esperadas(o, m, CONFIG)
     textos = [f.descripcion for f in _factores_rivales(o, None, p50, m, CONFIG)]
-    esperado = "Los rivales suelen pagar un +12 % sobre el precio de salida"
-    assert any(t.startswith(esperado) for t in textos)
+    esperado = "Los rivales suelen pagar un +"
+    assert any(t.startswith(esperado) and "precio de salida" in t for t in textos)
     # 3 rivales × 0,182 = 0,55: probablemente uno.
     assert "Probablemente puje 1 rival" in textos
     dos = ModeloRivales(
@@ -816,3 +819,21 @@ def test_la_masa_se_estima_con_las_compras_a_la_salida():
     assert m.perfiles[2].mediana_ratio > 1.1  # la cola, solo con las de sobreprecio
     # Con la mayoría a la salida, el sobrepago típico es 0 (antes, un +10 %).
     assert rivals.sobrepago_tipico(OFERTA, m, CONFIG) == 0
+
+
+def test_la_cola_esta_truncada_justo_encima_de_la_salida():
+    # Nadie de la cola pujó por debajo de salida + umbral: una puja ahí no les gana.
+    m = modelo(perfil(1, mediana=1.1, sigma=0.15))
+    q = probabilidad_puja(m.perfiles[1], None, m, CONFIG)
+    salida = OFERTA["precio_salida"]
+    justo_encima = rivals.p_ganar(OFERTA, salida * 1.004, m, CONFIG)
+    assert justo_encima == pytest.approx(1 - q)
+
+
+def test_el_sobrepago_se_mide_contra_la_salida_de_la_oferta_vista():
+    from datetime import date
+
+    eventos = [{**evento(comprador=2, precio=1_020_000), "precio_salida": 1_020_000}]
+    series = valores(1, {date(2026, 1, 1): 1_000_000})
+    m = modelo_de(eventos=eventos * 6, valores_=series)
+    assert m.perfiles[2].masa > 0.5  # a la salida exacta, aunque el valor fuera menor

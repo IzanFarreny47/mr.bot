@@ -114,8 +114,10 @@ def subastas_observadas(
     liga: DatosLiga, valores: list[dict], mi_id: int | None, fecha_corte: datetime
 ) -> list[Subasta]:
     """Compras al mercado de otros managers hasta el corte, con `ratio = precio /
-    valor`, siendo `valor` el del día (Madrid) anterior al del evento o, si falta, el
-    más reciente anterior. Sin valor anterior, la compra se descarta."""
+    salida`: el precio de salida de la oferta vista (los rivales pujan contra él) o,
+    si no se vio, el valor del día (Madrid) anterior al del evento (o el más reciente
+    anterior), que suele coincidir. Sin ninguno, la compra se descarta. `valor` es el
+    del día anterior (elige la franja)."""
     series = _series_valor(valores)
     subastas = []
     for e in liga.eventos:
@@ -130,7 +132,9 @@ def subastas_observadas(
             continue
         fechas, precios = series.get(e["jugador_id"], ([], []))
         i = bisect_right(fechas, dia_madrid(e["fecha"]) - timedelta(days=1)) - 1
-        if i < 0 or precios[i] <= 0:
+        valor = precios[i] if i >= 0 else None
+        salida = e.get("precio_salida") or valor
+        if not salida or salida <= 0:
             continue
         subastas.append(
             Subasta(
@@ -138,8 +142,8 @@ def subastas_observadas(
                 e["jugador_id"],
                 e["fecha"],
                 e["precio"],
-                precios[i],
-                math.log(e["precio"] / precios[i]),
+                valor or salida,
+                math.log(e["precio"] / salida),
             )
         )
     return subastas
@@ -337,7 +341,13 @@ def _ajuste_franja(oferta: dict, modelo: ModeloRivales, config: dict) -> float:
     if not modelo.ajustes_franja:
         return 0.0
     limites = sorted(config["rivales"]["franjas_valor"])
-    return modelo.ajustes_franja[bisect_right(limites, _referencia(oferta))]
+    return modelo.ajustes_franja[bisect_right(limites, _valor_franja(oferta))]
+
+
+def _valor_franja(oferta: dict) -> float:
+    """Con qué se elige la franja de `q_base` y del sobrepago: el valor (como al
+    calibrarlas), o la salida si no se sabe."""
+    return oferta.get("valor") or oferta["precio_salida"]
 
 
 def q_base(config: dict, referencia: float | None) -> float:
@@ -384,7 +394,7 @@ def probabilidades_puja(
     dict). Quien vende el jugador no puja por él."""
     posicion = oferta.get("posicion")
     vendedor = oferta.get("vendedor_id")
-    referencia = _referencia(oferta)
+    referencia = _valor_franja(oferta)
     return {
         rid: probabilidad_puja(perfil, posicion, modelo, config, referencia)
         for rid, perfil in modelo.perfiles.items()
@@ -393,21 +403,37 @@ def probabilidades_puja(
 
 
 def _cdf(
-    x: float, salida: float, mu: float, sigma: float, masa: float, margen: float
+    x: float,
+    salida: float,
+    mu: float,
+    sigma: float,
+    masa: float,
+    margen: float,
+    umbral: float = 0.0,
 ) -> float:
     """P(la puja del rival queda por debajo de `x`, que gana). Mezcla: con `masa`, la
     salida o unos euros más (se le gana con `x ≥ salida + margen`; un empate a la
     salida se da por perdido, no se conoce la regla de Mister); si no, una lognormal
-    de `x / salida` de mediana `exp(mu)` (nunca por debajo de la salida)."""
+    de `x / salida` de mediana `exp(mu)` truncada en `umbral` (la cola se estima solo
+    con las compras por encima de la salida + `umbral`: nadie de ella pujó menos)."""
     if x <= salida:
         return 0.0
     gana_masa = masa if x >= salida + margen else 0.0
-    z = math.log(x / salida) - mu
+    return gana_masa + (1 - masa) * _cola(math.log(x / salida), mu, sigma, umbral)
+
+
+def _cola(log_ratio: float, mu: float, sigma: float, umbral: float) -> float:
+    """P(cola ≤ ratio) para una lognormal truncada por debajo en `log(1 + umbral)`."""
+    corte = math.log(1 + umbral)
+    if log_ratio <= corte:
+        return 0.0
     if sigma <= 0:
-        cola = 1.0 if z >= 0 else 0.0
-    else:
-        cola = 0.5 * (1 + math.erf(z / (sigma * math.sqrt(2))))
-    return gana_masa + (1 - masa) * cola
+        return 1.0 if log_ratio >= mu else 0.0
+    normal = NormalDist(mu, sigma)
+    base = normal.cdf(corte)
+    if base >= 1:
+        return 1.0
+    return (normal.cdf(log_ratio) - base) / (1 - base)
 
 
 def _rivales_de_puja(
@@ -418,6 +444,7 @@ def _rivales_de_puja(
     ajuste = _ajuste_franja(oferta, modelo, config)
     qs = probabilidades_puja(oferta, modelo, config)
     margen = config["rivales"]["margen_masa"]
+    umbral = config["rivales"]["umbral_masa"]
     return [
         (
             q,
@@ -425,6 +452,7 @@ def _rivales_de_puja(
             modelo.perfiles[rid].sigma_log,
             modelo.perfiles[rid].masa,
             margen,
+            umbral,
         )
         for rid, q in qs.items()
         if q > 0
@@ -433,8 +461,8 @@ def _rivales_de_puja(
 
 def _p_maximo_hasta(x: float, referencia: float, rivales: list) -> float:
     p = 1.0
-    for q, mu, sigma, masa, margen in rivales:
-        p *= 1 - q + q * _cdf(x, referencia, mu, sigma, masa, margen)
+    for q, mu, sigma, masa, margen, umbral in rivales:
+        p *= 1 - q + q * _cdf(x, referencia, mu, sigma, masa, margen, umbral)
     return p
 
 
@@ -483,7 +511,7 @@ def pujas_rivales_esperadas(
         return 0, 0
     techo = max(
         referencia * math.exp(mu + _SIGMAS_COLA * sigma)
-        for _, mu, sigma, _, _ in rivales
+        for _, mu, sigma, _, _, _ in rivales
     )
 
     def cuantil(p: float) -> int:
@@ -536,8 +564,15 @@ def sobrepago_tipico(oferta: dict, modelo: ModeloRivales, config: dict) -> float
     if masa >= 0.5:
         return 0.0
     ajuste = _ajuste_franja(oferta, modelo, config)
-    z = NormalDist().inv_cdf((0.5 - masa) / (1 - masa))
-    return modelo.liga_mediana * math.exp(ajuste + z * modelo.liga_sigma) - 1
+    mu = math.log(modelo.liga_mediana) + ajuste
+    sigma = modelo.liga_sigma
+    if sigma <= 0:
+        return math.exp(mu) - 1
+    # La mediana de la mezcla, con la cola truncada en el umbral de la masa.
+    normal = NormalDist(mu, sigma)
+    base = normal.cdf(math.log(1 + config["rivales"]["umbral_masa"]))
+    t = (0.5 - masa) / (1 - masa)
+    return math.exp(normal.inv_cdf(min(base + t * (1 - base), 1 - 1e-12))) - 1
 
 
 def valor_defensivo(

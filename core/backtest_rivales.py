@@ -149,9 +149,11 @@ def resueltas_desde_bd(bd, ahora: datetime) -> list:
     - Solo las de Mister (`vendedor_id` nulo): las que ponen los managers acaban
       vendidas a Mister y ningún rival las ha comprado nunca; contarlas como "no
       compradas" bajaba la probabilidad de puja un 18-27 %.
-    - Hasta la última fecha del feed leída: con el feed atrasado (equipo apagado,
-      recogida a medias), las ofertas recientes contarían como no compradas."""
-    ultima = bd.ultima_fecha_evento()
+    - Hasta la última recogida que fue bien (leyó el feed): con el feed atrasado
+      (equipo apagado, recogida a medias), las ofertas recientes contarían como no
+      compradas. No vale la fecha del último evento: en días sin compras
+      descartaría justo las ofertas que nadie compró."""
+    ultima = bd.ultima_recogida_buena()
     hasta = min(ahora, ultima) if ultima is not None else ahora
     ofertas = [
         o

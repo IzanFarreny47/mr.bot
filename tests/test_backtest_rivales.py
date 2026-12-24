@@ -97,7 +97,7 @@ def test_la_calibracion_solo_usa_ofertas_de_mister_y_hasta_el_feed_leido():
         ]
 
     bd = SimpleNamespace(
-        ultima_fecha_evento=lambda: feed,
+        ultima_recogida_buena=lambda: feed,
         ofertas_cerradas=ofertas_cerradas,
         compras_desde=lambda desde: [],
         mi_id=lambda: 5,

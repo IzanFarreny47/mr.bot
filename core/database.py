@@ -481,6 +481,23 @@ def _clausula_de(f: sqlite3.Row) -> dict:
     }
 
 
+# Una oferta se resuelve en el mercado siguiente a su cierre o antes (dura hasta dos
+# mercados): la compra empareja con la oferta del jugador que cerraba hasta 27 h
+# después o 3 h antes (como en `core/backtest_rivales.py`).
+_EMPAREJAR_ANTES = timedelta(hours=27)
+_EMPAREJAR_DESPUES = timedelta(hours=3)
+
+
+def _salida_de(ofertas, fecha: datetime) -> int | None:
+    """El precio de salida de la oferta vista con que empareja una compra."""
+    candidatas = [
+        (cierre, salida)
+        for cierre, salida in ofertas
+        if fecha - _EMPAREJAR_DESPUES <= cierre <= fecha + _EMPAREJAR_ANTES
+    ]
+    return min(candidatas)[1] if candidatas else None
+
+
 def _normalizar(texto: str) -> str:
     """Sin tildes ni mayúsculas, para buscar nombres."""
     sin_tildes = unicodedata.normalize("NFKD", texto)
@@ -1706,18 +1723,40 @@ class BaseDatos:
             "ORDER BY fecha, evento_id, jugador_id",
             (_iso(fecha_corte),),
         )
-        return [
-            {
-                "evento_id": f["evento_id"],
-                "jugador_id": f["jugador_id"],
-                "fecha": datetime.fromisoformat(f["fecha"]),
-                "tipo": f["tipo"],
-                "comprador_id": f["comprador_id"],
-                "vendedor_id": f["vendedor_id"],
-                "precio": f["precio"],
-            }
-            for f in filas
-        ]
+        salidas: dict[int, list[tuple[datetime, int]]] = {}
+        for m in self._con.execute(
+            "SELECT DISTINCT jugador_id, fecha_cierre, precio_salida "
+            "FROM mercado_snapshot"
+        ):
+            salidas.setdefault(m["jugador_id"], []).append(
+                (datetime.fromisoformat(m["fecha_cierre"]), m["precio_salida"])
+            )
+        eventos = []
+        for f in filas:
+            fecha = datetime.fromisoformat(f["fecha"])
+            eventos.append(
+                {
+                    "evento_id": f["evento_id"],
+                    "jugador_id": f["jugador_id"],
+                    "fecha": fecha,
+                    "tipo": f["tipo"],
+                    "comprador_id": f["comprador_id"],
+                    "vendedor_id": f["vendedor_id"],
+                    "precio": f["precio"],
+                    "precio_salida": _salida_de(
+                        salidas.get(f["jugador_id"], ()), fecha
+                    ),
+                }
+            )
+        return eventos
+
+    def ultima_recogida_buena(self) -> datetime | None:
+        """Cuándo acabó la última recogida que fue bien (leyó el feed entero)."""
+        f = self._con.execute(
+            "SELECT MAX(fin) AS fin FROM ejecuciones "
+            "WHERE estado IN ('ok', 'incompleta')"
+        ).fetchone()
+        return datetime.fromisoformat(f["fin"]) if f["fin"] else None
 
     def resultados_jornada_hasta(self, fecha_corte: datetime) -> list[dict]:
         """Resultado de cada manager en las jornadas terminadas (`fin` <= corte):
