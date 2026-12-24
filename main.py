@@ -488,12 +488,16 @@ def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     import pandas as pd
 
     from core import backtest_puntos, backtest_rivales
-    from core.backtest_valor import calibrar
+    from core.backtest_valor import calibrar, calibrar_sorpresa, panel
 
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
     modelo = rivales(config, bd, ahora)
+    p = panel(valores, config["features"]["dias_volatilidad"])
     return {
-        "valor": calibrar(valores, config),
+        "valor": calibrar(p, config),
+        "sorpresa": calibrar_sorpresa(
+            p, bd.puntos_hasta(ahora), bd.jornadas_todas(), config
+        ),
         "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
         "puntos": backtest_puntos.comparar(
             lambda corte: cargar_datos(bd, corte), config, ahora
@@ -528,6 +532,21 @@ def texto_calibracion(resultado: dict) -> str:
         if r["pesos_nuevos"]:
             propuesta.append(f"  pesos_{h}d:")
             propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    sorpresas = resultado.get("sorpresa") or []
+    if sorpresas:
+        lineas += [
+            "",
+            "Sorpresa de la jornada (€ por punto sobre lo esperado; error medio del"
+            " valor en €, validado jornada a jornada):",
+        ]
+        lineas += [
+            f"  A {c.horizonte} d, {c.dias} d después: {euros(round(c.eur_punto))}/pt"
+            f" (de {euros(round(c.minimo))} a {euros(round(c.maximo))} según las"
+            f" jornadas) · solo inercia {euros(round(c.error_sin))} · con sorpresa"
+            f" {euros(round(c.error_con))} · con la config"
+            f" {euros(round(c.error_config))}"
+            for c in sorpresas
+        ]
     for grupo, c in resultado["puntos"].items():
         if c is None:
             continue

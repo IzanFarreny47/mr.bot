@@ -256,7 +256,7 @@ def _predecir(
     disp = availability.predecir_todos(hoy, config)
     disp_ayer = availability.predecir_todos(ayer, config) if ayer else None
     puntos = expected_points.predecir_todos(hoy, disp, config)
-    valores = market_trend.predecir_todos(hoy, ayer, puntos, disp, disp_ayer, config)
+    valores = market_trend.predecir_todos(hoy, ayer, disp, disp_ayer, config)
     return _Modelos(hoy, disp, puntos, valores)
 
 

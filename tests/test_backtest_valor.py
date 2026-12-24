@@ -4,7 +4,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from core.backtest_valor import ajustar, calibrar, panel, validar
+from core.backtest_valor import (
+    ajustar,
+    calibrar,
+    calibrar_sorpresa,
+    panel,
+    validar,
+)
 from logic.features import _valor
 from logic.market_trend import VARIABLES, variables_valor
 
@@ -77,7 +83,60 @@ def test_calibrar_compara_con_la_config():
             "pesos_7d": {v: 0.0 for v in VARIABLES},
         },
     }
-    r = calibrar(_sintetico(meses=5), config)
+    r = calibrar(panel(_sintetico(meses=5), 14), config)
     assert set(r) == {1, 7}
     assert r[7]["actuales"] == r[7]["sin_cambio"]
     assert r[7]["recalibrados"].r2 > r[7]["actuales"].r2
+
+
+def test_calibrar_sorpresa_recupera_los_euros_por_punto():
+    """Valores planos que suben 30.000 € por punto de sorpresa al día siguiente."""
+    rng = np.random.default_rng(1)
+    cfg = {
+        "eur_punto_1d": [0],
+        "eur_punto_7d": [0],
+        "max_fraccion_valor": 0.05,
+        "valor_max": 20_000_000,
+        "jornadas_previas": 0,
+        "media_previa": 0,
+    }
+    ceros = {v: 0.0 for v in VARIABLES}
+    config = {
+        "tendencia_valor": {"pesos_1d": ceros, "pesos_7d": ceros, "sorpresa": cfg}
+    }
+    inicio = pd.Timestamp("2026-08-14 19:00", tz="UTC")
+    jornadas = [
+        {
+            "jornada_id": k,
+            "numero": k,
+            "inicio": (inicio + pd.Timedelta(days=14 * k)).to_pydatetime(),
+            "fin": (inicio + pd.Timedelta(days=14 * k + 2)).to_pydatetime(),
+        }
+        for k in range(1, 9)
+    ]
+    puntos, valores = [], []
+    for jid in range(200):
+        pts = rng.integers(0, 13, len(jornadas))
+        valor, dia = 5_000_000, date(2026, 8, 14)
+        subidas = {}
+        for k, j in enumerate(jornadas):
+            puntos.append(
+                {"jugador_id": jid, "jornada_id": j["jornada_id"], "puntos": pts[k],
+                 "jugo": True}
+            )  # fmt: skip
+            if k:
+                sorpresa = pts[k] - pts[:k].mean()
+                subidas[j["fin"].date() + timedelta(days=1)] = 30_000 * sorpresa
+        for _ in range(130):
+            valor += subidas.get(dia, 0)
+            valores.append((jid, dia, valor))
+            dia += timedelta(days=1)
+    p = panel(pd.DataFrame(valores, columns=["jugador_id", "fecha", "valor"]), 14)
+    filas = {
+        (c.horizonte, c.dias): c for c in calibrar_sorpresa(p, puntos, jornadas, config)
+    }
+    dia_0 = filas[(1, 0)]
+    assert dia_0.eur_punto == pytest.approx(30_000, rel=0.03)
+    assert dia_0.error_con < 0.2 * dia_0.error_sin
+    assert dia_0.error_config == pytest.approx(dia_0.error_sin)  # la config, a 0
+    assert abs(filas[(1, 2)].eur_punto) < 1_000  # al segundo día ya ha subido

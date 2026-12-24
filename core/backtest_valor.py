@@ -11,13 +11,21 @@ configuración con los recalibrados y propone los nuevos: cambiarlos es a mano, 
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from logic.features import DIAS_HUECO_MAX
-from logic.market_trend import VARIABLES, inercia, variables_valor
+from core.tiempo import dia_madrid
+from logic.features import DIAS_HUECO_MAX, fechas_efectivas
+from logic.market_trend import (
+    VARIABLES,
+    efecto_sorpresa,
+    inercia,
+    puntos_sorpresa,
+    variables_valor,
+)
 
 HORIZONTES = (1, 7)
 # Lo que entra en la calibración: jugadores que valen algo y sin saltos absurdos
@@ -192,10 +200,10 @@ def validar_desde(
     )
 
 
-def calibrar(valores: pd.DataFrame, config: dict) -> dict:
+def calibrar(p: pd.DataFrame, config: dict) -> dict:
     """Por horizonte: métricas de los pesos de la config, de los recalibrados cada
-    mes y de "no cambia nada", y los pesos nuevos ajustados con todo el histórico."""
-    p = panel(valores, config["features"]["dias_volatilidad"])
+    mes y de "no cambia nada", y los pesos nuevos ajustados con todo el histórico.
+    `p`: el de `panel`."""
     cfg = config["tendencia_valor"]
     salida = {}
     for h in HORIZONTES:
@@ -209,3 +217,115 @@ def calibrar(valores: pd.DataFrame, config: dict) -> dict:
             "hasta": validas["fecha"].max() if len(validas) else None,
         }
     return salida
+
+
+# --- Sorpresa de la jornada ------------------------------------------------------
+
+DIAS_SORPRESA = 6  # días tras acabar la jornada (0 = el mismo día) que se miden
+MIN_FILAS_SORPRESA = 300
+JORNADAS_PREVIAS_SORPRESA = 3  # las primeras, sin media con la que comparar
+
+
+@dataclass(frozen=True, slots=True)
+class CalibracionSorpresa:
+    """A un horizonte y `dias` días tras la jornada. Errores en euros."""
+
+    horizonte: int
+    dias: int
+    filas: int
+    eur_punto: float  # con todas las jornadas
+    minimo: float  # el menor y el mayor al ir añadiendo jornadas (estabilidad)
+    maximo: float
+    error_sin: float  # solo la inercia
+    error_con: float  # más la sorpresa ajustada con las jornadas anteriores
+    error_config: float  # más la sorpresa de la config
+
+
+def _filas_sorpresa(
+    puntos: list[dict], jornadas: list[dict], cfg: dict
+) -> pd.DataFrame:
+    """La sorpresa de cada jugador en cada jornada, con las cuentas del bot. Sin las
+    jornadas con un partido suelto: su fin no dice cuándo se vieron los puntos."""
+    efectivas = fechas_efectivas(jornadas)
+    fines = {
+        j["jornada_id"]: dia_madrid(j["fin"])
+        for j in jornadas
+        if j["fin"] is not None and efectivas[j["jornada_id"]][1] == j["fin"]
+    }
+    filas, suma, n = [], defaultdict(float), defaultdict(int)
+    for p in sorted(puntos, key=lambda p: p["jornada_id"]):
+        jid = p["jugador_id"]
+        suyos = (p["puntos"] or 0) if p["jugo"] else 0
+        if p["jornada_id"] in fines and n[jid] >= JORNADAS_PREVIAS_SORPRESA:
+            sorpresa = puntos_sorpresa(suyos, suma[jid], n[jid], cfg)
+            fin = pd.Timestamp(fines[p["jornada_id"]])
+            filas.append((jid, p["jornada_id"], fin, sorpresa))
+        suma[jid] += suyos
+        n[jid] += 1
+    return pd.DataFrame(filas, columns=["jugador_id", "jornada_id", "fin", "sorpresa"])
+
+
+def _eur_punto(resto: pd.Series, sorpresa: pd.Series) -> float:
+    """Pendiente (con constante) de lo que la inercia no explica, sin los extremos."""
+    bajo, alto = resto.quantile([0.01, 0.99])
+    X = np.c_[sorpresa.to_numpy(float), np.ones(len(sorpresa))]
+    coef, *_ = np.linalg.lstsq(X, resto.clip(bajo, alto).to_numpy(float), rcond=None)
+    return float(coef[0])
+
+
+def calibrar_sorpresa(
+    p: pd.DataFrame, puntos: list[dict], jornadas: list[dict], config: dict
+) -> list[CalibracionSorpresa]:
+    """Euros por punto de sorpresa que explican lo que la inercia deja sin explicar.
+    Se valida jornada a jornada: cada una, con lo ajustado en las anteriores."""
+    cfg = config["tendencia_valor"]
+    sorpresas = _filas_sorpresa(puntos, jornadas, cfg["sorpresa"])
+    if sorpresas.empty or p.empty:
+        return []
+    salida = []
+    for h in HORIZONTES:
+        validas = filas_validas(p, h)
+        validas = validas[validas["fecha"] >= sorpresas["fin"].min()]
+        for dias in range(DIAS_SORPRESA):
+            m = validas.assign(fin=validas["fecha"] - pd.Timedelta(days=dias)).merge(
+                sorpresas, on=["jugador_id", "fin"]
+            )
+            m = m[m["valor"] <= cfg["sorpresa"]["valor_max"]].reset_index(drop=True)
+            if len(m) >= MIN_FILAS_SORPRESA:
+                salida.append(_calibrar_dia(m, h, dias, cfg))
+    return [c for c in salida if c is not None]
+
+
+def _calibrar_dia(m: pd.DataFrame, h: int, dias: int, cfg: dict):
+    resto = (m[f"y{h}"] - predecir(m, cfg[f"pesos_{h}d"])) * m["valor"]
+    ajustes, sin, con, actual = [], [], [], []
+    for jornada in sorted(m["jornada_id"].unique()):
+        prueba = m["jornada_id"] == jornada
+        # Lo de antes, con su objetivo ya sabido cuando empieza la prueba.
+        antes = m["fecha"] + pd.Timedelta(days=h) < m.loc[prueba, "fecha"].min()
+        if antes.sum() < MIN_FILAS_SORPRESA:
+            continue
+        ajuste = _eur_punto(resto[antes], m.loc[antes, "sorpresa"])
+        ajustes.append(ajuste)
+        clave = f"eur_punto_{h}d"
+        probada = {**cfg["sorpresa"], clave: [ajuste] * (dias + 1)}
+        for destino, usada in ((con, probada), (actual, cfg["sorpresa"])):
+            efecto = [
+                efecto_sorpresa(s, dias, h, v, usada)
+                for s, v in zip(
+                    m.loc[prueba, "sorpresa"], m.loc[prueba, "valor"], strict=True
+                )
+            ]
+            destino.append(np.abs(resto[prueba].to_numpy() - np.array(efecto)))
+        sin.append(np.abs(resto[prueba].to_numpy()))
+    if not sin:
+        return None
+    return CalibracionSorpresa(
+        h,
+        dias,
+        sum(map(len, sin)),
+        _eur_punto(resto, m["sorpresa"]),
+        min(ajustes),
+        max(ajustes),
+        *(float(np.concatenate(x).mean()) for x in (sin, con, actual)),
+    )
