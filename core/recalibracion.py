@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 import pandas as pd
 
@@ -165,14 +165,7 @@ def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
     )
     hoy = dia_madrid(ahora)
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
-    ofertas = bd.ofertas_cerradas(
-        ahora - timedelta(hours=backtest_rivales.HORAS_MARGEN)
-    )
-    compras = bd.compras_desde(
-        min((o["fecha_cierre"] for o in ofertas), default=ahora)
-        - timedelta(hours=backtest_rivales.HORAS_OFERTA)
-    )
-    resueltas = backtest_rivales.ofertas_resueltas(ofertas, compras, bd.mi_id())
+    resueltas = backtest_rivales.resueltas_desde_bd(bd, ahora)
     puntos = backtest_puntos.comparar(lambda c: cargar_datos(bd, c), config, ahora)
     return [
         revisar_valor(valores, config, hoy),

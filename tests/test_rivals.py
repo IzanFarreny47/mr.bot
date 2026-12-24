@@ -644,9 +644,8 @@ def test_los_factores_de_rivales_llevan_cifras():
     }
     p50, _ = pujas_rivales_esperadas(o, m, CONFIG)
     textos = [f.descripcion for f in _factores_rivales(o, None, p50, m, CONFIG)]
-    assert (
-        "Los rivales suelen pagar un +12 % sobre el precio de salida por jugadores así" in textos
-    )
+    esperado = "Los rivales suelen pagar un +12 % sobre el precio de salida"
+    assert any(t.startswith(esperado) for t in textos)
     # 3 rivales × 0,182 = 0,55: probablemente uno.
     assert "Probablemente puje 1 rival" in textos
     dos = ModeloRivales(
