@@ -95,7 +95,7 @@ SUBMENUS = {
 _ACCIONES = {"recoger": "🔄 Recoger ahora", "modelos": "🧪 Modelos"}
 _ESPERA_ACCION = {
     "recoger": "⏳ Pidiendo los datos a Mister, despacio: tarda unos minutos…",
-    "modelos": "⏳ Comparando los modelos con lo que ha pasado: tarda un par de min…",
+    "modelos": "⏳ Comparando los modelos con lo que ha pasado: tarda un minuto…",
 }
 # Los submenús de ⚙️ Ajustes, con los valores de ahora (`Escucha._ajustes`).
 _AJUSTES = {
