@@ -26,6 +26,7 @@ from logic.valuation import (
     PrecioPunto,
     Valoracion,
     ep_horizonte,
+    jornadas_que_cuentan,
     mejor_once,
     valor_para_mi,
 )
@@ -291,13 +292,14 @@ def evaluar_oferta(
     `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
     oferta = {**oferta, "posicion": j.posicion}
-    valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
+    ks = jornadas_que_cuentan(features, config)
+    valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
     defensa = None
     preparada = rivals.preparar(oferta, modelo, config) if modelo is not None else None
     if modelo is not None:
         defensa = rivals.valor_defensivo(
             oferta,
-            ep_horizonte(perfil, config),
+            ep_horizonte(perfil, config, ks),
             precio.euros_por_punto,
             modelo,
             config,

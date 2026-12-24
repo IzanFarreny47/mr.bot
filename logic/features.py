@@ -149,6 +149,9 @@ class Features:
     # Número de la jornada para la que se decide (`proxima_jornada`): con él se corta
     # el horizonte en el fin del ciclo, igual para todos los jugadores.
     proxima_numero: int | None = None
+    # La jornada para la que se decide ya ha empezado (con su inicio efectivo): quien
+    # cambia de dueño ahora no suma ni pierde sus puntos de esta jornada.
+    jornada_en_curso: bool = False
 
 
 # --- Carga ---------------------------------------------------------------------
@@ -718,6 +721,9 @@ def calcular_features(
         factor_local=factor_local(estadisticas, datos.jugadores),
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
+        jornada_en_curso=proxima is not None
+        and (fechas_efectivas(datos.jornadas)[proxima["jornada_id"]][0] or fecha_corte)
+        < fecha_corte,
         ultima_jornada_fin=max(
             (
                 j["fin"]

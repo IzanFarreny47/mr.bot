@@ -25,6 +25,7 @@ from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
     ep_horizonte,
+    jornadas_que_cuentan,
     perdida_ep,
     valor_para_mi,
 )
@@ -102,8 +103,11 @@ def _evaluar(
         perdida = perdida_ep(mi_plantilla, [perfil.jugador_id], config, ks)
         valor_justo = round(perdida * precio.euros_por_punto)
     else:
-        ks = list(range(config["horizonte_jornadas"]))
-        valor_justo = valor_para_mi(perfil, mi_plantilla, precio, config).valor_justo
+        cuentan = jornadas_que_cuentan(features, config)
+        ks = list(cuentan or range(config["horizonte_jornadas"]))
+        valor_justo = valor_para_mi(
+            perfil, mi_plantilla, precio, config, cuentan
+        ).valor_justo
 
     # Un jugador a cambio no es dinero líquido: vale algo menos que su valor.
     trueque = sum(
@@ -310,7 +314,13 @@ def _sugerir(
             if j["protegido_hasta"] > situacion.fecha_corte:
                 continue
             minimo = perfil.valor * (1 + cfg["prima_minima"])
-            valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
+            valoracion = valor_para_mi(
+                perfil,
+                mi_plantilla,
+                precio,
+                config,
+                jornadas_que_cuentan(features, config),
+            )
             if valoracion.valor_justo - minimo < cfg["umbral_sugerir"]:
                 continue
             importe = _redondear_arriba(round(minimo), paso)

@@ -76,6 +76,11 @@ def gestionar_saldo(
     proyectado = plan.saldo_jornada
     reserva = plan.reserva
     inicio = situacion.proxima_jornada.inicio if situacion.proxima_jornada else None
+    if inicio is not None and inicio <= situacion.fecha_corte:
+        # Con la jornada ya empezada, lo que importa es empezar la siguiente con
+        # saldo (antes avisaba de "no queda ningún mercado" de una jornada en juego:
+        # auditoría 2026-11-19, D-2).
+        inicio = min(situacion.inicios_jornadas, default=None)
     mercados = (
         mercados_antes_de_jornada(situacion.fecha_corte, inicio, config)
         if inicio is not None

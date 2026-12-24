@@ -355,3 +355,17 @@ def test_los_puntos_tras_el_fin_del_ciclo_no_cuentan():
     cortado = expected_points.predecir(j, disp, f, config)
     assert len(con_todo.ep_jornadas) == 4
     assert [x.numero for x in cortado.ep_jornadas] == [8, 9]
+
+
+def test_con_la_jornada_empezada_las_compras_no_cuentan_sus_puntos():
+    from datetime import timedelta as td
+
+    from logic.valuation import jornadas_que_cuentan
+    from tests.builders import CONFIG_MOTOR, mini_liga
+    from tests.builders import inicio as ini
+
+    antes = calcular_features(mini_liga(), CONFIG_MOTOR, ini(8) - td(hours=1))
+    durante = calcular_features(mini_liga(), CONFIG_MOTOR, ini(8) + td(hours=1))
+    assert not antes.jornada_en_curso and durante.jornada_en_curso
+    assert jornadas_que_cuentan(antes, CONFIG_MOTOR) is None
+    assert list(jornadas_que_cuentan(durante, CONFIG_MOTOR)) == [1, 2, 3]
