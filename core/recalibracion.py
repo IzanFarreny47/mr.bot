@@ -158,6 +158,44 @@ def revisar_puntos(comparacion: dict, config: dict) -> Revision:
     )
 
 
+def proponer(
+    bd, config: dict, ahora: datetime
+) -> tuple[list[Revision], dict[str, dict]]:
+    """Las revisiones y los parámetros nuevos de los modelos que salen con "propuesta"
+    (para 🔧 Bot → 🧪 Modelos). Los que cambian de golpe ("revisar") no se proponen:
+    hay que mirarlos a mano con `python main.py calibrar`."""
+    revisiones = revisar(bd, config, ahora)
+    propuestas = {r.modelo for r in revisiones if r.estado == "propuesta"}
+    cambios: dict[str, dict] = {}
+    if "M3" in propuestas:
+        valores = pd.DataFrame(
+            bd.valores_todos(), columns=["jugador_id", "fecha", "valor"]
+        )
+        p = backtest_valor.panel(valores, config["features"]["dias_volatilidad"])
+        cambios["tendencia_valor"] = {
+            f"pesos_{h}d": {
+                k: round(v, 4)
+                for k, v in backtest_valor.ajustar(
+                    backtest_valor.filas_validas(p, h), h
+                ).items()
+            }
+            for h in backtest_valor.HORIZONTES
+        } | {"calibrado_hasta": str(p["fecha"].max().date())}
+    if "M5" in propuestas:
+        modelo = construir_modelo(
+            cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
+        )
+        resueltas = backtest_rivales.resueltas_desde_bd(bd, ahora)
+        franjas = backtest_rivales.calibrar(resueltas, modelo, config)
+        cambios["rivales"] = {
+            "q_base": [round(f.q_base_nuevo, 3) for f in franjas],
+            "calibrado_hasta": str(
+                max(dia_madrid(o["fecha_cierre"]) for o in resueltas)
+            ),
+        }
+    return revisiones, cambios
+
+
 def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
     """Las tres revisiones con lo que hay en la BD (sin red)."""
     modelo = construir_modelo(

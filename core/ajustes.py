@@ -21,8 +21,14 @@ from typing import Any
 import yaml
 
 from core.paths import data_dir
+from core.setup import (
+    a_bool,
+    a_formaciones,
+    a_horas,
+    entero_no_negativo,
+)
 from core.tiempo import MADRID
-from logic.formato import corto
+from logic.formato import corto, mult
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +68,10 @@ def guardar(claves: tuple[str, ...], valor: Any, ruta: Path | None = None) -> No
     for clave in claves[:-1]:
         nivel = nivel.setdefault(clave, {})
     nivel[claves[-1]] = valor
+    _escribir(datos, ruta)
+
+
+def _escribir(datos: dict, ruta: Path) -> None:
     temporal = ruta.with_suffix(".tmp")
     temporal.write_text(
         "# Lo cambiado desde el menú de Telegram (⚙️ Ajustes). Va encima de "
@@ -69,6 +79,18 @@ def guardar(claves: tuple[str, ...], valor: Any, ruta: Path | None = None) -> No
         encoding="utf-8",
     )
     temporal.replace(ruta)
+
+
+def quitar(claves: tuple[str, ...], ruta: Path | None = None) -> bool:
+    """Quita lo guardado en `claves`: vuelve a mandar `config.yaml`. Dice si había."""
+    ruta = ruta or ruta_ajustes()
+    datos = leer(ruta)
+    nivel = valor(datos, claves[:-1]) if len(claves) > 1 else datos
+    if not isinstance(nivel, dict) or claves[-1] not in nivel:
+        return False
+    del nivel[claves[-1]]
+    _escribir(datos, ruta)
+    return True
 
 
 def valor(config: dict, claves: tuple[str, ...]) -> Any:
@@ -134,6 +156,41 @@ def a_jornada(texto: str, maxima: int) -> int | None:
     if not t.isdigit() or not 1 <= int(t) <= maxima:
         raise ValueError("no es una jornada")
     return int(t)
+
+
+_TRAMO_CAPITAN = re.compile(
+    r"(?:(resto)|(\d+(?:[.,]\d+)?)\s*(m|k))\s*x\s*(\d+(?:[.,]\d+)?)"
+)
+
+
+def a_capitan(texto: str) -> list[dict]:
+    """ "5M x3, 10M x2, resto x1,5" en los tramos de `liga.capitan`: de menor a mayor
+    valor y con el resto al final."""
+    t = texto.strip().lower()
+    encontrados = list(_TRAMO_CAPITAN.finditer(t))
+    if not encontrados or re.sub(r"[\s,;]", "", _TRAMO_CAPITAN.sub("", t)):
+        raise ValueError("no son tramos")
+    tramos = []
+    for m in encontrados:
+        tope = None if m[1] else a_euros(m[2] + m[3])
+        multiplicador = float(m[4].replace(",", "."))
+        if not 1 <= multiplicador <= 10:
+            raise ValueError("multiplicador raro")
+        tramos.append({"valor_max": tope, "mult": multiplicador})
+    topes = [x["valor_max"] for x in tramos]
+    if topes[-1] is not None or None in topes[:-1] or topes[:-1] != sorted(topes[:-1]):
+        raise ValueError("los tramos van de menor a mayor y acaban en resto")
+    return tramos
+
+
+def _entre(minimo: int, maximo: int) -> Callable[[str, dict], int]:
+    def convertir(texto: str, _config: dict) -> int:
+        n = entero_no_negativo(texto)
+        if not minimo <= n <= maximo:
+            raise ValueError("fuera de rango")
+        return n
+
+    return convertir
 
 
 # --- Lo que se enseña ----------------------------------------------------------------
@@ -232,6 +289,150 @@ ESCRITOS: dict[str, Escrito] = {
     ),
 }
 MAX_PUJAS = (3, 5, 8, 10, 15)
+
+
+def _capitan(tramos: list[dict]) -> str:
+    return ", ".join(
+        f"{'resto' if t['valor_max'] is None else corto(t['valor_max'])}"
+        f" {mult(t['mult'])}"
+        for t in tramos
+    )
+
+
+def _regla(clave: str, nombre: str, pregunta: str, convertir, ver=str) -> Escrito:
+    return Escrito(("liga", clave), nombre, pregunta, convertir, ver)
+
+
+# 📜 Las reglas de la liga (lo mismo que pregunta `setup`). La clave es corta: va en el
+# botón, y Telegram solo admite 64 bytes.
+REGLAS: dict[str, Escrito] = {
+    "r_managers": _regla(
+        "managers",
+        "👥 Managers",
+        "👥 ¿Cuántos managers hay en la liga? (contándote a ti)",
+        _entre(2, 50),
+    ),
+    "r_punto": _regla(
+        "dinero_por_punto",
+        "💶 Dinero por punto",
+        "💶 ¿Cuánto dinero da la liga por cada punto? (<code>100k</code>, o "
+        "<code>0</code> si no da)",
+        lambda t, c: a_euros_o_cero(t),
+        lambda v: corto(v) if v else "nada",
+    ),
+    "r_plantilla": _regla(
+        "plantilla_max",
+        "🧍 Jugadores como máximo",
+        "🧍 ¿Cuántos jugadores puede tener una plantilla como máximo?",
+        _entre(11, 100),
+    ),
+    "r_formaciones": _regla(
+        "formaciones",
+        "🧩 Formaciones",
+        "🧩 ¿Qué formaciones se permiten? Escríbelas separadas por comas: "
+        "<code>4-4-2, 4-3-3, 3-5-2</code>",
+        lambda t, c: _formaciones(t),
+        ", ".join,
+    ),
+    "r_capitan": _regla(
+        "capitan",
+        "©️ Capitán",
+        "©️ ¿Por cuánto multiplica el capitán según su valor? Escríbelo así: "
+        "<code>5M x3, 10M x2, resto x1,5</code> (menos de 5M, por 3...)",
+        lambda t, c: a_capitan(t),
+        _capitan,
+    ),
+    "r_proteccion": _regla(
+        "proteccion_clausula_dias",
+        "🛡️ Días de protección tras fichar",
+        "🛡️ ¿Cuántos días está protegido de clausulazos un jugador recién fichado?",
+        _entre(0, 60),
+    ),
+    "r_bloqueo": _regla(
+        "clausulas_bloqueo_horas",
+        "⛔ Horas sin clausulazos antes de la jornada",
+        "⛔ ¿Cuántas horas antes del primer partido se prohíben los clausulazos? "
+        "(<code>0</code> si no se prohíben)",
+        _entre(0, 168),
+    ),
+    "r_recibidos": _regla(
+        "clausulazos_recibidos_max_dia",
+        "📥 Clausulazos recibidos al día",
+        "📥 ¿Cuántos clausulazos puede recibir un manager al día como máximo?",
+        _entre(0, 25),
+    ),
+    "r_hechos": _regla(
+        "clausulazos_hechos_max_dia",
+        "📤 Clausulazos hechos al día",
+        "📤 ¿Cuántos clausulazos puede hacer un manager al día como máximo?",
+        _entre(0, 25),
+    ),
+    "r_negativo": _regla(
+        "saldo_negativo_sin_puntos",
+        "🚨 Saldo negativo = 0 puntos",
+        "🚨 ¿Quien empieza la jornada con saldo negativo se queda sin puntos? "
+        "(<code>sí</code> o <code>no</code>)",
+        lambda t, c: a_bool(t),
+        lambda v: "sí" if v else "no",
+    ),
+    "r_mercados": Escrito(
+        ("horarios", "mercados"),
+        "🕔 Horas del mercado",
+        "🕔 ¿A qué horas se resuelve el mercado? Escríbelas así: "
+        "<code>05:00, 17:00</code>",
+        lambda t, c: sorted(set(a_horas(t))),
+        ", ".join,
+    ),
+}
+ESCRITOS |= REGLAS
+
+
+def _formaciones(texto: str) -> list[str]:
+    """Formaciones de 10 jugadores de campo, sin repetir."""
+    lista = list(dict.fromkeys(a_formaciones(texto)))
+    if any(sum(map(int, f.split("-"))) != 10 or f.count("-") != 2 for f in lista):
+        raise ValueError("una formación no suma 10")
+    return lista
+
+
+# --- 🧪 Modelos: lo recalibrado desde el menú ---
+
+# Sección → lo que se cambia al recalibrar. `calibrado_hasta` dice con qué datos.
+MODELOS = {
+    "tendencia_valor": ("pesos_1d", "pesos_7d", "calibrado_hasta"),
+    "rivales": ("q_base", "calibrado_hasta"),
+}
+
+
+def aplicar_modelos(cambios: dict[str, dict]) -> None:
+    for seccion, valores in cambios.items():
+        for clave in MODELOS[seccion]:
+            guardar((seccion, clave), valores[clave])
+
+
+def modelos_cambiados() -> list[str]:
+    datos = leer()
+    return [s for s in MODELOS if valor(datos, (s, "calibrado_hasta")) is not None]
+
+
+def deshacer_modelos() -> bool:
+    """Vuelve a los parámetros de `config.yaml`; dice si había algo que quitar."""
+    return any([quitar((s, c)) for s, claves in MODELOS.items() for c in claves])
+
+
+def sin_modelos_viejos(config: dict, del_menu: dict) -> dict:
+    """`del_menu` sin los modelos recalibrados desde el menú que ya son más viejos que
+    los de la config: si no, al actualizar el bot con una calibración nueva seguiría
+    mandando la vieja."""
+    limpio = dict(del_menu)
+    for seccion, claves in MODELOS.items():
+        suya = str(valor(del_menu, (seccion, "calibrado_hasta")) or "")
+        if suya and suya < str(valor(config, (seccion, "calibrado_hasta")) or ""):
+            log.info("%s: la calibración del menú (%s) es más vieja", seccion, suya)
+            limpio[seccion] = {
+                k: v for k, v in del_menu[seccion].items() if k not in claves
+            }
+    return limpio
 
 
 def mostrar(config: dict, clave: str) -> str:

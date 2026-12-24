@@ -460,6 +460,37 @@ def _modelos(revisiones: list | None) -> list[str]:
     ]
 
 
+_ICONO_REVISION = {"al_dia": "✅", "faltan_datos": "⏳", **_ESTADOS_REVISION}
+_NOMBRE_MODELO = {
+    "M1-M2": "Si juega y cuántos puntos",
+    "M3": "Cómo cambia el valor",
+    "M5": "Si pujan los rivales",
+}
+
+
+def modelos(revisiones: list, propuesta: dict[str, dict], config: dict) -> str:
+    """🧪 Cómo va cada modelo y, si hay propuesta, qué números cambiarían."""
+    lineas = ["🧪 <b>MODELOS</b>"]
+    for r in revisiones:
+        nombre = _NOMBRE_MODELO.get(r.modelo, r.modelo)
+        lineas.append(
+            f"{_ICONO_REVISION[r.estado]} <b>{e(nombre)}</b> ({e(r.modelo)}): "
+            f"{e(r.texto)}"
+        )
+    cambios = []
+    for seccion, valores in propuesta.items():
+        for clave, nuevo in valores.items():
+            antes = config[seccion].get(clave)
+            cambios.append(f"<b>{e(clave)}</b>: {e(str(antes))} → {e(str(nuevo))}")
+    if cambios:
+        lineas += ["", _plegable("🔢 Qué cambiaría", cambios)]
+    elif any(r.estado == "revisar" for r in revisiones):
+        lineas.append("<i>Lo marcado con ⚠️ hay que mirarlo a mano en el ordenador</i>")
+    else:
+        lineas.append("<i>Nada que cambiar por ahora</i>")
+    return "\n".join(lineas)
+
+
 def _patrimonio(foto: dict) -> int | None:
     if foto.get("valor_equipo") is None or foto.get("saldo") is None:
         return None
@@ -484,7 +515,7 @@ def menu(datos_de: datetime | None, pendiente: list[str] | None = None) -> str:
         lineas.append("🔒 Antes de nada, termina la configuración: pulsa ⚙️ Configurar")
     else:
         lineas.append("Elige qué quieres ver.")
-    lineas.append("Solo enseño: no toco nada en Mister.")
+    lineas.append("Solo leo: no toco nada en Mister.")
     if datos_de is not None:
         momento = datos_de.astimezone(MADRID)
         lineas.append(

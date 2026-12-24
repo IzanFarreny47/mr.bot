@@ -6,7 +6,10 @@ en caliente, comprobada (`PRAGMA quick_check`) y comprimida con gzip (unas 6 vec
 menos). Cada copia se basta sola: para recuperarla, `python -m gzip -d <copia>` (en
 cualquier sistema) y ponerla en lugar de `mister.db` con el bot parado. Se guardan
 las `copias.diarias` más recientes y, de las `copias.semanales` semanas anteriores,
-la última de cada una. Por ahora en local; una copia fuera del equipo, más adelante.
+la última de cada una.
+
+Con `copias.remoto`, la copia sube además a la nube con rclone (`subir`), siempre a un
+remoto **cifrado** (`crypt`): la BD lleva los nombres de los managers.
 """
 
 from __future__ import annotations
@@ -16,6 +19,8 @@ import logging
 import re
 import shutil
 import sqlite3
+import subprocess
+from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
@@ -121,6 +126,69 @@ def rotar(carpeta: Path, diarias: int, semanales: int) -> list[Path]:
             ruta.unlink()
             borradas.append(ruta)
     return borradas
+
+
+class SubidaFallida(Exception):
+    """La copia no ha llegado fuera del equipo (la de aquí está bien)."""
+
+
+_ESPERA_RCLONE_S = 600
+
+
+def _rclone(*argumentos: str) -> str:
+    try:
+        r = subprocess.run(
+            ["rclone", *argumentos],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=_ESPERA_RCLONE_S,
+        )
+    except FileNotFoundError:
+        raise SubidaFallida("rclone no está instalado (ver deploy/README.md)") from None
+    except subprocess.TimeoutExpired:
+        raise SubidaFallida(f"rclone {argumentos[0]} ha tardado demasiado") from None
+    if r.returncode:
+        # Solo la última línea: es la del error.
+        detalle = (r.stderr.strip().splitlines() or ["sin detalle"])[-1]
+        raise SubidaFallida(f"rclone {argumentos[0]}: {detalle[:200]}")
+    return r.stdout
+
+
+def subir(ruta: Path, config: dict, rclone: Callable[..., str] = _rclone) -> str | None:
+    """Sube la copia a `copias.remoto` (p. ej. "copias-mister:") y borra allí las que
+    ya no tocan, con la misma rotación. None si no está configurado. Nunca iguala las
+    dos carpetas (`rclone sync`): si aquí se perdieran las copias, borraría las de
+    allí, que es justo cuando hacen falta."""
+    remoto = config["copias"].get("remoto")
+    if not remoto:
+        return None
+    nombre_remoto = remoto.split(":")[0] + ":"
+    tipos = dict(
+        linea.split(None, 1)
+        for linea in rclone("listremotes", "--long").splitlines()
+        if len(linea.split(None, 1)) == 2
+    )
+    if nombre_remoto not in tipos:
+        raise SubidaFallida(f"rclone no tiene ningún remoto {nombre_remoto}")
+    if tipos[nombre_remoto].split()[0] != "crypt":
+        raise SubidaFallida(f"{nombre_remoto} no está cifrado (tiene que ser crypt)")
+    base = remoto if remoto.endswith((":", "/")) else f"{remoto}/"
+    rclone("copyto", str(ruta), f"{base}{ruta.name}")
+    alli = {}
+    for linea in rclone("lsf", "--files-only", base).splitlines():
+        coincide = _NOMBRE.match(linea.strip())
+        if coincide:
+            alli[date.fromisoformat(coincide[1])] = linea.strip()
+    if ruta.name not in alli.values():
+        raise SubidaFallida("la copia no aparece en el remoto después de subirla")
+    cfg = config["copias"]
+    conservar = a_conservar(list(alli), cfg["diarias"], cfg["semanales"])
+    for dia, archivo in alli.items():
+        if dia not in conservar:
+            rclone("deletefile", f"{base}{archivo}")
+            log.info("Copia antigua borrada del remoto: %s", archivo)
+    return f"{base}{ruta.name}"
 
 
 def copia_ahora(bd: BaseDatos, config: dict, ahora: datetime) -> Path:

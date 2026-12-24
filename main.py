@@ -58,6 +58,7 @@ from core.tareas import (
     guardar_reintentos,
     hacer_pendientes,
     jornadas_conocidas,
+    recoger_a_mano,
     recomendar,
     servicio,
 )
@@ -765,14 +766,23 @@ def _reinicio(bd: BaseDatos, ahora: datetime, config: dict, deshacer: bool) -> s
 
 
 def _escuchar() -> int:
-    """El menú de Telegram: no necesita el token de Mister (no le pide nada)."""
+    """El menú de Telegram: el token de Mister solo hace falta para recoger ahora."""
     from core.escucha import Escucha
+    from core.recalibracion import proponer
 
     config = cargar_config()
     notifier = Notifier.desde_entorno(config)
     if notifier is None:
         print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
         return 1
+    token = os.environ.get("MISTER_REFRESH_TOKEN")
+
+    def recoger_ya() -> str:
+        if not token:
+            return "Falta MISTER_REFRESH_TOKEN en el .env del bot"
+        with _entorno(token, notifier) as e:
+            return recoger_a_mano(e, data_dir() / "tareas.lock")
+
     escucha = Escucha(
         notifier,
         lambda: BaseDatos(ruta_bd()),
@@ -780,6 +790,8 @@ def _escuchar() -> int:
         recomendar,
         texto_plan_venta,
         recargar=cargar_config,
+        recoger=recoger_ya,
+        proponer=proponer,
     )
     logging.getLogger(__name__).info("Menú de Telegram: escuchando")
     try:

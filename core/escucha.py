@@ -9,9 +9,12 @@ escribes al bot y los botones que pulsas, y contesta.
   y solo funcionan ⚙️ Configurar y ℹ️ Estado: Telegram no tiene botones en gris, así
   que al pulsar uno con candado sale un aviso pequeño.
 - Lo que necesita un dato (el jugador, el importe) lo pide y espera tu respuesta.
+- 🔧 Bot ▸: recoger ahora y los modelos (ver la propuesta, aplicarla y deshacerla).
+  Tardan: se hacen en otro hilo, de uno en uno, y el menú sigue contestando.
 
-Solo enseña: **no toca nada en Mister** ni le pide nada (usa lo que ya ha recogido el
-bot y el motor, sin guardar recomendaciones). Solo contesta a `TELEGRAM_CHAT_ID`: lo
+**No toca nada en Mister.** Solo 🔄 Recoger ahora le pide datos, como mucho una vez cada
+15 minutos; lo demás usa lo ya recogido y el motor, sin guardar recomendaciones. Solo
+contesta a `TELEGRAM_CHAT_ID`: lo
 que escriba cualquier otro se ignora. Lo escrito o pulsado mientras el proceso estaba
 parado se descarta al arrancar (respondería a algo que ya no pediste).
 
@@ -22,6 +25,7 @@ El motor tarda unos segundos: su resultado se reutiliza hasta la siguiente recog
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -78,29 +82,50 @@ SUBMENUS = {
         "⚙️ AJUSTES",
         "Cómo te avisa y cómo juega el bot. Se guarda en este equipo, no en Mister, "
         "y manda sobre config.yaml",
-        ["n:avisos", "n:juego", "n:ciclo"],
+        ["n:avisos", "n:juego", "n:reglas", "n:ciclo"],
     ),
+    "bot": (
+        "🔧 Bot ▸",
+        "🔧 BOT",
+        "Pedir datos a Mister ahora (como mucho cada 15 min) y revisar los modelos",
+        ["a:recoger", "a:modelos"],
+    ),
+}
+# Lo que tarda: se hace en otro hilo.
+_ACCIONES = {"recoger": "🔄 Recoger ahora", "modelos": "🧪 Modelos"}
+_ESPERA_ACCION = {
+    "recoger": "⏳ Pidiendo los datos a Mister, despacio: tarda unos minutos…",
+    "modelos": "⏳ Comparando los modelos con lo que ha pasado: tarda un par de min…",
 }
 # Los submenús de ⚙️ Ajustes, con los valores de ahora (`Escucha._ajustes`).
 _AJUSTES = {
     "avisos": "🔔 Avisos ▸",
     "juego": "🎮 Cómo juega ▸",
+    "reglas": "📜 Reglas de la liga ▸",
     "ciclo": "🔄 Ciclo ▸",
 }
 # Lo que se puede usar sin haber terminado la configuración: ajustar no necesita
 # datos de la liga.
-SIN_CANDADO = {"s:configurar", "s:estado", "n:ajustes", *(f"n:{k}" for k in _AJUSTES)}
+SIN_CANDADO = {
+    "s:configurar",
+    "s:estado",
+    "n:ajustes",
+    "n:bot",
+    "a:recoger",  # la primera recogida es parte de la configuración
+    *(f"n:{k}" for k in _AJUSTES),
+}
 _SIN_CANDADO_TIPOS = {"e", "o", "v"}  # escribir, elegir y guardar un ajuste
 # Salvo marcar o deshacer un reinicio: tocan los datos de la liga.
 _CON_CANDADO = {"o:reinicio", "o:deshacer", "v:reinicio:si", "v:deshacer:si"}
+_CON_CANDADO |= {"v:modelos:aplicar", "v:modelos:deshacer"}
 _TEXTO_PEDIR = {
     "jugador": "🔎 Escribe el nombre (o parte) del jugador",
     "vender": "💸 ¿Cuánto quieres tener? Escribe el importe (p. ej. <code>5M</code>, "
     "<code>500k</code> o <code>5000000</code>)",
 }
 AYUDA = (
-    "Escribe /menu y pulsa los botones. Solo enseño lo que ya sé: no pujo, no vendo "
-    "ni toco nada en Mister."
+    "Escribe /menu y pulsa los botones. No pujo, no vendo ni toco nada en Mister: "
+    "solo leo."
 )
 AVISO_CANDADO = "🔒 Primero termina la configuración (⚙️ Configurar)"
 
@@ -111,7 +136,7 @@ def _boton(texto: str, dato: str) -> dict:
 
 def _texto_opcion(dato: str) -> str:
     tipo, _, valor = dato.partition(":")
-    return {"s": _SECCIONES, "p": _PEDIR, "n": _AJUSTES}[tipo][valor]
+    return {"s": _SECCIONES, "p": _PEDIR, "n": _AJUSTES, "a": _ACCIONES}[tipo][valor]
 
 
 def _en_filas(botones: list[dict]) -> list[list[dict]]:
@@ -168,7 +193,12 @@ _MENU_DE_AJUSTE = {
     "fin_ciclo": "ciclo",
     "reinicio": "ciclo",
     "deshacer": "ciclo",
+    **dict.fromkeys(ajustes.REGLAS, "reglas"),
 }
+
+
+def _en_hilo(trabajo: Callable[[], None]) -> None:
+    threading.Thread(target=trabajo, daemon=True, name="menu").start()
 
 
 @dataclass
@@ -182,9 +212,15 @@ class Escucha:
     recomendar: Callable[..., ResultadoMotor]  # core.tareas.recomendar
     plan_venta: Callable[[ResultadoMotor, int], str]  # el texto de "vender para X"
     recargar: Callable[[], dict] | None = None  # la config, tras cambiar un ajuste
+    recoger: Callable[[], str] | None = None  # 🔄 Recoger ahora: qué contestar
+    # (bd, config, ahora) → revisiones y parámetros propuestos (core.recalibracion)
+    proponer: Callable[..., tuple[list, dict]] | None = None
+    lanzar: Callable[[Callable[[], None]], None] = _en_hilo
     ahora: Callable[[], datetime] = lambda: datetime.now(UTC)
     esperando: str | None = None
     _cache: tuple[Any, ResultadoMotor] | None = field(default=None, repr=False)
+    _ocupado: str | None = field(default=None, repr=False)  # la acción en marcha
+    _propuesta: dict = field(default_factory=dict, repr=False)
 
     # --- El bucle -----------------------------------------------------------------
 
@@ -313,6 +349,10 @@ class Escucha:
         elif tipo == "v":
             self.esperando = None
             clave, _, eleccion = valor.partition(":")
+            if clave == "modelos":
+                texto = self._cambiar_modelos(eleccion)
+                self.responder(mensaje_id, texto, boton_volver("n:bot"))
+                return
             hecho = self._elegido(clave, eleccion)
             menu = _MENU_DE_AJUSTE.get(clave, "ajustes")
             self.responder(mensaje_id, *self._ajustes(menu, hecho))
@@ -321,11 +361,15 @@ class Escucha:
             _, titulo, explicacion, _ = SUBMENUS[valor]
             texto = mensajes.submenu(titulo, explicacion)
             self.responder(mensaje_id, texto, botones_submenu(valor))
+        elif tipo == "a" and valor in _ACCIONES:
+            self.esperando = None
+            self._accion(valor, mensaje_id)
         elif tipo == "s" and valor in _SECCIONES:
             self.esperando = None
-            self.responder(
-                mensaje_id, self.seccion(valor), boton_volver(_submenu_de(dato))
-            )
+            botones = boton_volver(_submenu_de(dato))
+            if valor == "configurar":
+                botones = [[_boton(_ACCIONES["recoger"], "a:recoger")], *botones]
+            self.responder(mensaje_id, self.seccion(valor), botones)
         elif tipo == "p" and valor in _PEDIR:
             self.esperando = valor
             self.responder(
@@ -361,8 +405,8 @@ class Escucha:
                 "ℹ️ Estado y el log del bot)"
             ]
         return [
-            "La primera recogida de datos: se hace sola en la próxima tarea "
-            "programada (o en el ordenador: <code>python main.py recoger</code>)"
+            "La primera recogida de datos: pulsa 🔄 Recoger ahora (o espera a la "
+            "próxima tarea programada, que la hace sola)"
         ]
 
     # --- Respuestas -----------------------------------------------------------------
@@ -439,6 +483,73 @@ class Escucha:
             bd.ultima_ejecucion(), liga_ok, bd.inicio_epoca(ahora), siguiente
         )
 
+    # --- 🔧 Bot -----------------------------------------------------------------------
+
+    def _accion(self, cual: str, mensaje_id: int) -> None:
+        """Lanza en otro hilo algo que tarda; al acabar, edita el mismo mensaje."""
+        hacer = {"recoger": self._recoger_ahora, "modelos": self._ver_modelos}[cual]
+        volver = boton_volver("n:bot")
+        if self._ocupado is not None:
+            texto = f"⏳ Aún estoy con {_ACCIONES[self._ocupado]}: espera a que acabe"
+            self.responder(mensaje_id, texto, volver)
+            return
+        self._ocupado = cual
+
+        def trabajo() -> None:
+            try:
+                texto, botones = hacer()
+            except Exception:
+                log.exception("Ha fallado %s", _ACCIONES[cual])
+                texto = "⚠️ No he podido hacerlo: mira el log del bot"
+                botones = []
+            finally:
+                self._ocupado = None
+            try:
+                self.responder(mensaje_id, texto, [*botones, *volver])
+            except ErrorTelegram as e:
+                log.warning("Telegram: %s", e)
+
+        try:
+            self.responder(mensaje_id, _ESPERA_ACCION[cual], volver)
+            self.lanzar(trabajo)
+        except Exception:
+            self._ocupado = None  # no ha llegado a empezar
+            raise
+
+    def _recoger_ahora(self) -> tuple[str, list[list[dict]]]:
+        if self.recoger is None:
+            return "Desde aquí no se puede recoger", []
+        return self.recoger(), []
+
+    def _ver_modelos(self) -> tuple[str, list[list[dict]]]:
+        if self.proponer is None:
+            return "Desde aquí no se pueden revisar los modelos", []
+        with self.abrir_bd() as bd:
+            revisiones, self._propuesta = self.proponer(bd, self.config, self.ahora())
+        botones = []
+        if self._propuesta:
+            botones.append([_boton("✅ Aplicar la propuesta", "v:modelos:aplicar")])
+        if ajustes.modelos_cambiados():
+            botones.append([_boton("↩️ Volver a los de serie", "v:modelos:deshacer")])
+        return mensajes.modelos(revisiones, self._propuesta, self.config), botones
+
+    def _cambiar_modelos(self, eleccion: str) -> str:
+        if eleccion == "aplicar":
+            if not self._propuesta:
+                return "Esa propuesta ya no vale: pulsa 🧪 Modelos otra vez"
+            ajustes.aplicar_modelos(self._propuesta)
+            log.info("Modelos recalibrados desde el menú: %s", self._propuesta)
+            self._propuesta = {}
+            hecho = "✅ Modelos recalibrados. Se puede deshacer en 🧪 Modelos"
+        elif eleccion == "deshacer" and ajustes.deshacer_modelos():
+            log.info("Modelos del menú quitados: mandan los de la config")
+            self._propuesta = {}
+            hecho = "↩️ Vuelven a usarse los modelos de serie"
+        else:
+            return "No había nada que deshacer"
+        self._recargar()
+        return hecho
+
     # --- ⚙️ Ajustes ------------------------------------------------------------------
 
     def _ajustes(
@@ -482,6 +593,14 @@ class Escucha:
                 _boton("💶 Reserva mínima", "e:reserva"),
                 _boton("🛒 Pujas en el informe", "o:pujas"),
             ]
+        elif cual == "reglas":
+            lineas.append("📜 <b>REGLAS DE LA LIGA</b>")
+            lineas += [f"{r.nombre}: {mostrar[k]}" for k, r in ajustes.REGLAS.items()]
+            lineas.append(
+                "<i>Tienen que ser las de tu liga en Mister: el bot calcula con ellas. "
+                "Pulsa la que quieras cambiar.</i>"
+            )
+            opciones = [_boton(r.nombre, f"e:{k}") for k, r in ajustes.REGLAS.items()]
         else:
             with self.abrir_bd() as bd:
                 epoca = bd.inicio_epoca(self.ahora())
@@ -614,10 +733,13 @@ class Escucha:
     def _guardar(self, claves: tuple[str, ...], valor: Any) -> None:
         """Guarda un ajuste y recarga la config (y el motor, que depende de ella)."""
         ajustes.guardar(claves, valor)
+        self._recargar()
+        log.info("Ajuste cambiado desde el menú: %s", ".".join(claves))
+
+    def _recargar(self) -> None:
         if self.recargar is not None:
             self.config = self.recargar()
         self._cache = None
-        log.info("Ajuste cambiado desde el menú: %s", ".".join(claves))
 
     def _buscar(self, texto: str) -> None:
         with self.abrir_bd() as bd:

@@ -276,6 +276,7 @@ copias:                        # copias de seguridad de la BD (core/copias.py): 
   carpeta: copias              # dentro de DATA_DIR
   diarias: 7                   # las copias más recientes que se guardan
   semanales: 4                 # y de las semanas anteriores, la última de cada una
+  remoto: null                 # además, a la nube con rclone: un remoto cifrado (crypt), p. ej. "copias-mister:" (deploy/README.md)
 
 recalibracion:                 # cada semana, con el informe semanal (core/recalibracion.py): solo propone
   dias_nuevos_valor: 14        # M3: días nuevos (con su resultado a 7 días) para plantearse recalibrar

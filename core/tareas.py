@@ -65,6 +65,7 @@ MENSAJE_TOKEN_CADUCADO = (
 # todas las tareas, no uno por tipo.
 ORDEN_MISTER = "mister"
 ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
+ORDEN_SUBIDA = "copia fuera del equipo"
 SIN_MISTER = {"semanal", "copia"}  # tareas que no piden nada a Mister
 # El candado solo se tiene mientras dura una vuelta (pocos minutos): uno más viejo es
 # de un proceso que murió (corte de luz, apagado a mitad).
@@ -202,6 +203,41 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
         epocas.avisar_epoca(e.notifier, e.bd, e.ahora(), e.config)
 
 
+ENTRE_RECOGIDAS_A_MANO = timedelta(minutes=15)
+
+
+def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
+    """🔄 Recoger ahora (el menú): una recogida completa, como la del informe. Como
+    mucho una cada 15 minutos, contando las programadas: Mister, a ritmo bajo. Devuelve
+    lo que hay que contestar."""
+    ultima = e.bd.ultima_ejecucion()
+    if ultima is not None and ultima["fin"] is not None:
+        falta = ENTRE_RECOGIDAS_A_MANO - (e.ahora() - ultima["fin"])
+        if falta > timedelta():
+            minutos = -(-falta.total_seconds() // 60)
+            return f"⏳ Acabo de recoger: vuelve a pedirlo en {minutos:.0f} min"
+    with candado(ruta_candado, e.ahora) as mio:
+        if not mio:
+            return "⏳ El bot está haciendo sus tareas: prueba en unos minutos"
+        try:
+            resumen = recoger_registrado(e, "manual", ligero=False)
+        except TokenCaducado:
+            return f"🚨 {MENSAJE_TOKEN_CADUCADO}"
+        except LigaDistinta as ex:
+            return f"🚨 {mensajes.e(str(ex))}"
+        except MisterError as ex:
+            log.warning("Recogida a mano: %s: %s", type(ex).__name__, ex)
+            return f"⚠️ Mister no ha contestado bien ({type(ex).__name__}): prueba luego"
+    pendientes = resumen.fichas_pendientes + resumen.estadisticas_pendientes
+    texto = (
+        f"✅ Datos al día: {resumen.mercado} ofertas en el mercado, "
+        f"{resumen.plantillas} plantillas y {resumen.fichas} fichas"
+    )
+    if pendientes:
+        texto += f"\n<i>Quedan {pendientes} lecturas de detalle para las siguientes</i>"
+    return texto
+
+
 def firma_prejornada(resultado: ResultadoMotor) -> dict:
     """Lo que, si cambia antes del partido, merece otro mensaje: el once, el capitán
     y los avisos urgentes (saldo negativo, bajas, cláusulas en riesgo)."""
@@ -326,6 +362,16 @@ def texto_semanal(
 def _copia(tarea: Tarea, e: Entorno) -> str:
     ruta = copias.copia_ahora(e.bd, e.config, e.ahora())
     log.info("Copia de seguridad: %s", ruta.name)
+    try:
+        subida = copias.subir(ruta, e.config)
+    except copias.SubidaFallida as ex:
+        # La de aquí está bien: se avisa (una vez) y mañana se vuelve a intentar.
+        log.warning("Copia fuera del equipo: %s", ex)
+        avisar_error(e.notifier, e.bd, ORDEN_SUBIDA, str(ex))
+        return "hecha_sin_subir"
+    avisar_error(e.notifier, e.bd, ORDEN_SUBIDA, None)
+    if subida:
+        log.info("Copia subida: %s", subida)
     return "hecha"
 
 
