@@ -267,11 +267,7 @@ def _momento(
     """(mi distancia al líder o, en negativo, mi ventaja sobre el segundo; lo que vale
     un punto; días hasta la próxima jornada)."""
     jornada = situacion.proxima_jornada
-    distancia = (
-        situacion.puntos_mejor_rival - situacion.mis_puntos
-        if situacion.puntos_mejor_rival is not None and situacion.mis_puntos is not None
-        else None
-    )
+    distancia = situacion.distancia_cabeza
     dias = (
         max(0, (dia_madrid(jornada.inicio) - dia_madrid(fecha_corte)).days)
         if jornada.inicio

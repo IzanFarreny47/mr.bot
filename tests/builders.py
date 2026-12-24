@@ -691,7 +691,7 @@ def situacion_motor(**cambios) -> Situacion:
         "saldo_futuro": 5_000_000,
         "mis_puntos": 100,
         "puntos_lider": 100,
-        "puntos_mejor_rival": 100,  # empatados en cabeza: el punto, × 1,5
+        "distancia_cabeza": 0,  # empatados en cabeza: el punto, × 1,5
         "proxima_jornada": JornadaProxima(108, 8, inicio(8)),
         "datos_leidos_en": CORTE - timedelta(hours=2),
     }
