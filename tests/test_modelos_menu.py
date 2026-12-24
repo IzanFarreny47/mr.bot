@@ -1,6 +1,13 @@
 """Los modelos recalibrados desde el menú (ajustes.yaml) frente a los de la config."""
 
-from core.ajustes import guardar, leer, quitar, sin_modelos_viejos
+from core.ajustes import (
+    aplicar_modelos,
+    guardar,
+    leer,
+    modelos_cambiados,
+    quitar,
+    sin_modelos_viejos,
+)
 
 CONFIG = {
     "rivales": {"q_base": [0.1], "calibrado_hasta": "2026-12-23", "otro": 1},
@@ -32,3 +39,9 @@ def test_quitar_solo_quita_lo_suyo(tmp_path):
     }
     assert not quitar(("rivales", "q_base"), ruta)
     assert not quitar(("nada", "x"), ruta)
+
+
+def test_se_puede_aplicar_solo_una_parte():
+    aplicar_modelos({"tendencia_valor": {"pesos_7d": {}, "calibrado_hasta": "x"}})
+    assert set(leer()["tendencia_valor"]) == {"pesos_7d", "calibrado_hasta"}
+    assert modelos_cambiados() == ["tendencia_valor"]

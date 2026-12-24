@@ -479,7 +479,6 @@ def test_las_reglas_se_ven_y_se_cambian_desde_el_menu():
 @pytest.mark.parametrize(
     ("clave", "malo", "bueno", "valor"),
     [
-        ("r_managers", "1", "10", 10),
         ("r_punto", "cien", "100k", 100_000),
         ("r_punto", "", "0", 0),
         ("r_plantilla", "5", "25", 25),
@@ -488,7 +487,6 @@ def test_las_reglas_se_ven_y_se_cambian_desde_el_menu():
         ("r_bloqueo", "1000", "24", 24),
         ("r_recibidos", "x", "1", 1),
         ("r_hechos", "x", "3", 3),
-        ("r_negativo", "quizá", "Sí", True),
         ("r_mercados", "25:00", "17:00, 05:00", ["05:00", "17:00"]),
         ("r_capitan", "resto x1, 5M x3", "resto x2", [{"valor_max": None, "mult": 2}]),
         ("r_capitan", "10M x2, 5M x3, resto x1", "5M x3 resto x1", None),

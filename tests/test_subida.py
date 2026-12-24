@@ -1,8 +1,10 @@
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from core import copias
 from core.copias import SubidaFallida, nombre, subir
 
 HOY = date(2026, 12, 24)
@@ -52,6 +54,35 @@ def test_sin_cifrar_o_si_no_llega_es_un_fallo_y_no_borra(falso):
     assert len(falso.archivos) == 10
     if falso.tipo != "crypt":
         assert [o[0] for o in falso.ordenes] == ["listremotes"]  # ni la sube
+
+
+def test_sin_dos_puntos_es_una_carpeta_de_aqui_y_no_se_sube():
+    config = {"copias": {**CONFIG["copias"], "remoto": "nube"}}
+    falso = RcloneFalso()
+    with pytest.raises(SubidaFallida, match="nube:"):
+        subir(Path(nombre(HOY)), config, falso)
+    assert falso.ordenes == []
+
+
+def test_rclone_de_verdad_limite_y_clase_estable(monkeypatch):
+    esperas = []
+
+    def run(orden, *, timeout, **_):
+        esperas.append(timeout)
+        error = f"2026/12/25 03:00:0{len(esperas)} Failed: sin permiso\n"
+        return SimpleNamespace(returncode=1, stdout="", stderr=error)
+
+    monkeypatch.setattr(copias.subprocess, "run", run)
+    fallos = []
+    for _ in range(2):
+        with pytest.raises(SubidaFallida) as e:
+            subir(Path(nombre(HOY)), CONFIG)
+        fallos.append(e.value)
+    assert str(fallos[0]) != str(fallos[1]) and fallos[0].clase == fallos[1].clase
+    assert all(0 < s <= copias._LIMITE_SUBIDA_S for s in esperas)
+    with pytest.raises(SubidaFallida, match="demasiado"):
+        copias._rclone("lsf", espera_s=0)  # ya no queda tiempo: ni se lanza
+    assert len(esperas) == 2
 
 
 def test_un_remoto_que_no_existe():

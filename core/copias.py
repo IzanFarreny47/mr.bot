@@ -20,6 +20,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import time
 from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
@@ -129,33 +130,51 @@ def rotar(carpeta: Path, diarias: int, semanales: int) -> list[Path]:
 
 
 class SubidaFallida(Exception):
-    """La copia no ha llegado fuera del equipo (la de aquí está bien)."""
+    """La copia no ha llegado fuera del equipo (la de aquí está bien). `clase`: qué
+    ha fallado, sin horas ni detalles que cambien de una noche a otra: es lo que decide
+    si el aviso se repite."""
+
+    def __init__(self, texto: str, clase: str | None = None) -> None:
+        super().__init__(texto)
+        self.clase = clase or texto
 
 
-_ESPERA_RCLONE_S = 600
+# Para la subida entera: se hace con el candado de las tareas cogido, y el informe no
+# puede esperar a una nube que no contesta. Una copia son unos 5 MB.
+_LIMITE_SUBIDA_S = 300
 
 
-def _rclone(*argumentos: str) -> str:
+def _rclone_hasta(fin: float) -> Callable[..., str]:
+    """`_rclone` con el tiempo que quede hasta `fin` (reloj `time.monotonic`)."""
+    return lambda *argumentos: _rclone(*argumentos, espera_s=fin - time.monotonic())
+
+
+def _rclone(*argumentos: str, espera_s: float) -> str:
+    orden = argumentos[0]
+    if espera_s <= 0:
+        raise SubidaFallida(f"rclone {orden} ha tardado demasiado")
     try:
         r = subprocess.run(
             ["rclone", *argumentos],
             capture_output=True,
             text=True,
             encoding="utf-8",
-            timeout=_ESPERA_RCLONE_S,
+            timeout=espera_s,
         )
     except FileNotFoundError:
         raise SubidaFallida("rclone no está instalado (ver deploy/README.md)") from None
     except subprocess.TimeoutExpired:
-        raise SubidaFallida(f"rclone {argumentos[0]} ha tardado demasiado") from None
+        raise SubidaFallida(f"rclone {orden} ha tardado demasiado") from None
     if r.returncode:
         # Solo la última línea: es la del error.
         detalle = (r.stderr.strip().splitlines() or ["sin detalle"])[-1]
-        raise SubidaFallida(f"rclone {argumentos[0]}: {detalle[:200]}")
+        raise SubidaFallida(f"rclone {orden}: {detalle[:200]}", f"rclone {orden}")
     return r.stdout
 
 
-def subir(ruta: Path, config: dict, rclone: Callable[..., str] = _rclone) -> str | None:
+def subir(
+    ruta: Path, config: dict, rclone: Callable[..., str] | None = None
+) -> str | None:
     """Sube la copia a `copias.remoto` (p. ej. "copias-mister:") y borra allí las que
     ya no tocan, con la misma rotación. None si no está configurado. Nunca iguala las
     dos carpetas (`rclone sync`): si aquí se perdieran las copias, borraría las de
@@ -163,6 +182,11 @@ def subir(ruta: Path, config: dict, rclone: Callable[..., str] = _rclone) -> str
     remoto = config["copias"].get("remoto")
     if not remoto:
         return None
+    if ":" not in remoto:
+        # Para rclone, una ruta sin ":" es una carpeta de este equipo: "subiría" la
+        # copia sin cifrar aquí mismo.
+        raise SubidaFallida(f'copias.remoto tiene que llevar ":" ({remoto}:)')
+    rclone = rclone or _rclone_hasta(time.monotonic() + _LIMITE_SUBIDA_S)
     nombre_remoto = remoto.split(":")[0] + ":"
     tipos = dict(
         linea.split(None, 1)

@@ -22,7 +22,6 @@ import yaml
 
 from core.paths import data_dir
 from core.setup import (
-    a_bool,
     a_formaciones,
     a_horas,
     entero_no_negativo,
@@ -303,15 +302,10 @@ def _regla(clave: str, nombre: str, pregunta: str, convertir, ver=str) -> Escrit
     return Escrito(("liga", clave), nombre, pregunta, convertir, ver)
 
 
-# 📜 Las reglas de la liga (lo mismo que pregunta `setup`). La clave es corta: va en el
-# botón, y Telegram solo admite 64 bytes.
+# 📜 Las reglas de la liga que usa el motor. `setup` pregunta además los managers y si
+# el saldo negativo deja sin puntos, pero hoy nadie los lee: aquí parecería que sirven.
+# La clave es corta: va en el botón, y Telegram solo admite 64 bytes.
 REGLAS: dict[str, Escrito] = {
-    "r_managers": _regla(
-        "managers",
-        "👥 Managers",
-        "👥 ¿Cuántos managers hay en la liga? (contándote a ti)",
-        _entre(2, 50),
-    ),
     "r_punto": _regla(
         "dinero_por_punto",
         "💶 Dinero por punto",
@@ -367,14 +361,6 @@ REGLAS: dict[str, Escrito] = {
         "📤 ¿Cuántos clausulazos puede hacer un manager al día como máximo?",
         _entre(0, 25),
     ),
-    "r_negativo": _regla(
-        "saldo_negativo_sin_puntos",
-        "🚨 Saldo negativo = 0 puntos",
-        "🚨 ¿Quien empieza la jornada con saldo negativo se queda sin puntos? "
-        "(<code>sí</code> o <code>no</code>)",
-        lambda t, c: a_bool(t),
-        lambda v: "sí" if v else "no",
-    ),
     "r_mercados": Escrito(
         ("horarios", "mercados"),
         "🕔 Horas del mercado",
@@ -407,7 +393,8 @@ MODELOS = {
 def aplicar_modelos(cambios: dict[str, dict]) -> None:
     for seccion, valores in cambios.items():
         for clave in MODELOS[seccion]:
-            guardar((seccion, clave), valores[clave])
+            if clave in valores:
+                guardar((seccion, clave), valores[clave])
 
 
 def modelos_cambiados() -> list[str]:

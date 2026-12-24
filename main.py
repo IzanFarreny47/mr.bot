@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
@@ -61,6 +62,7 @@ from core.tareas import (
     recoger_a_mano,
     recomendar,
     servicio,
+    soltar_candado,
 )
 from core.tareas import avisar_error as _avisar_error
 from core.tiempo import MADRID, dia_madrid
@@ -775,13 +777,15 @@ def _escuchar() -> int:
     if notifier is None:
         print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
         return 1
-    token = os.environ.get("MISTER_REFRESH_TOKEN")
+    candado_ruta = data_dir() / "tareas.lock"
 
     def recoger_ya() -> str:
+        # Se lee cada vez: este proceso no se reinicia al cambiar la cookie en el .env.
+        token = dotenv_values(RAIZ / ".env").get("MISTER_REFRESH_TOKEN")
         if not token:
             return "Falta MISTER_REFRESH_TOKEN en el .env del bot"
         with _entorno(token, notifier) as e:
-            return recoger_a_mano(e, data_dir() / "tareas.lock")
+            return recoger_a_mano(e, candado_ruta)
 
     escucha = Escucha(
         notifier,
@@ -794,10 +798,14 @@ def _escuchar() -> int:
         proponer=proponer,
     )
     logging.getLogger(__name__).info("Menú de Telegram: escuchando")
+    # systemd lo para con SIGTERM: como Ctrl+C, para poder soltar el candado.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         escucha.bucle()
     except KeyboardInterrupt:
         pass
+    finally:
+        soltar_candado(candado_ruta)
     return 0
 
 

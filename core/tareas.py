@@ -204,6 +204,9 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
 
 
 ENTRE_RECOGIDAS_A_MANO = timedelta(minutes=15)
+# Tras una que ha fallado se puede repetir antes: suele pedirse justo después de
+# arreglarlo (la cookie, volver a la liga).
+TRAS_RECOGIDA_FALLIDA = timedelta(minutes=2)
 
 
 def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
@@ -212,10 +215,13 @@ def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
     lo que hay que contestar."""
     ultima = e.bd.ultima_ejecucion()
     if ultima is not None and ultima["fin"] is not None:
-        falta = ENTRE_RECOGIDAS_A_MANO - (e.ahora() - ultima["fin"])
+        fallida = ultima["estado"] == "error"
+        espera = TRAS_RECOGIDA_FALLIDA if fallida else ENTRE_RECOGIDAS_A_MANO
+        falta = espera - (e.ahora() - ultima["fin"])
         if falta > timedelta():
             minutos = -(-falta.total_seconds() // 60)
-            return f"⏳ Acabo de recoger: vuelve a pedirlo en {minutos:.0f} min"
+            que = "La última recogida ha fallado" if fallida else "Acabo de recoger"
+            return f"⏳ {que}: vuelve a pedirlo en {minutos:.0f} min"
     with candado(ruta_candado, e.ahora) as mio:
         if not mio:
             return "⏳ El bot está haciendo sus tareas: prueba en unos minutos"
@@ -367,7 +373,7 @@ def _copia(tarea: Tarea, e: Entorno) -> str:
     except copias.SubidaFallida as ex:
         # La de aquí está bien: se avisa (una vez) y mañana se vuelve a intentar.
         log.warning("Copia fuera del equipo: %s", ex)
-        avisar_error(e.notifier, e.bd, ORDEN_SUBIDA, str(ex))
+        avisar_error(e.notifier, e.bd, ORDEN_SUBIDA, str(ex), firma=ex.clase)
         return "hecha_sin_subir"
     avisar_error(e.notifier, e.bd, ORDEN_SUBIDA, None)
     if subida:
@@ -508,6 +514,16 @@ def candado(ruta: Path, ahora: Callable[[], datetime] = _ahora) -> Iterator[bool
         yield True
     finally:
         ruta.unlink(missing_ok=True)
+
+
+def soltar_candado(ruta: Path) -> None:
+    """Quita el candado si es de este proceso: al cerrarse a mitad de una recogida en
+    otro hilo no se llega a soltar, y las tareas esperarían media hora."""
+    try:
+        if ruta.read_text(encoding="utf-8") == str(os.getpid()):
+            ruta.unlink(missing_ok=True)
+    except OSError:
+        pass  # no hay candado
 
 
 def espera_hasta_siguiente(

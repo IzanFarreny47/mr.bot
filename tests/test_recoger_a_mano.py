@@ -1,3 +1,4 @@
+import os
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -6,7 +7,7 @@ import pytest
 import core.tareas as tareas
 from core.api_client import MisterNoDisponible, TokenCaducado
 from core.copias import SubidaFallida
-from core.tareas import Entorno, candado, recoger_a_mano
+from core.tareas import Entorno, candado, recoger_a_mano, soltar_candado
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.test_tareas import NotifierFalso
 
@@ -59,13 +60,32 @@ def test_un_fallo_de_mister_se_explica(entorno, tmp_path, monkeypatch, error, te
     respuesta = recoger_a_mano(entorno, tmp_path / "x.lock")
     assert texto in respuesta and not respuesta.startswith("✅")
     assert not (tmp_path / "x.lock").exists()
+    # Tras un fallo no se dice "acabo de recoger", y se puede repetir antes.
+    assert "ha fallado" in recoger_a_mano(entorno, tmp_path / "x.lock")
+    monkeypatch.setattr(tareas, "recoger", lambda *a, **k: RESUMEN)
+    entorno.ahora = lambda: AHORA + timedelta(minutes=2)
+    assert recoger_a_mano(entorno, tmp_path / "x.lock").startswith("✅")
+
+
+def test_al_cerrarse_solo_suelta_su_candado(tmp_path):
+    ruta = tmp_path / "x.lock"
+    soltar_candado(ruta)  # no hay: no pasa nada
+    ruta.write_text("1", encoding="utf-8")
+    soltar_candado(ruta)
+    assert ruta.exists()  # es de otro proceso
+    ruta.write_text(str(os.getpid()), encoding="utf-8")
+    soltar_candado(ruta)
+    assert not ruta.exists()
 
 
 def test_si_la_copia_no_sube_se_avisa_una_vez_y_la_tarea_vale(
     entorno, tmp_path, monkeypatch
 ):
+    horas = []
+
     def falla(ruta, config):
-        raise SubidaFallida("sin sitio")
+        horas.append(1)
+        raise SubidaFallida(f"0{len(horas)}:00 sin sitio", "sin sitio")
 
     monkeypatch.setattr(tareas.copias, "copia_ahora", lambda *a: tmp_path / "c.gz")
     monkeypatch.setattr(tareas.copias, "subir", falla)

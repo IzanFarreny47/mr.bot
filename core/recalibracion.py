@@ -47,6 +47,29 @@ def _brusco(actual: float, nuevo: float, factor: float) -> bool:
     return pequeño == 0 or grande / pequeño > factor
 
 
+def _bruscos(actuales: dict, nuevos: dict, factor: float) -> list[str]:
+    return [
+        v
+        for v, x in nuevos.items()
+        if v != "constante" and _brusco(actuales.get(v, 0.0), x, factor)
+    ]
+
+
+def _ofertas_nuevas(ofertas: list[dict], config: dict) -> list[dict]:
+    desde = _fecha(config["rivales"].get("calibrado_hasta"))
+    return [
+        o for o in ofertas if desde is None or dia_madrid(o["fecha_cierre"]) > desde
+    ]
+
+
+def _desviada(f: backtest_rivales.FranjaRivales) -> bool:
+    """Lo comprado se aparta del modelo más de lo que explica el azar."""
+    if not f.ofertas:
+        return False
+    error = math.sqrt(max(f.predichas * (1 - f.predichas), 1e-6) / f.ofertas)
+    return abs(f.compradas - f.predichas) > max(0.03, 2 * error)
+
+
 def revisar_valor(valores: pd.DataFrame, config: dict, hoy: date) -> Revision:
     """M3 a 7 días (el que usan pujas y ventas)."""
     cfg, umbral = config["tendencia_valor"], config["recalibracion"]
@@ -78,12 +101,7 @@ def revisar_valor(valores: pd.DataFrame, config: dict, hoy: date) -> Revision:
         )
     validas = backtest_valor.filas_validas(p, 7)
     nuevos_pesos = backtest_valor.ajustar(validas, 7)
-    bruscos = [
-        v
-        for v, x in nuevos_pesos.items()
-        if v != "constante"
-        and _brusco(cfg["pesos_7d"].get(v, 0.0), x, umbral["cambio_brusco"])
-    ]
+    bruscos = _bruscos(cfg["pesos_7d"], nuevos_pesos, umbral["cambio_brusco"])
     texto = (
         f"recalibrar baja el error a 7 días de {coma(actual.error_medio * 100, 1)} a"
         f" {coma(reajustado.error_medio * 100, 1)} pp ({pct(mejora)} mejor)"
@@ -99,11 +117,8 @@ def revisar_rivales(
     ofertas: list[dict], modelo: ModeloRivales, config: dict
 ) -> Revision:
     """M5: lo comprado frente a lo que predice el modelo, en las ofertas nuevas."""
-    cfg, umbral = config["rivales"], config["recalibracion"]
-    desde = _fecha(cfg.get("calibrado_hasta"))
-    nuevas = [
-        o for o in ofertas if desde is None or dia_madrid(o["fecha_cierre"]) > desde
-    ]
+    umbral = config["recalibracion"]
+    nuevas = _ofertas_nuevas(ofertas, config)
     if len(nuevas) < umbral["ofertas_nuevas"]:
         return Revision(
             "M5",
@@ -111,13 +126,7 @@ def revisar_rivales(
             f"{len(nuevas)} de {umbral['ofertas_nuevas']} ofertas nuevas",
         )
     franjas = backtest_rivales.calibrar(nuevas, modelo, config)
-    desviadas = []
-    for f in franjas:
-        if not f.ofertas:
-            continue
-        error = math.sqrt(max(f.predichas * (1 - f.predichas), 1e-6) / f.ofertas)
-        if abs(f.compradas - f.predichas) > max(0.03, 2 * error):
-            desviadas.append(f)
+    desviadas = [f for f in franjas if _desviada(f)]
     if not desviadas:
         return Revision(
             "M5", "al_dia", "las compras de los rivales cuadran con el modelo"
@@ -162,51 +171,89 @@ def proponer(
     bd, config: dict, ahora: datetime
 ) -> tuple[list[Revision], dict[str, dict]]:
     """Las revisiones y los parámetros nuevos de los modelos que salen con "propuesta"
-    (para 🔧 Bot → 🧪 Modelos). Los que cambian de golpe ("revisar") no se proponen:
-    hay que mirarlos a mano con `python main.py calibrar`."""
-    revisiones = revisar(bd, config, ahora)
+    (para 🔧 Bot → 🧪 Modelos). Lo que cambia de golpe no se propone: hay que mirarlo a
+    mano con `python main.py calibrar`."""
+    datos = _leer(bd, config, ahora)
+    revisiones = _revisar(datos, config, ahora)
     propuestas = {r.modelo for r in revisiones if r.estado == "propuesta"}
-    cambios: dict[str, dict] = {}
+    cambios = {}
     if "M3" in propuestas:
-        valores = pd.DataFrame(
-            bd.valores_todos(), columns=["jugador_id", "fecha", "valor"]
-        )
-        p = backtest_valor.panel(valores, config["features"]["dias_volatilidad"])
-        cambios["tendencia_valor"] = {
-            f"pesos_{h}d": {
-                k: round(v, 4)
-                for k, v in backtest_valor.ajustar(
-                    backtest_valor.filas_validas(p, h), h
-                ).items()
-            }
-            for h in backtest_valor.HORIZONTES
-        } | {"calibrado_hasta": str(p["fecha"].max().date())}
+        cambios["tendencia_valor"] = proponer_valor(datos.valores, config)
     if "M5" in propuestas:
-        modelo = construir_modelo(
+        cambios["rivales"] = proponer_rivales(datos.resueltas, datos.modelo, config)
+    return revisiones, {k: v for k, v in cambios.items() if v}
+
+
+def proponer_valor(valores: pd.DataFrame, config: dict) -> dict:
+    """Los pesos nuevos de M3. La revisión solo mira los de 7 días: los de 1 día entran
+    si en los días nuevos no empeoran y ninguno cambia de golpe."""
+    cfg, umbral = config["tendencia_valor"], config["recalibracion"]
+    desde = pd.Timestamp(_fecha(cfg["calibrado_hasta"]))
+    p = backtest_valor.panel(valores, config["features"]["dias_volatilidad"])
+    cambios: dict = {}
+    for h in backtest_valor.HORIZONTES:
+        actuales = cfg[f"pesos_{h}d"]
+        nuevos = backtest_valor.ajustar(backtest_valor.filas_validas(p, h), h)
+        if _bruscos(actuales, nuevos, umbral["cambio_brusco"]):
+            continue
+        comparacion = backtest_valor.validar_desde(p, h, actuales, desde)
+        if (
+            comparacion is None
+            or comparacion[1].error_medio > comparacion[0].error_medio
+        ):
+            continue
+        cambios[f"pesos_{h}d"] = {k: round(v, 4) for k, v in nuevos.items()}
+    if "pesos_7d" not in cambios:
+        return {}
+    return cambios | {"calibrado_hasta": str(p["fecha"].max().date())}
+
+
+def proponer_rivales(ofertas: list[dict], modelo: ModeloRivales, config: dict) -> dict:
+    """El `q_base` nuevo de M5: solo cambia en las franjas que se apartan del modelo, y
+    con las mismas ofertas nuevas que lo demuestran (las viejas lo diluirían)."""
+    nuevas = _ofertas_nuevas(ofertas, config)
+    franjas = backtest_rivales.calibrar(nuevas, modelo, config)
+    q_base = []
+    for f in franjas:
+        cambia = _desviada(f) and f.ofertas >= backtest_rivales.MIN_OFERTAS
+        q_base.append(round(f.q_base_nuevo if cambia else f.q_base_actual, 4))
+        if cambia and _brusco(
+            f.q_base_actual, f.q_base_nuevo, config["recalibracion"]["cambio_brusco"]
+        ):
+            return {}
+    if q_base == [round(f.q_base_actual, 4) for f in franjas]:
+        return {}
+    ultima = max(dia_madrid(o["fecha_cierre"]) for o in nuevas)
+    return {"q_base": q_base, "calibrado_hasta": str(ultima)}
+
+
+@dataclass(frozen=True, slots=True)
+class _Datos:
+    valores: pd.DataFrame
+    resueltas: list[dict]
+    modelo: ModeloRivales
+    puntos: dict
+
+
+def _leer(bd, config: dict, ahora: datetime) -> _Datos:
+    return _Datos(
+        pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"]),
+        backtest_rivales.resueltas_desde_bd(bd, ahora),
+        construir_modelo(
             cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
-        )
-        resueltas = backtest_rivales.resueltas_desde_bd(bd, ahora)
-        franjas = backtest_rivales.calibrar(resueltas, modelo, config)
-        cambios["rivales"] = {
-            "q_base": [round(f.q_base_nuevo, 3) for f in franjas],
-            "calibrado_hasta": str(
-                max(dia_madrid(o["fecha_cierre"]) for o in resueltas)
-            ),
-        }
-    return revisiones, cambios
+        ),
+        backtest_puntos.comparar(lambda c: cargar_datos(bd, c), config, ahora),
+    )
+
+
+def _revisar(datos: _Datos, config: dict, ahora: datetime) -> list[Revision]:
+    return [
+        revisar_valor(datos.valores, config, dia_madrid(ahora)),
+        revisar_rivales(datos.resueltas, datos.modelo, config),
+        revisar_puntos(datos.puntos, config),
+    ]
 
 
 def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
     """Las tres revisiones con lo que hay en la BD (sin red)."""
-    modelo = construir_modelo(
-        cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
-    )
-    hoy = dia_madrid(ahora)
-    valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
-    resueltas = backtest_rivales.resueltas_desde_bd(bd, ahora)
-    puntos = backtest_puntos.comparar(lambda c: cargar_datos(bd, c), config, ahora)
-    return [
-        revisar_valor(valores, config, hoy),
-        revisar_rivales(resueltas, modelo, config),
-        revisar_puntos(puntos, config),
-    ]
+    return _revisar(_leer(bd, config, ahora), config, ahora)
