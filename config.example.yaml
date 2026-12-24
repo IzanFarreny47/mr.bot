@@ -212,7 +212,8 @@ disponibilidad:                # M1 (logic/availability.py)
   # Un lesionado con fecha de vuelta («Baja hasta enero»), en las jornadas siguientes a la
   # próxima: qué parte de lo que jugaría sano. Medido el 2026-12-24 (oct-dic, 496 casos): a
   # más de 3 semanas de volver, casi nada; en las 3 anteriores, el 40 %; pasada la fecha,
-  # como uno sano (y no 0 para todo el horizonte, como antes).
+  # como uno sano (y no 0 para todo el horizonte, como antes). Si ya ha pasado todo el plazo
+  # y sigue de baja, `cerca` en todas (86 casos: jugaron muchos menos de los previstos).
   vuelta_lesion: {dias_cerca: 21, lejos: 0.05, cerca: 0.4, jornada_siguiente: 0.55}
   confianza_sin_fuente: 0.7    # multiplica la confianza sin datos externos recientes
   dias_validez_fuente: 2       # días máximos de antigüedad de los datos externos

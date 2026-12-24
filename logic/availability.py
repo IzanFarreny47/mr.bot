@@ -17,7 +17,7 @@ from core.tiempo import dia_madrid
 from logic.features import Features, FeaturesJugador, PartidoFuturo
 from logic.formato import pct
 from logic.tipos import Factor, principales
-from logic.vueltas import fecha_vuelta, jornada_de_baja
+from logic.vueltas import fecha_vuelta, jornada_de_baja, vuelta_vencida
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
 _P_MINIMA = 0.02  # para el logit: ni 0 ni 1 rotundos
@@ -64,7 +64,7 @@ def _parte_de_sano(
     cuándo dice la fuente que vuelve. 0 si no lo dice (como hasta ahora)."""
     v = cfg["vuelta_lesion"]
     vuelta = fecha_vuelta(j.vuelta_externa, hoy, j.desde_externa)
-    if vuelta is not None and vuelta < hoy:
+    if vuelta_vencida(j.vuelta_externa, hoy, j.desde_externa):
         return v["cerca"]  # ya tenía que haber vuelto y sigue de baja
     if vuelta is not None and partido.inicio is not None:
         dias = (dia_madrid(partido.inicio) - vuelta).days

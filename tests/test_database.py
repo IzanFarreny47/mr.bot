@@ -341,6 +341,12 @@ def test_el_valor_de_ayer_solo_rellena_el_hueco(bd):
     assert (hoy - dia, 121) in bd.historico_valor(j.jugador_id, 9, hoy)
 
 
+def test_sin_valor_de_ayer_no_se_inventa(bd):
+    j = _parsear_catalogo(datos("lista_jugadores.json"))[0]
+    bd.guardar_valores_catalogo([dataclasses.replace(j, valor_anterior=None)], T0)
+    assert contar(bd, "valores_historicos") == 1
+
+
 def test_guardar_ficha_guarda_valores_puntos_y_marca_la_lectura(bd):
     ficha = _parsear_jugador(datos("ficha_jugador.json"))
     bd.guardar_ficha(ficha, T0)

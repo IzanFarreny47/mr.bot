@@ -13,6 +13,7 @@ from tests.test_tareas import NotifierFalso
 
 AHORA = datetime(2026, 12, 24, 13, tzinfo=UTC)
 RESUMEN = SimpleNamespace(
+    rivales_ilegibles=0,
     mercado=20,
     plantillas=8,
     fichas=60,

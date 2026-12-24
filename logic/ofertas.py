@@ -28,6 +28,7 @@ from logic.valuation import (
     jornadas_que_cuentan,
     perdida_ep,
     valor_para_mi,
+    valor_si_se_queda,
 )
 
 ACEPTAR = "aceptar"
@@ -106,9 +107,8 @@ def _evaluar(
     else:
         cuentan = jornadas_que_cuentan(features, config)
         ks = list(cuentan or range(config["horizonte_jornadas"]))
-        valor_justo = valor_para_mi(
-            perfil, mi_plantilla, precio, config, cuentan
-        ).valor_justo
+        val = valor_para_mi(perfil, mi_plantilla, precio, config, cuentan)
+        valor_justo = valor_si_se_queda(perfil, val, config)
 
     # Un jugador a cambio no es dinero líquido: vale algo menos que su valor.
     trueque = sum(

@@ -68,6 +68,7 @@ class ResumenRecogida:
     sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
     fuentes_caidas: tuple[str, ...] = ()
     ofertas: int = 0  # ofertas recibidas leídas
+    rivales_ilegibles: int = 0  # plantillas de rivales que no se han podido leer
     reinicio: bool = False  # los puntos de todos han bajado: época nueva (core/epocas)
 
 
@@ -308,6 +309,7 @@ def recoger(
         estadisticas_pendientes=len(pares) - estadisticas,
         ofertas=ofertas_recibidas,
         reinicio=reinicio,
+        rivales_ilegibles=ilegibles,
         **externo,
     )
 

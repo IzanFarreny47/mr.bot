@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -548,3 +549,13 @@ def test_sin_ofertas_ni_rivales_no_recomienda_nada():
     r = correr()
     assert r.recomendaciones == ()
     assert r.inputs["recibidas"] == [] and r.inputs["sugerencias"] == []
+
+
+def test_quien_baja_se_valora_igual_en_una_oferta_que_al_venderlo():
+    """D2 decía «véndelo ya» y D5 «rechaza la oferta» del mismo jugador."""
+    mis = [replace(p, delta_7d=-200_000) if p.jugador_id == 18 else p for p in MIS]
+    cfg = deepcopy(CONFIG)
+    antes = correr([oferta()], mis=mis, config=cfg).recibidas[0].detalle["valor_justo"]
+    cfg["venta"]["factor_bajada"] = 2.0
+    ahora = correr([oferta()], mis=mis, config=cfg).recibidas[0].detalle["valor_justo"]
+    assert ahora == antes - 200_000

@@ -11,7 +11,12 @@ from logic.expected_points import predecir as predecir_puntos
 from logic.features import PartidoFuturo, _proximos, _sancion_despues, cargar_datos
 from logic.risk import _lesion
 from logic.valuation import ep_marginal
-from logic.vueltas import fecha_vuelta, jornada_de_baja, partidos_de_sancion
+from logic.vueltas import (
+    fecha_vuelta,
+    jornada_de_baja,
+    partidos_de_sancion,
+    vuelta_vencida,
+)
 from tests.builders import (
     CONFIG_MODELOS,
     contexto,
@@ -64,6 +69,8 @@ def test_fecha_de_vuelta(texto, esperada):
         ("Baja hasta enero", "Desde 25/12 (364 días)", date(2026, 1, 1)),
         ("Baja hasta finales de diciembre", "Desde 21/12", date(2026, 12, 25)),
         ("Baja hasta septiembre", None, date(2027, 9, 1)),
+        # El mes en que se lesionó: el del año que viene.
+        ("Baja hasta mayo", "Desde 15/05 (223 días)", date(2027, 5, 1)),
         ("Baja hasta septiembre", "Desde 31/02", date(2027, 9, 1)),
     ],
 )
@@ -209,3 +216,31 @@ def test_una_sancion_no_es_un_riesgo_de_lesion():
     assert _lesion(j, disp) == 0.1
     herido = dataclasses.replace(j, estado_externo="lesion")
     assert _lesion(herido, predecir(herido, contexto([j]), CONFIG_MODELOS)) == 1
+
+
+@pytest.mark.parametrize(
+    ("texto", "hoy", "vencida"),
+    [
+        ("Baja hasta enero", date(2027, 1, 2), False),  # queda casi todo el mes
+        ("Baja hasta enero", date(2027, 2, 1), True),
+        ("Baja hasta principios de enero", date(2027, 1, 10), False),
+        ("Baja hasta principios de enero", date(2027, 1, 11), True),
+        ("Baja hasta finales de diciembre", date(2027, 1, 1), True),
+        ("Duda para la jornada 18", date(2027, 1, 2), False),
+        (None, date(2027, 1, 2), False),
+    ],
+)
+def test_cuando_ya_tenia_que_haber_vuelto(texto, hoy, vencida):
+    assert vuelta_vencida(texto, hoy, "Desde 15/12 (9 días)") is vencida
+
+
+def test_el_dos_de_enero_hasta_enero_no_es_un_retraso():
+    j = features_jugador(
+        estado_externo="lesion",
+        vuelta_externa="Baja hasta enero",
+        desde_externa="Desde 01/11 (62 días)",
+    )
+    partido = PartidoFuturo(1, 20, 2, None, datetime(2027, 1, 17, 19, tzinfo=UTC))
+    assert _parte_de_sano(j, partido, date(2027, 1, 2), CFG) == 1.0
+    partido = PartidoFuturo(1, 23, 2, None, datetime(2027, 2, 7, 19, tzinfo=UTC))
+    assert _parte_de_sano(j, partido, date(2027, 2, 2), CFG) == 0.4

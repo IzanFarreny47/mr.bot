@@ -345,6 +345,18 @@ def cambio_esperado(delta_7d: float, config: dict) -> int:
     return round(delta_7d * pesos.get(clave, 1.0))
 
 
+def valor_si_se_queda(
+    jugador: PerfilJugador, valoracion: Valoracion, config: dict
+) -> int:
+    """El `valor_justo` de uno mío al decidir si se vende (D2, D5). Quien baja sigue
+    bajando: en las jornadas en que se cuentan sus puntos pierde más que en los 7 días
+    de la predicción (`venta.factor_bajada`), sin pasar del valor mínimo de Mister."""
+    baja_7d = min(0, valoracion.valor_financiero - jugador.valor)
+    suelo = config["tendencia_valor"].get("valor_minimo", 0) - jugador.valor
+    baja = max(round(config["venta"]["factor_bajada"] * baja_7d), min(suelo, baja_7d))
+    return valoracion.valor_justo + baja - baja_7d
+
+
 def valor_para_mi(
     jugador: PerfilJugador,
     mi_plantilla: list[PerfilJugador],

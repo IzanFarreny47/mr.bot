@@ -298,6 +298,7 @@ class MisterClient:
     def get_todos_los_jugadores(self) -> list[JugadorCatalogo]:
         """Catálogo completo de LaLiga en Mister, paginando de 50 en 50."""
         jugadores: list[JugadorCatalogo] = []
+        malos: list[tuple[Any, Exception]] = []
         for pagina in range(MAX_PAGINAS_CATALOGO):
             datos = self._pedir_json(
                 "/ajax/sw/players", _filtros_listado(pagina * JUGADORES_POR_PAGINA)
@@ -306,8 +307,11 @@ class MisterClient:
             # omitido todos (sin valor).
             # (Si la respuesta no trae "players", que lo diga el contrato.)
             if isinstance(datos, dict) and datos.get("players") == []:
+                _comprobar_ilegibles(malos, len(jugadores))
                 return jugadores
-            nuevos = _con_contrato("listado de jugadores", _parsear_catalogo, datos)
+            nuevos = _con_contrato(
+                "listado de jugadores", lambda d: _parsear_catalogo(d, malos), datos
+            )
             jugadores.extend(nuevos)
         raise ContratoRoto(
             "listado de jugadores", f"más de {MAX_PAGINAS_CATALOGO} páginas"
@@ -703,7 +707,7 @@ def _parsear_jugador_catalogo(p: dict) -> JugadorCatalogo:
         posicion=_posicion(p["position"]),
         equipo_id=int(p["id_team"]),
         valor=_euros(p["value"]),
-        valor_anterior=_euros(p.get("prev_value") or p["value"]),
+        valor_anterior=_euros(p["prev_value"]) if p.get("prev_value") else None,
         puntos=int(p["points"]),
         media=_media(p["avg"]),
         estado=p["status"],
@@ -713,21 +717,31 @@ def _parsear_jugador_catalogo(p: dict) -> JugadorCatalogo:
     )
 
 
-def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
-    """Un jugador ilegible se omite: pasó el 13-dic, uno sin valor tumbaba toda la
-    recogida. Si son muchos, lo que ha cambiado es la respuesta."""
-    jugadores, malos, error = [], [], None
+def _parsear_catalogo(
+    datos: dict, malos: list[tuple[Any, Exception]] | None = None
+) -> list[JugadorCatalogo]:
+    """Una página del listado. Un jugador ilegible se omite y se apunta en `malos`: pasó
+    el 13-dic, uno sin valor tumbaba toda la recogida."""
+    jugadores = []
     for p in datos["players"]:
         try:
             jugadores.append(_parsear_jugador_catalogo(p))
         except _DATO_INESPERADO as e:
-            malos.append(p.get("id") if isinstance(p, dict) else p)
-            error = e
-    if len(malos) > max(1, _MAXIMO_ILEGIBLES * len(datos["players"])):
-        raise error
-    if malos:
-        log.warning("Jugadores ilegibles en el listado, se omiten: %s", malos)
+            jid = p.get("id") if isinstance(p, dict) else p
+            log.warning("Jugador %s ilegible en el listado, se omite: %r", jid, e)
+            if malos is not None:
+                malos.append((jid, e))
     return jugadores
+
+
+def _comprobar_ilegibles(malos: list[tuple[Any, Exception]], buenos: int) -> None:
+    """Si son muchos del listado entero (no de una página), ha cambiado la respuesta."""
+    if len(malos) > max(1, _MAXIMO_ILEGIBLES * (buenos + len(malos))):
+        e = malos[-1][1]
+        raise ContratoRoto(
+            "listado de jugadores",
+            f"{len(malos)} jugadores ilegibles: {type(e).__name__}: {e}",
+        ) from e
 
 
 def _parsear_traspaso(t: dict) -> Traspaso:

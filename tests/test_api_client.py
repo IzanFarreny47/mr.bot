@@ -880,18 +880,26 @@ def test_catalogo_con_un_jugador_sin_valor_no_falla():
     contenido["players"][1]["prev_value"] = None
     jugadores = _parsear_catalogo(contenido)
     assert len(jugadores) == len(contenido["players"]) - 1
-    assert jugadores[0].valor_anterior == jugadores[0].valor
+    assert jugadores[0].valor_anterior is None  # no se inventa
 
 
-def test_catalogo_un_jugador_ilegible_se_omite_y_muchos_son_un_cambio():
-    base = datos("lista_jugadores.json")["players"]
-    filas = [copy.deepcopy(base[0]) for _ in range(100)]
-    for campo, fila in zip(("points", "name", "position"), filas, strict=False):
-        del fila[campo]
-    assert len(_parsear_catalogo({"players": filas})) == 97
-    del filas[3]["points"]
-    with pytest.raises(KeyError):
-        _parsear_catalogo({"players": filas})
+@pytest.mark.parametrize(("rotos", "falla"), [(2, False), (6, True)])
+def test_los_ilegibles_se_cuentan_en_todo_el_listado(monkeypatch, rotos, falla):
+    """Dos en una página de 50 no son un cambio de la respuesta; muchos, sí."""
+    base = datos("lista_jugadores.json")["players"][0]
+    filas = [{**base, "id": n} for n in range(150)]
+    for fila in filas[:rotos]:
+        fila["value"] = None
+    paginas = iter([filas[:50], filas[50:100], filas[100:], []])
+    cliente = object.__new__(MisterClient)
+    monkeypatch.setattr(
+        cliente, "_pedir_json", lambda *a, **k: {"players": next(paginas)}
+    )
+    if falla:
+        with pytest.raises(ContratoRoto, match="6 jugadores ilegibles"):
+            cliente.get_todos_los_jugadores()
+    else:
+        assert len(cliente.get_todos_los_jugadores()) == 148
 
 
 def test_en_una_plantilla_un_valor_vacio_es_el_de_ayer():

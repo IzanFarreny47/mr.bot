@@ -69,12 +69,14 @@ _FALLO_DESDE = "fallo:mister"  # desde cuándo falla (en `avisos_enviados`)
 _FALLOS_SEGUIDOS = timedelta(hours=1)  # más separados, no es la misma caída
 ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
 ORDEN_SUBIDA = "copia fuera del equipo"
+ORDEN_RIVALES = "plantillas de rivales"
 SIN_MISTER = {"semanal", "copia", "recordatorio"}  # tareas que no piden nada a Mister
 _CON_INFORME = {"informe", "prejornada", "prejornada_cambios"}  # mandan el informe
 _CUBRE_UN_INFORME = {"vigilar", "prejornada", "prejornada_cambios"}
 # El planificador del sistema pasa cada 15 min, unos segundos antes o después: sin
 # margen, un reintento a los 15 se hacía a los 30.
 _MARGEN_REINTENTO = timedelta(minutes=2)
+_MARGEN_PARTIDO = timedelta(minutes=30)
 # Si una vuelta del servicio falla fuera de las tareas (config, BD), se espera esto.
 _ESPERA_TRAS_FALLO_S = 15 * 60
 
@@ -218,11 +220,23 @@ class Entorno:
 def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogida:
     """`recoger` con su fila en `ejecuciones` (ok, incompleta o error)."""
     cliente = e.cliente()
-    inicio = e.bd.iniciar_ejecucion(tipo, e.ahora())
+    empezo = e.ahora()
+    inicio = e.bd.iniciar_ejecucion(tipo, empezo)
     estado, error = "error", None
     try:
         resumen = recoger(cliente, e.bd, e.config, ligero=ligero)
         estado = "ok" if resumen.completo else "incompleta"
+        if e.ahora() - empezo > _RECOGIDA_CORTADA:
+            estado = "cortada"  # no vale como buena: mezcla datos de dos ratos
+        ilegibles = resumen.rivales_ilegibles
+        texto = (
+            f"No se puede leer la plantilla de {ilegibles} rivales: se usa la última "
+            "que se leyó, así que sus cláusulas pueden no ser las de hoy"
+        )
+        # Un aviso mientras dure, aunque cambie cuántos son.
+        avisar_error(
+            e.notifier, e.bd, ORDEN_RIVALES, texto if ilegibles else None, "ilegibles"
+        )
         return resumen
     except BaseException as ex:
         error = f"{type(ex).__name__}: {ex}"
@@ -242,6 +256,8 @@ _RECOGIDA_CORTADA = timedelta(minutes=30)
 
 
 def _ya_recogido(tarea: Tarea, e: Entorno) -> bool:
+    if tarea.clave.startswith("manual:"):
+        return False  # quien la pide quiere los datos de ahora
     fin = e.bd.ultima_recogida_buena(tarea.tipo)
     return fin is not None and fin >= max(tarea.momento, e.ahora() - _RECOGIDA_VALE)
 
@@ -626,10 +642,21 @@ def hacer_pendientes(
     informe_hecho = False
     # El informe, el primero y vigilar, la última: si en esta vuelta sale un informe, ya
     # lo dice todo (al encender por la mañana salían dos mensajes seguidos).
+    # Con el partido encima no hay tiempo para la recogida larga del informe: antes, lo
+    # que tiene que llegar antes de que empiece.
     for tarea in sorted(
-        tareas, key=lambda t: (t.tipo != "informe", t.tipo == "vigilar")
+        tareas,
+        key=lambda t: (
+            not (t.jornada_id and t.caduca - ahora < _MARGEN_PARTIDO),
+            t.tipo != "informe",
+            t.tipo == "vigilar",
+        ),
     ):
-        if no_antes.get(tarea.clave, ahora) > ahora + _MARGEN_REINTENTO:
+        cubierta = tarea.tipo in _CUBRE_UN_INFORME and informe_hecho
+        if (
+            not cubierta
+            and no_antes.get(tarea.clave, ahora) > ahora + _MARGEN_REINTENTO
+        ):
             continue
         if tarea.caduca <= e.ahora():
             continue  # las anteriores han tardado y ya no sirve
@@ -640,7 +667,7 @@ def hacer_pendientes(
             and previa not in hechas
         ):
             continue  # la prejornada aún no ha salido: el repaso, a la próxima vuelta
-        if tarea.tipo in _CUBRE_UN_INFORME and informe_hecho:
+        if cubierta:
             estado = "cubierta"  # el informe recién mandado ya lo dice todo
         else:
             try:

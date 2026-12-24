@@ -754,7 +754,11 @@ class BaseDatos:
                 "DO UPDATE SET valor = excluded.valor, leido_en = excluded.leido_en "
                 "WHERE valores_historicos.fuente = 'anterior' "
                 "AND valores_historicos.valor != excluded.valor",
-                [(j.jugador_id, ayer, j.valor_anterior, ts) for j in catalogo],
+                [
+                    (j.jugador_id, ayer, j.valor_anterior, ts)
+                    for j in catalogo
+                    if j.valor_anterior is not None
+                ],
             )
 
     def guardar_ficha(self, detalle: JugadorDetalle, leido_en: datetime) -> None:

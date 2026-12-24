@@ -11,6 +11,8 @@ _MESES = (
     "diciembre"
 ).split()
 _DIA = {"principios": 5, "mediados": 15, "mediadios": 15, "finales": 25}
+_HASTA_DIA = {"principios": 10, "mediados": 20, "mediadios": 20}
+_ATRASO = timedelta(days=60)  # más que esto no es un retraso: es el año que viene
 _HASTA = re.compile(
     rf"(?:({'|'.join(_DIA)}) de )?({'|'.join(_MESES)})"
     r"(?:\s*-\s*\w+)?(?: (?:de )?(\d{4}))?"
@@ -50,7 +52,27 @@ def fecha_vuelta(texto: str | None, hoy: date, desde: str | None = None) -> date
     inicio = fecha_desde(desde, hoy)
     if inicio is None:  # sin saberlo, lo más que puede llevar atrasada es un mes
         inicio = (hoy.replace(day=1) - timedelta(days=1)).replace(day=1)
-    return date(inicio.year + (mes < inicio.month), mes, dia)
+    año = inicio.year + (mes < inicio.month)
+    # Lesionado en mayo «hasta mayo», leído en diciembre: es el mayo que viene.
+    if mes == inicio.month and hoy - _limite(m[1], date(año, mes, dia)) > _ATRASO:
+        año += 1
+    return date(año, mes, dia)
+
+
+def _limite(parte: str | None, vuelta: date) -> date:
+    """El último día que cabe en el texto: «principios de enero» llega hasta el 10;
+    «enero», hasta el 31."""
+    if parte in _HASTA_DIA:
+        return vuelta.replace(day=_HASTA_DIA[parte])
+    return (vuelta.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(1)
+
+
+def vuelta_vencida(texto: str | None, hoy: date, desde: str | None = None) -> bool:
+    """Si ya tenía que haber vuelto: ha pasado todo el plazo que dice el texto (el 2 de
+    enero, a «hasta enero» le queda casi un mes)."""
+    vuelta = fecha_vuelta(texto, hoy, desde)
+    m = _HASTA.search((texto or "").lower())
+    return vuelta is not None and hoy > _limite(m[1], vuelta)
 
 
 def partidos_de_sancion(detalle: str | None) -> int:
