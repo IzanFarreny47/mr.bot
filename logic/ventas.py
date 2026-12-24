@@ -187,6 +187,15 @@ def _detectar(
     return señales
 
 
+def _por_importancia(
+    señales: list[tuple[str, Factor]], clasificacion: str
+) -> list[tuple[str, Factor]]:
+    """Delante, la señal que decide: el informe solo enseña la primera. A quien solo se
+    pone en el mercado lo pone ahí ser prescindible, no que baje un poco."""
+    primera = "prescindible" if clasificacion == EN_MERCADO else None
+    return sorted(señales, key=lambda s: s[0] != primera)
+
+
 def _evaluar(
     perfil: PerfilJugador,
     mi_plantilla: list[PerfilJugador],
@@ -250,7 +259,7 @@ def _evaluar(
         ya_en_mercado=ya_en_mercado,
         cuando=cuando,
         confianza=perfil.confianza,
-        factores=tuple(f for _, f in señales),
+        factores=tuple(f for _, f in _por_importancia(señales, clasificacion)),
         motivo=motivo,
     )
 

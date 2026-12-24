@@ -12,7 +12,7 @@ como argumento.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from core.tiempo import dia_madrid
@@ -47,6 +47,7 @@ from logic.optimizer import (
 )
 from logic.perfil import estilo
 from logic.plan import PlanDia, plan_inicial
+from logic.radar import radar
 from logic.risk import PrediccionRiesgo
 from logic.rivals import ModeloRivales, construir_modelo, resumen_modelo
 from logic.rules import datos_frescos, validar_once, validar_plan
@@ -77,6 +78,8 @@ class ResultadoMotor:
     # Lo esencial usado para decidir, listo para guardar (JSON) y para mostrar.
     inputs: dict
     planes_venta: tuple[PlanVenta, ...] = ()  # solo si se pidió "vender para X"
+    # id → nombre, para mostrar. Aparte de `inputs`, que se guarda: sin nombres.
+    managers: dict[int, str] = field(default_factory=dict)
 
 
 def _sin_recomendar(fecha_corte: datetime, alerta: str) -> ResultadoMotor:
@@ -649,6 +652,9 @@ def _ejecutar_motor(
     inputs["capitanes"] = capitanes_que_faltan(
         situacion, list(perfiles.values()), hoy, perfil, config
     )
+    inputs["radar"] = radar(
+        situacion, list(perfiles.values()), rivales_perfiles, config
+    )
     planes: tuple[PlanVenta, ...] = ()
     if objetivo_venta is not None:
         planes = tuple(
@@ -663,4 +669,5 @@ def _ejecutar_motor(
         recomendaciones=(alineacion, *recomendaciones),
         inputs=inputs,
         planes_venta=planes,
+        managers={m["id"]: m["nombre"] for m in situacion.liga.managers},
     )

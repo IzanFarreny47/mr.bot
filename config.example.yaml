@@ -127,6 +127,7 @@ riesgo:                        # M4 (logic/risk.py)
 
 mercado:
   margen_seguridad: 0.08
+  casi: 0.9                    # 🛒 Mercado enseña las que se quedan a menos de esto de compensar (puja máxima / salida)
   aviso_saldo_parado: 8000000  # con más dinero que este sin usar tras lo recomendado, se dice
   reserva_minima: 2000000
   max_exposicion_jugador: 0.25
@@ -367,6 +368,7 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   vigilar: ["13:00", "17:15", "21:00"]  # recogida ligera; solo avisa si hay algo urgente nuevo (17:15: tras el mercado)
   informe_semanal_dia: 0              # 📈 resumen de la semana: 0 = lunes ... 6 = domingo
   informe_semanal_hora: "09:00"
+  recordatorio: null                  # p. ej. "16:00": un aviso sin sonido con las pujas que cierran en el siguiente mercado (⚙️ Avisos)
   copia_diaria: "03:00"               # copia de seguridad de la BD (antes del mercado de las 05:00)
   informe_semanal_dias_evaluacion: 14 # recomendaciones que resume (las de 7 días aún no tienen el valor a 7 días)
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
@@ -380,5 +382,7 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
 
 notificaciones:
   silencio_nocturno: ["00:00", "08:00"]   # los informes llegan sin sonido; los urgentes, siempre con sonido
+  repetida_tras_dias: 3                  # una venta ya dicha estos días (de los últimos 7) pasa a un plegable del informe
+  callar_venta_dias: 14                  # cuánto dura "🔕 No me lo repitas" (menú, 🏷️ Ventas)
   max_pujas: 5                           # pujas que salen en el informe de Telegram
   silenciar_hasta: null                  # lo pone ⚙️ Ajustes del menú: hasta entonces (o "siempre") todo llega sin sonido, también lo urgente

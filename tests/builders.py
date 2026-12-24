@@ -91,6 +91,12 @@ _VALORES_1 = [
 
 CONFIG_MODELOS = {
     "horizonte_jornadas": 4,
+    "notificaciones": {
+        "silencio_nocturno": ["00:00", "08:00"],
+        "max_pujas": 5,
+        "repetida_tras_dias": 3,
+        "callar_venta_dias": 14,
+    },
     "descuento_jornadas": 0.85,
     "liga": {
         "dinero_por_punto": 100_000,

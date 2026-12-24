@@ -40,7 +40,7 @@ def _faltan(candidatos, config=CFG, mis=None, **cambios):
 def test_un_barato_que_puntua_mucho_mejora_al_capitan():
     # Mi capitán: 6 pts x2 (+6). El barato: 6 pts x3 (+12), y además entra en el once.
     (c,) = _faltan([perfil(50, "DEL", 6.0, 3_000_000)])
-    assert (c["jugador_id"], c["extra_capitan"], c["dueno"]) == (50, 12.0, None)
+    assert (c["jugador_id"], c["extra_capitan"], c["dueno_id"]) == (50, 12.0, None)
     assert c["mejora"] >= 6
 
 
@@ -82,12 +82,12 @@ def test_dice_de_quien_es_y_como_se_consigue():
         liga=liga(rivales={5: [suyo]}, activos=(5,)),
         mercado=(oferta_mercado(51),),
     )
-    assert (de_rival["dueno"], de_rival["clausula"], de_rival["protegido"]) == (
-        "M5",
+    assert (de_rival["dueno_id"], de_rival["clausula"], de_rival["protegido"]) == (
+        5,
         4_500_000,
         True,
     )
-    assert (en_mercado["dueno"], en_mercado["precio_salida"]) == (None, 3_000_000)
+    assert (en_mercado["dueno_id"], en_mercado["precio_salida"]) == (None, 3_000_000)
 
 
 # --- El dinero: pujas y clausulazos juntos ---------------------------------------

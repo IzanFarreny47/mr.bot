@@ -69,7 +69,7 @@ ORDEN_CAIDO = "mister sin contestar"  # horas sin poder leer nada
 _FALLO_DESDE = "fallo:mister"  # desde cuándo falla (en `avisos_enviados`)
 ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
 ORDEN_SUBIDA = "copia fuera del equipo"
-SIN_MISTER = {"semanal", "copia"}  # tareas que no piden nada a Mister
+SIN_MISTER = {"semanal", "copia", "recordatorio"}  # tareas que no piden nada a Mister
 _CON_INFORME = {"informe", "prejornada", "prejornada_cambios"}  # mandan el informe
 # Si una vuelta del servicio falla fuera de las tareas (config, BD), se espera esto.
 _ESPERA_TRAS_FALLO_S = 15 * 60
@@ -125,7 +125,16 @@ def enviar_telegram(
     avisos = mensajes.avisos(resultado)
     urgente = urgente or any(a.urgente and notifier.es_nuevo(bd, a) for a in avisos)
     try:
-        texto = mensajes.informe(resultado, config, titulo, nuevo)
+        texto = mensajes.informe(
+            resultado,
+            config,
+            titulo,
+            nuevo,
+            repetidas=bd.ventas_repetidas(
+                resultado.fecha_corte, config["notificaciones"]["repetida_tras_dias"]
+            ),
+            calladas=bd.ventas_calladas(resultado.fecha_corte),
+        )
         notifier.enviar(texto, urgente=urgente)
     except ErrorTelegram as e:
         if not e.enviados:
@@ -377,6 +386,17 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     return "enviado"
 
 
+def _recordatorio(tarea: Tarea, e: Entorno) -> str:
+    """Las pujas que cierran en el próximo mercado, sin sonido. Con los datos que haya:
+    no pide nada a Mister."""
+    resultado = recomendar(e.config, e.bd, e.ahora(), guardar=False)
+    texto = mensajes.recordatorio(resultado, tarea.caduca, e.config)
+    if texto is None:
+        return "sin_novedad"
+    e.notifier.enviar(texto, urgente=False)
+    return "enviado"
+
+
 def texto_semanal(
     bd: BaseDatos,
     config: dict,
@@ -433,6 +453,7 @@ _TAREAS: dict[str, Callable[[Tarea, Entorno], str]] = {
     "prejornada": _prejornada,
     "prejornada_cambios": _prejornada_cambios,
     "semanal": _semanal,
+    "recordatorio": _recordatorio,
     "copia": _copia,
 }
 

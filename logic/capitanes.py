@@ -22,8 +22,7 @@ def _extra(p: PerfilJugador, k: int, config: dict) -> float:
 
 def _donde(
     jid: int, situacion: Situacion
-) -> tuple[str | None, dict]:  # (dueño o None, cómo se consigue)
-    nombres = {m["id"]: m["nombre"] for m in situacion.liga.managers}
+) -> tuple[int | None, dict]:  # (id del dueño o None, cómo se consigue)
     for manager_id, jugadores in situacion.liga.jugadores_rivales.items():
         for j in jugadores:
             if j["jugador_id"] == jid:
@@ -31,7 +30,7 @@ def _donde(
                     j["protegido_hasta"] > situacion.fecha_corte
                 )
                 como = {"clausula": j.get("clausula") or None, "protegido": protegido}
-                return nombres.get(manager_id, "otro manager"), como
+                return manager_id, como
     for o in situacion.mercado:
         if o["jugador_id"] == jid:
             cierre = o.get("fecha_cierre")
@@ -94,7 +93,7 @@ def capitanes_que_faltan(
                 "valor": p.valor,
                 "extra_capitan": round(extra, 1),
                 "mejora": round(mejora, 1),
-                "dueno": dueno,
+                "dueno_id": dueno,
                 **como,
             }
         )

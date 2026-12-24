@@ -281,6 +281,7 @@ def test_el_semanal_dice_como_voy_y_como_han_ido_las_recomendaciones():
     evaluacion = {
         "puja": {
             "total": 12,
+            "jugadores": 4,
             "con_valor_7d": 5,
             "delta_7d_medio": -51_000,
             "seguidas": 1,
@@ -293,7 +294,8 @@ def test_el_semanal_dice_como_voy_y_como_han_ido_las_recomendaciones():
     assert texto.startswith("📈 <b>SEMANA · LUN 09/11</b>")
     assert "🏆 3.º · 574 pts (+34 esta semana) · líder a 12" in texto
     assert "💼 Patrimonio 42M (+1,5M)" in texto
-    assert "<b>Pujas</b> 12 · seguiste 1/9 · ganabas 8/9 · valor a 7 días -51k" in texto
+    assert "<b>Pujas</b> 4 jugadores (12 avisos) · seguiste 1/9 · ganabas 8/9" in texto
+    assert "valor a 7 días -51k" in texto
     # Sin datos de hace una semana ni recomendaciones, no se rompe.
     vacio = mensajes.semanal(hoy, None, {}, dt(2026, 11, 9, 8, tzinfo=UTC), 14)
     assert "Aún no hay recomendaciones con resultado" in vacio

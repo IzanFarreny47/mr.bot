@@ -450,6 +450,15 @@ CREATE TABLE catalogo_cambios (
 ) WITHOUT ROWID
 """
 
+# Jugadores que el usuario no quiere que se le vuelva a decir que venda (botón "No me lo
+# repitas" del menú), hasta cuándo.
+_MIGRACION_15 = """
+CREATE TABLE ventas_calladas (
+    jugador_id INTEGER PRIMARY KEY,
+    hasta TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -465,6 +474,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_12,
     _MIGRACION_13,
     _MIGRACION_14,
+    _MIGRACION_15,
 ]
 
 # De los estados del catálogo de Mister solo se ha visto "injury"; los demás son los
@@ -2213,6 +2223,37 @@ class BaseDatos:
         return None if inicio is None else datetime.fromisoformat(inicio)
 
     # --- Menú de Telegram (core/menu.py) ------------------------------------------
+
+    def ventas_repetidas(self, ahora: datetime, dias: int) -> set[int]:
+        """Jugadores que ya se recomendó vender en `dias` días distintos de la última
+        semana (sin contar hoy): decirlo otra vez arriba no aporta."""
+        hoy = dia_madrid(ahora)
+        filas = self._con.execute(
+            "SELECT jugador_id FROM recomendaciones WHERE tipo = 'venta' "
+            "AND fecha >= ? AND fecha < ? GROUP BY jugador_id "
+            "HAVING COUNT(DISTINCT fecha) >= ?",
+            ((hoy - timedelta(days=7)).isoformat(), hoy.isoformat(), dias),
+        )
+        return {f["jugador_id"] for f in filas}
+
+    def callar_venta(self, jugador_id: int, hasta: datetime | None) -> None:
+        """No recomendar su venta en el informe hasta entonces (None: se quita)."""
+        with self._con:
+            if hasta is None:
+                self._con.execute(
+                    "DELETE FROM ventas_calladas WHERE jugador_id = ?", (jugador_id,)
+                )
+            else:
+                self._con.execute(
+                    "INSERT OR REPLACE INTO ventas_calladas VALUES (?, ?)",
+                    (jugador_id, _iso(hasta)),
+                )
+
+    def ventas_calladas(self, ahora: datetime) -> set[int]:
+        filas = self._con.execute(
+            "SELECT jugador_id FROM ventas_calladas WHERE hasta > ?", (_iso(ahora),)
+        )
+        return {f["jugador_id"] for f in filas}
 
     def buscar_jugadores(self, texto: str, limite: int = 8) -> list[dict]:
         """Jugadores activos cuyo nombre contiene `texto` (sin tildes ni mayúsculas),

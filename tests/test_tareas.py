@@ -84,7 +84,7 @@ class Mundo:
         monkeypatch.setattr(
             tareas.mensajes,
             "informe",
-            lambda r, c, titulo="⚽ MISTER", nuevo=None: titulo,
+            lambda r, c, titulo="⚽ MISTER", nuevo=None, **_: titulo,
         )
         monkeypatch.setattr(
             bd, "guardar_recomendaciones", lambda *a: setattr(self, "guardados", 1)
@@ -590,7 +590,9 @@ def test_el_repaso_dice_que_ha_cambiado_y_calla_si_solo_se_resuelve(mundo, monke
     monkeypatch.setattr(
         tareas.mensajes,
         "informe",
-        lambda r, c, titulo="⚽ MISTER", nuevo=None: nuevos.append(nuevo) or titulo,
+        lambda r, c, titulo="⚽ MISTER", nuevo=None, **_: (
+            nuevos.append(nuevo) or titulo
+        ),
     )
     previa = Tarea("prejornada:7", "prejornada", AHORA, AHORA + timedelta(hours=9), 7)
     repaso = Tarea(

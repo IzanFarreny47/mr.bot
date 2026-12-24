@@ -181,7 +181,7 @@ def test_sin_ofertas_dice_que_hoy_no_se_puja():
     alineacion, *_, mercado = r.recomendaciones
     assert alineacion.tipo == "alineacion"
     assert (mercado.tipo, mercado.accion) == ("mercado", "no_pujar")
-    assert "No hay jugadores" in mercado.detalle["motivo"]
+    assert "No hay nadie" in mercado.detalle["motivo"]
 
 
 def test_recomienda_pujar_por_el_fichable_y_respeta_los_limites():

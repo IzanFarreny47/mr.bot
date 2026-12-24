@@ -341,6 +341,7 @@ def evaluar_oferta(
             )
         else:
             motivo = "No te llega el saldo o el límite por jugador"
+        cierre = oferta.get("fecha_cierre")
         return {
             "jugador_id": perfil.jugador_id,
             "nombre": j.nombre,
@@ -348,6 +349,7 @@ def evaluar_oferta(
             "precio_salida": salida,
             "valor_justo": valoracion.valor_justo,
             "puja_maxima": puja_maxima,
+            "cierra": cierre.isoformat() if cierre else None,
             "motivo": motivo,
         }
     puja, p, beneficio = mejor
@@ -508,6 +510,7 @@ def _contexto(compra: Compra) -> dict:
         "valor_justo": compra.valor_justo,
         "puja_maxima": compra.puja_maxima,
         "beneficio": round(compra.beneficio),
+        "cierra": compra.cierra.isoformat() if compra.cierra else None,
         "motivo": motivo,
     }
 
@@ -773,6 +776,8 @@ def recomendar_compras(
     contexto = [_contexto(c) for c in compras if c.jugador_id not in ids_elegidas]
     contexto += descartadas
     contexto.sort(key=lambda d: d["precio_salida"] - d["valor_justo"])
+    # Todas, para el veredicto de la ficha y la lista de las que casi compensan.
+    valoradas = [c for c in contexto if "puja_maxima" in c]
     contexto = contexto[: cfg["top_n_informe"]]
 
     if not pujas:
@@ -783,7 +788,7 @@ def recomendar_compras(
         elif disponible <= 0:
             motivo = "Sin saldo disponible por encima de la reserva"
         elif not ofertas:
-            motivo = "No hay jugadores de otros managers en el mercado"
+            motivo = "No hay nadie en el mercado"
         elif buenas:
             motivo = "Las compras interesantes no caben en tu saldo o tus plazas"
         else:
@@ -802,6 +807,7 @@ def recomendar_compras(
             for r in pujas
         ],
         "contexto": contexto,
+        "valoradas": valoradas,
         "financiacion": inputs_financiacion if financiado else None,
     }
     return ResultadoCompras(

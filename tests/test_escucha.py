@@ -60,6 +60,7 @@ class TelegramFalso:
 
 class BdFalsa:
     def __init__(self):
+        self.calladas = {}
         self.ejecucion = {
             "tipo": "informe",
             "fin": AHORA,
@@ -90,6 +91,15 @@ class BdFalsa:
 
     def jornadas_todas(self):
         return []
+
+    def callar_venta(self, jid, hasta):
+        if hasta is None:
+            self.calladas.pop(jid)
+        else:
+            self.calladas[jid] = hasta
+
+    def ventas_calladas(self, ahora):
+        return {j for j, hasta in self.calladas.items() if hasta > ahora}
 
     def buscar_jugadores(self, texto):
         todos = [
@@ -315,8 +325,16 @@ def test_vender_para_un_importe():
 
 def test_texto_sin_menu_responde_la_ayuda():
     e, _ = _escucha()
-    e.escrito("hola")
+    e.escrito("ok")
     assert "/menu" in e.notifier.textos()[-1]
+
+
+def test_escribir_un_nombre_sin_pulsar_nada_abre_la_ficha():
+    e, _ = _escucha()
+    e.escrito("pedri")
+    assert "Pedri" in e.notifier.textos()[-1]
+    e.escrito("nadie")
+    assert "No encuentro" in e.notifier.textos()[-1]
 
 
 @pytest.mark.parametrize(
@@ -594,3 +612,40 @@ def test_todos_los_botones_caben_en_lo_que_admite_telegram():
     for dato in ("m", "n:hoy", "n:bot", "n:reglas", "n:avisos", "o:silenciar"):
         e.atender(_boton(dato))
         assert all(len(d.encode()) <= 64 for d in _datos(e))
+
+
+def test_no_me_lo_repitas_se_pone_y_se_quita(monkeypatch):
+    from logic import mensajes
+
+    monkeypatch.setattr(mensajes, "ventas_pendientes", lambda r: [(7, "Uno")])
+    bd = BdFalsa()
+    e, _ = _escucha(bd=bd)
+    e.atender(_boton("s:ventas"))
+    assert e.notifier.salida[-1][2][0][0] == {
+        "text": "🔕 Uno",
+        "callback_data": "c:7",
+    }
+    e.atender(_boton("c:7"))
+    assert bd.calladas == {7: AHORA + timedelta(days=14)}
+    assert e.notifier.salida[-1][2][0][0]["text"] == "🔔 Uno"
+    e.atender(_boton("c:7"))
+    assert bd.calladas == {}
+
+
+def test_el_recordatorio_se_enciende_y_se_apaga_desde_avisos():
+    e, _ = _escucha()
+    e.atender(_boton("o:recordatorio"))
+    assert "v:recordatorio:1600" in str(e.notifier.salida[-1][2])
+    e.atender(_boton("v:recordatorio:1600"))
+    assert e.config["horarios"]["recordatorio"] == "16:00"
+    assert "🔁 Recordatorio de pujas: 16:00" in e.notifier.textos()[-1]
+    e.atender(_boton("v:recordatorio:no"))
+    assert e.config["horarios"]["recordatorio"] is None
+    e.atender(_boton("v:recordatorio:9999"))  # un botón inventado no guarda nada
+    assert e.config["horarios"]["recordatorio"] is None
+
+
+def test_el_radar_sin_datos_no_rompe():
+    e, _ = _escucha()
+    e.atender(_boton("s:radar"))
+    assert "Aún no hay datos" in e.notifier.textos()[-1]

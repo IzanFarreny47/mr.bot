@@ -28,6 +28,9 @@ def mult(x: float) -> str:
 
 
 def millones(x: float) -> str:
+    """1.370.000 → "1,4M"; por debajo de 100.000 €, en miles: "0,0M" no dice nada."""
+    if 0 < round(abs(x)) < 95_000:
+        return corto(round(abs(x)))
     return coma(abs(x) / 1_000_000) + "M"
 
 

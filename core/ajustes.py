@@ -287,6 +287,8 @@ ESCRITOS: dict[str, Escrito] = {
         lambda v: "la última de la temporada" if v is None else f"J{v}",
     ),
 }
+# Horas del recordatorio de pujas (antes del mercado de las 17:00).
+RECORDATORIOS = ("14:00", "15:00", "16:00", "16:30")
 MAX_PUJAS = (3, 5, 8, 10, 15)
 
 

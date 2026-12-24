@@ -46,6 +46,7 @@ log = logging.getLogger(__name__)
 ESPERA_S = 50  # long polling: lo que espera Telegram con la conexión abierta
 PAUSA_ERROR_S = 15  # sin conexión: se vuelve a probar al rato
 VIGENCIA_MOTOR = timedelta(minutes=15)
+MIN_NOMBRE = 3  # letras para buscar a un jugador sin pulsar nada
 REINICIO_REPETIDO = timedelta(hours=1)  # otro "sí" tan seguido es el mismo
 COMANDOS = [("menu", "Abre el menú"), ("ayuda", "Qué puedo hacer")]
 
@@ -58,10 +59,11 @@ _SECCIONES = {
     "once": "🧩 Once",
     "clausulas": "🛡️ Cláusulas",
     "voy": "📈 Cómo voy",
+    "radar": "📡 Radar",
     "estado": "ℹ️ Estado",
     "configurar": "⚙️ Configurar",
 }
-_PEDIR = {"jugador": "🔎 Jugador", "vender": "💸 Vender para…"}
+_PEDIR = {"jugador": "🔎 Jugador", "vender": "💸 Conseguir dinero"}
 # Submenús: (botón, título, explicación, opciones). Las opciones son `s:<sección>` o
 # `p:<dato que pide>`.
 SUBMENUS = {
@@ -75,7 +77,7 @@ SUBMENUS = {
         "🔎 Consultar ▸",
         "🔎 CONSULTAR",
         "Pregunta por un jugador, por una venta o por cómo vas",
-        ["p:jugador", "p:vender", "s:voy"],
+        ["p:jugador", "p:vender", "s:voy", "s:radar"],
     ),
     "ajustes": (
         "⚙️ Ajustes ▸",
@@ -124,7 +126,8 @@ _TEXTO_PEDIR = {
     "<code>500k</code> o <code>5000000</code>)",
 }
 AYUDA = (
-    "Escribe /menu y pulsa los botones. No pujo, no vendo ni toco nada en Mister: "
+    "Escribe /menu y pulsa los botones, o el nombre de un jugador para ver su ficha. "
+    "No pujo, no vendo ni toco nada en Mister: "
     "solo leo."
 )
 AVISO_CANDADO = "🔒 Primero termina la configuración (⚙️ Configurar)"
@@ -186,6 +189,7 @@ def _submenu_de(dato: str) -> str:
 _MENU_DE_AJUSTE = {
     "silencio": "avisos",
     "informe": "avisos",
+    "recordatorio": "avisos",
     "silenciar": "avisos",
     "reserva": "juego",
     "pujas": "juego",
@@ -325,6 +329,9 @@ class Escucha:
             self._buscar(texto)
         elif self.esperando == "vender":
             self._vender(texto)
+        elif len(texto) >= MIN_NOMBRE and not self.bloqueado("p:jugador"):
+            # Escribir un nombre sin más abre su ficha: sin pasar por tres botones.
+            self._buscar(texto)
         else:
             self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
 
@@ -364,6 +371,12 @@ class Escucha:
         elif tipo == "a" and valor in _ACCIONES:
             self.esperando = None
             self._accion(valor, mensaje_id)
+        elif dato == "s:ventas":
+            self.esperando = None
+            self.responder(mensaje_id, *self._ventas())
+        elif tipo == "c" and valor.isdigit():
+            self.esperando = None
+            self.responder(mensaje_id, *self._ventas(int(valor)))
         elif tipo == "s" and valor in _SECCIONES:
             self.esperando = None
             botones = boton_volver(_submenu_de(dato))
@@ -463,6 +476,8 @@ class Escucha:
             r = self.resultado(bd)
         if cual == "informe":
             return mensajes.informe(r, self.config)
+        if cual == "radar":
+            return mensajes.radar(r)
         if cual == "mercado":
             return mensajes.mercado(r, self.config)
         if cual == "ventas":
@@ -577,11 +592,14 @@ class Escucha:
                 f"🔕 Silenciados: {silencio}" if silencio else "🔕 Sin silenciar",
                 f"🌙 Silencio nocturno: {mostrar['silencio']}",
                 f"⏰ Informe diario: {mostrar['informe']}",
+                "🔁 Recordatorio de pujas: "
+                + (ajustes.valor(c, ("horarios", "recordatorio")) or "no"),
             ]
             opciones = [
                 _boton("🔕 Silenciar…", "o:silenciar"),
                 _boton("🌙 Silencio nocturno", "e:silencio"),
                 _boton("⏰ Hora del informe", "e:informe"),
+                _boton("🔁 Recordatorio", "o:recordatorio"),
             ]
         elif cual == "juego":
             pujas = ajustes.valor(c, ("notificaciones", "max_pujas"))
@@ -658,6 +676,17 @@ class Escucha:
             opciones = [_boton(str(n), f"v:pujas:{n}") for n in ajustes.MAX_PUJAS]
             texto = "🛒 ¿Cuántas pujas enseña el informe? (🛒 Mercado las enseña todas)"
             return texto, [opciones, volver]
+        if cual == "recordatorio":
+            opciones = [
+                _boton(f"A las {h}", f"v:recordatorio:{h.replace(':', '')}")
+                for h in ajustes.RECORDATORIOS
+            ]
+            opciones.append(_boton("No", "v:recordatorio:no"))
+            texto = (
+                "🔁 ¿Te recuerdo, <b>sin sonido</b>, las pujas que cierran en el "
+                "mercado de la tarde?"
+            )
+            return texto, [*_en_filas(opciones), volver]
         if cual == "reinicio":
             texto = (
                 "🆕 ¿Se ha reiniciado la liga <b>ahora</b>? Empieza una época nueva "
@@ -702,6 +731,12 @@ class Escucha:
         ):
             self._guardar(("notificaciones", "max_pujas"), int(eleccion))
             return f"El informe enseñará {eleccion} pujas"
+        horas = {h.replace(":", ""): h for h in ajustes.RECORDATORIOS}
+        if clave == "recordatorio" and (eleccion == "no" or eleccion in horas):
+            self._guardar(("horarios", "recordatorio"), horas.get(eleccion))
+            if eleccion == "no":
+                return "Sin recordatorio de pujas"
+            return f"Recordatorio de pujas a las {horas[eleccion]}"
         if clave == "reinicio" and eleccion == "si":
             with self.abrir_bd() as bd:
                 ultima = bd.ultima_epoca()
@@ -745,6 +780,24 @@ class Escucha:
             self.config = self.recargar()
         self._cache = None
 
+    def _ventas(self, cambiar: int | None = None) -> tuple[str, list[list[dict]]]:
+        """🏷️ Ventas, con un botón por jugador para que el informe no lo repita (o para
+        que lo vuelva a decir). `cambiar`: el que se acaba de pulsar."""
+        ahora = self.ahora()
+        with self.abrir_bd() as bd:
+            if cambiar is not None:
+                dias = self.config["notificaciones"]["callar_venta_dias"]
+                ya = cambiar in bd.ventas_calladas(ahora)
+                bd.callar_venta(cambiar, None if ya else ahora + timedelta(days=dias))
+            calladas = bd.ventas_calladas(ahora)
+            r = self.resultado(bd)
+        botones = [
+            _boton(f"{'🔔' if jid in calladas else '🔕'} {nombre}", f"c:{jid}")
+            for jid, nombre in mensajes.ventas_pendientes(r)
+        ]
+        volver = boton_volver(_submenu_de("s:ventas"))
+        return mensajes.ventas(r, calladas), [*_en_filas(botones), *volver]
+
     def _buscar(self, texto: str) -> None:
         with self.abrir_bd() as bd:
             encontrados = bd.buscar_jugadores(texto)
@@ -776,8 +829,10 @@ class Escucha:
             ficha = bd.ficha_jugador(jugador_id, ahora)
             if ficha is None:
                 return "No encuentro a ese jugador"
-            perfil = self.resultado(bd).inputs.get("jugadores", {}).get(jugador_id)
-        return mensajes.ficha_jugador(ficha, perfil, ahora)
+            r = self.resultado(bd)
+        perfil = r.inputs.get("jugadores", {}).get(jugador_id)
+        que_hacer = mensajes.veredicto(r, jugador_id)
+        return mensajes.ficha_jugador(ficha, perfil, ahora, que_hacer)
 
     def _vender(self, texto: str) -> None:
         try:
