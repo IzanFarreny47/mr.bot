@@ -256,7 +256,8 @@ def revisar_datos(
     return Revision(
         "Datos",
         "revisar",
-        f"{len(pendientes)} jornadas acabadas sin medir: faltan fichas por leer",
+        f"{len(pendientes)} jornadas acabadas sin medir: faltan fichas por leer"
+        " (se leen unas pocas cada día)",
     )
 
 

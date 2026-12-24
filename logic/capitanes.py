@@ -60,7 +60,7 @@ def capitanes_que_faltan(
     horizonte = range(config["horizonte_jornadas"])
     por_id = {p.jugador_id: p for p in mios}
     actual = _extra(por_id[once.capitan_id], 0, config)
-    maximo = max(m for m in (multiplicador_capitan(v, config) for v in (1, 10**9)))
+    maximo = max(multiplicador_capitan(v, config) for v in (1, 10**9))
     minimo_p = config["disponibilidad"]["umbral_alinear"]
     candidatos = []
     for jid in ids if ids is not None else features.jugadores:
