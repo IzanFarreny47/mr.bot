@@ -248,6 +248,7 @@ CONFIG_MODELOS = {
     },
     "puntos_esperados": {
         "prior_partidos": 5,
+        "media_sin_datos": 4.0,
         "peso_forma": 0.5,
         "forma_min": 0.6,
         "forma_max": 1.4,

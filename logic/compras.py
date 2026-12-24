@@ -482,6 +482,13 @@ def _no_pujar(motivo: str, confianza: float) -> Recomendacion:
 
 
 def _contexto(compra: Compra) -> dict:
+    """Una compra evaluada que no se recomienda, con el porqué de verdad: o no llega
+    al umbral, o llega pero no entra en el conjunto (dinero, plazas u otra mejor). Antes
+    todas decían "no llega al umbral" (auditoría 2026-11-19, D-7)."""
+    if compra.clasificacion == NO:
+        motivo = "Su beneficio esperado no llega al umbral de interés"
+    else:
+        motivo = "Compensa, pero no cabe con las elegidas (dinero, plazas u otra mejor)"
     return {
         "jugador_id": compra.jugador_id,
         "nombre": compra.nombre,
@@ -490,7 +497,7 @@ def _contexto(compra: Compra) -> dict:
         "valor_justo": compra.valor_justo,
         "puja_maxima": compra.puja_maxima,
         "beneficio": round(compra.beneficio),
-        "motivo": "Su beneficio esperado no llega al umbral de interés",
+        "motivo": motivo,
     }
 
 

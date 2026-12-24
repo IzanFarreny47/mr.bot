@@ -91,7 +91,10 @@ def predecir(
         sds = [s for s in sds if s is not None]
         sd_pos = sum(sds) / len(sds) if sds else None
     else:
-        media_pos, sd_pos = 0.0, None
+        # Al empezar la temporada aún no hay medias por posición: sin esto todo se
+        # acercaba a 0 (en la J3, 0,65 pts de media frente a 4,1 reales: auditoría
+        # 2026-11-19, M2-7). Se usa una media de liga por defecto.
+        media_pos, sd_pos = cfg["media_sin_datos"], None
 
     factores: list[Factor] = []
     if j.partidos and j.media_partido is not None:

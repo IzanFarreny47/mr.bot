@@ -196,6 +196,7 @@ disponibilidad:                # M1 (logic/availability.py)
 
 puntos_esperados:              # M2 (logic/expected_points.py)
   prior_partidos: 5            # partidos "ficticios" con la media de la posición
+  media_sin_datos: 4.0         # puntos por partido que se suponen cuando aún no hay medias por posición (primeras jornadas de la temporada)
   peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma
   forma_max: 1.4
