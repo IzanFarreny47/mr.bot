@@ -13,6 +13,8 @@ equipo estuviera apagado a esa hora, mientras no haya caducado:
   partido; sirve hasta que empieza.
 - `semanal`: el día `horarios.informe_semanal_dia` (0 = lunes) a
   `horarios.informe_semanal_hora`; sirve hasta el de la semana siguiente.
+- `recordatorio`: si `horarios.recordatorio` tiene hora (por defecto no), cada día a
+  esa hora; sirve hasta el siguiente mercado.
 - `copia`: copia de seguridad de la BD cada día a `horarios.copia_diaria`; sirve
   hasta la del día siguiente.
 
@@ -27,7 +29,15 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from core.tiempo import MADRID, dia_madrid
 
-TIPOS = ("informe", "vigilar", "prejornada", "prejornada_cambios", "semanal", "copia")
+TIPOS = (
+    "informe",
+    "vigilar",
+    "prejornada",
+    "prejornada_cambios",
+    "semanal",
+    "recordatorio",
+    "copia",
+)
 # Hasta dónde se mira atrás al buscar lo pendiente: lo que más dura es el semanal
 # (una semana); lo caducado se descarta igual.
 VENTANA_PENDIENTES = timedelta(days=8)
@@ -97,6 +107,18 @@ def _diarias(desde: datetime, hasta: datetime, config: dict) -> list[Tarea]:
                     _en_madrid(dia + timedelta(days=7), semanal),
                 )
             )
+    if horarios.get("recordatorio"):
+        hora = time.fromisoformat(horarios["recordatorio"])
+        for dia in dias:
+            momento = _en_madrid(dia, hora)
+            tareas.append(
+                Tarea(
+                    f"recordatorio:{dia.isoformat()}",
+                    "recordatorio",
+                    momento,
+                    siguiente_mercado(momento, config),
+                )
+            )
     vigilar = [_en_madrid(dia, h) for dia in dias for h in _horas(horarios["vigilar"])]
     for momento, siguiente in zip(vigilar, vigilar[1:], strict=False):
         tareas.append(
@@ -108,6 +130,17 @@ def _diarias(desde: datetime, hasta: datetime, config: dict) -> list[Tarea]:
             )
         )
     return tareas
+
+
+def siguiente_mercado(ahora: datetime, config: dict) -> datetime:
+    """El primer mercado (`horarios.mercados`) después de `ahora`."""
+    hoy = dia_madrid(ahora)
+    return min(
+        momento
+        for dia in (hoy, hoy + timedelta(days=1))
+        for hora in _horas(config["horarios"]["mercados"])
+        if (momento := _en_madrid(dia, hora)) > ahora
+    )
 
 
 def ultimo_mercado_antes(inicio: datetime, config: dict) -> datetime | None:

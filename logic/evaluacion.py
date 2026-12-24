@@ -220,6 +220,7 @@ def resumen(filas: list[dict]) -> dict[str, dict]:
         ganan = [f["ganaria"] for f in grupo if f["ganaria"] is not None]
         salida[tipo] = {
             "total": len(grupo),
+            "jugadores": len({f["jugador_id"] for f in grupo}),
             "con_valor_7d": len(deltas),
             "delta_7d_medio": round(sum(deltas) / len(deltas)) if deltas else None,
             "seguidas": sum(seguidas),

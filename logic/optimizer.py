@@ -11,11 +11,11 @@ from dataclasses import dataclass
 from heapq import nsmallest
 from operator import itemgetter
 
+from core.models import ORDEN_POSICIONES
 from logic.formato import mult
 from logic.market_trend import PrediccionValor, pct_en_dias
 from logic.tipos import Factor
 
-_ORDEN_POSICIONES = ("POR", "DEF", "MED", "DEL")
 _DECIMALES = 9  # para comparar floats sin ruido
 
 
@@ -56,7 +56,10 @@ def valor_inicio_estimado(
 ) -> int:
     """Valor al empezar la jornada con el cambio que prevé M3 para los días que
     faltan (`market_trend.pct_en_dias`). 0 días = el valor actual."""
-    return round(valor * (1 + pct_en_dias(pred_valor, dias_hasta_inicio)))
+    cfg = config.get("tendencia_valor", {})
+    pct = pct_en_dias(pred_valor, dias_hasta_inicio, cfg.get("inercia_larga"))
+    # Nada baja del valor mínimo de Mister (salvo que ya esté por debajo).
+    return max(round(valor * (1 + pct)), min(valor, cfg.get("valor_minimo", 0)))
 
 
 def cambia_multiplicador(valor_hoy: int, valor_inicio: int, config: dict) -> bool:
@@ -131,7 +134,7 @@ def mejores_onces(
         posicion: _lista_posicion(
             [c for c in candidatos if c.posicion == posicion], umbral
         )
-        for posicion in _ORDEN_POSICIONES
+        for posicion in ORDEN_POSICIONES
     }
     indices = {
         posicion: {id(c): i for i, c in enumerate(lista)}
@@ -175,11 +178,11 @@ def mejores_onces(
 
     for formacion in config["liga"]["formaciones"]:
         necesarios = _necesarios(formacion)
-        if any(len(listas[p][0]) < necesarios[p] for p in _ORDEN_POSICIONES):
+        if any(len(listas[p][0]) < necesarios[p] for p in ORDEN_POSICIONES):
             continue
         # Elegibles de sobra en cada posición: el prefijo es todo elegible.
-        completas = {p: necesarios[p] <= listas[p][1] for p in _ORDEN_POSICIONES}
-        base = [c for p in _ORDEN_POSICIONES for c in prefijo(p, necesarios[p])]
+        completas = {p: necesarios[p] <= listas[p][1] for p in ORDEN_POSICIONES}
+        base = [c for p in ORDEN_POSICIONES for c in prefijo(p, necesarios[p])]
         completo_base = all(completas.values())
         ep_base = sum(c.ep for c in base)
         riesgo_base = sum(puntos_p20[c.jugador_id] for c in base)
@@ -198,7 +201,7 @@ def mejores_onces(
             en_posicion = sorted([*listas[posicion][0][:cuantos], capitan], key=_orden)
             titulares = [
                 c
-                for p in _ORDEN_POSICIONES
+                for p in ORDEN_POSICIONES
                 for c in (en_posicion if p == posicion else prefijo(p, necesarios[p]))
             ]
             completo = (

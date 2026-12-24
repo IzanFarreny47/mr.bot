@@ -160,6 +160,7 @@ def test_el_resumen_por_tipo():
     assert resumen(filas) == {
         "puja": {
             "total": 3,
+            "jugadores": 1,
             "con_valor_7d": 2,
             "delta_7d_medio": 200,
             "seguidas": 1,

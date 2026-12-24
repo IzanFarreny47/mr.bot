@@ -529,6 +529,17 @@ def test_timeout_cuenta_como_fallo_reintentable(red):
     assert len(red.llamadas) == 2
 
 
+def test_una_respuesta_cortada_a_medias_tambien_se_reintenta(red):
+    pendientes = [requests.exceptions.ChunkedEncodingError("cortada")]
+
+    def manejador(metodo, url, datos):
+        if pendientes:
+            raise pendientes.pop()
+        return _pagina_inicio()
+
+    assert red.cliente(manejador).manager_id == 900001
+
+
 def test_timeout_permanente_es_mister_no_disponible(red):
     def manejador(metodo, url, datos):
         raise requests.Timeout("lento")

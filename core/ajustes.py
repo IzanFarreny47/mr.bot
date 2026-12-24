@@ -287,6 +287,8 @@ ESCRITOS: dict[str, Escrito] = {
         lambda v: "la última de la temporada" if v is None else f"J{v}",
     ),
 }
+# Horas del recordatorio de pujas (antes del mercado de las 17:00).
+RECORDATORIOS = ("14:00", "15:00", "16:00", "16:30")
 MAX_PUJAS = (3, 5, 8, 10, 15)
 
 
@@ -421,7 +423,25 @@ def sin_modelos_viejos(config: dict, del_menu: dict) -> dict:
             limpio[seccion] = {
                 k: v for k, v in del_menu[seccion].items() if k not in claves
             }
+        elif suya:
+            limpio[seccion] = {
+                k: _con_ceros(valor(config, (seccion, k)), v) if k in claves else v
+                for k, v in del_menu[seccion].items()
+            }
     return limpio
+
+
+def _con_ceros(de_serie: Any, suyo: Any) -> Any:
+    """Los pesos `suyo` con un 0 en los que el modelo tiene desde después: se ajustaron
+    sin ellos, y mezclarlos con el de serie descuadraría los dos."""
+    if not isinstance(de_serie, dict) or not isinstance(suyo, dict):
+        return suyo
+    faltan = {
+        k: 0.0
+        for k, v in de_serie.items()
+        if k not in suyo and isinstance(v, (int, float))
+    }
+    return faltan | {k: _con_ceros(de_serie.get(k), v) for k, v in suyo.items()}
 
 
 def mostrar(config: dict, clave: str) -> str:

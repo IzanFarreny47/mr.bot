@@ -13,7 +13,12 @@ from core.backtest_rivales import HORAS_MARGEN, HORAS_OFERTA
 from core.database import BaseDatos
 from core.tiempo import dia_madrid
 from logic.compras import NO, Compra
-from logic.features import cargar_datos, cargar_situacion, fechas_efectivas
+from logic.features import (
+    DIAS_HISTORIAL,
+    cargar_datos,
+    cargar_situacion,
+    fechas_efectivas,
+)
 from logic.recommender import MercadoValorado, valorar_mercado
 from logic.simulacion import CompraSimulada
 from logic.valuation import (
@@ -42,6 +47,8 @@ def simular(
     ]
     mi_id = bd.mi_id()
     acabadas = _jornadas_completas(bd, hasta)
+    # Una vez para todas las lecturas: un año antes de la más antigua.
+    historico = bd.valores_hasta(dia_madrid(hasta), DIAS_HISTORIAL + dias + 1)
     vistas: set[tuple[int, datetime]] = set()
     casos: list[CompraSimulada] = []
     for corte in bd.lecturas_mercado(desde, hasta - timedelta(days=DIAS_VALOR)):
@@ -57,7 +64,8 @@ def simular(
         if not nuevas:
             continue
         vistas |= {(o["jugador_id"], o["fecha_cierre"]) for o in nuevas}
-        mercado = valorar_mercado(cargar_datos(bd, corte), situacion, config, corte)
+        datos = cargar_datos(bd, corte, historico)
+        mercado = valorar_mercado(datos, situacion, config, corte)
         if mercado is None:
             continue
         ids = {o["jugador_id"] for o in nuevas} | set(situacion.mis_jugadores)
@@ -181,6 +189,8 @@ def _puntos_que_suma(
     for k in ks if ks is not None else range(config["horizonte_jornadas"]):
         if k >= len(proximos) or k >= len(perfil.eps):
             break
+        if proximos[k].jugado:
+            continue
         marginal = ep_mejor_once(con_el, k, config) - ep_mejor_once(
             m.perfiles, k, config
         )

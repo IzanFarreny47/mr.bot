@@ -78,6 +78,7 @@ def _guardar_catalogo(
     momento = ahora()
     bd.guardar_jugadores(catalogo, momento)
     bd.guardar_valores_catalogo(catalogo, momento)
+    bd.guardar_cambios_catalogo(catalogo, momento)
     return catalogo
 
 
@@ -235,7 +236,8 @@ def recoger(
     proteccion = config["liga"]["proteccion_clausula_dias"]
     plantillas = 0
     # Los que pueden entrar en mis decisiones: sus fichas se releen tras cada jornada.
-    relevantes = {o.jugador_id for o in ofertas}
+    mios: set[int] = set()
+    de_rivales: set[int] = set()
     for m in managers:
         if not m.activo:
             continue
@@ -244,7 +246,8 @@ def recoger(
         else:
             plantilla = cliente.get_equipo_manager(m.manager_id)
         bd.guardar_plantilla(plantilla, ahora(), proteccion)
-        relevantes |= {j.jugador_id for j in plantilla.jugadores}
+        suyos = mios if m.manager_id == mi_id else de_rivales
+        suyos |= {j.jugador_id for j in plantilla.jugadores}
         plantillas += 1
 
     ofertas_recibidas = _recoger_ofertas_recibidas(cliente, bd, ahora)
@@ -266,7 +269,9 @@ def recoger(
             j["fin"] for j in bd.jornadas_todas() if j["fin"] and j["fin"] <= momento
         ]
         por_actualizar = bd.fichas_pendientes(
-            catalogo, relevantes, max(acabadas, default=None)
+            catalogo,
+            (mios, {o.jugador_id for o in ofertas}, de_rivales),
+            max(acabadas, default=None),
         )
         lote = por_actualizar[: max(0, max_fichas - de_calendario)]
         fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)

@@ -126,6 +126,7 @@ def test_config_example_tiene_los_parametros_de_m4_y_d4():
         "pendiente_atractivo",
         "dias_horizonte",
         "pasos_blindaje_tras_robo",
+        "horizonte_ataque",
         "umbral_beneficio_defensa",
         "prior_dias",
         "multiplicador_rival_directo",

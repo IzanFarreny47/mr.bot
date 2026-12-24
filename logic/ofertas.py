@@ -39,16 +39,17 @@ OTRA_MEJOR = "Hay otra oferta mejor por el mismo jugador"
 @dataclass(frozen=True, slots=True)
 class ResultadoOfertas:
     recibidas: tuple[Recomendacion, ...]  # tipo oferta_recibida: aceptar o rechazar
-    sugerencias: tuple[Recomendacion, ...]  # tipo oferta_rival: ofrecer
     inputs: dict
 
     @property
     def aceptadas(self) -> tuple[Recomendacion, ...]:
         return tuple(r for r in self.recibidas if r.accion == ACEPTAR)
 
-    @property
-    def recomendaciones(self) -> tuple[Recomendacion, ...]:
-        return (*self.recibidas, *self.sugerencias)
+
+@dataclass(frozen=True, slots=True)
+class ResultadoSugerencias:
+    recomendaciones: tuple[Recomendacion, ...]  # tipo oferta_rival: ofrecer
+    inputs: dict
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,17 +285,48 @@ def _redondear_arriba(x: int, paso: int) -> int:
     return -(-x // paso) * paso
 
 
-def _sugerir(
+def sugerir_ofertas(
+    situacion: Situacion,
+    perfiles: dict[int, PerfilJugador],
+    perfiles_rivales: dict[int, PerfilJugador],
+    features: Features,
+    precio: PrecioPunto,
+    plan: PlanDia,
+    config: dict,
+) -> ResultadoSugerencias:
+    """Ofertas que podría hacer a los rivales con lo que le quede al `plan`."""
+    disponible = plan.disponible_jornada(usa_reserva=False)
+    recomendaciones = _sugerencias(
+        situacion, list(perfiles.values()), perfiles_rivales, features, precio, plan,
+        disponible, config,
+    )  # fmt: skip
+    inputs = {
+        "disponible_ofertas": disponible,
+        "sugerencias": [
+            {
+                "jugador_id": r.jugador_id,
+                "dueno_id": r.detalle["dueno_id"],
+                "importe": r.importe,
+                "valor_justo": r.detalle["valor_justo"],
+                "beneficio": r.score,
+            }
+            for r in recomendaciones
+        ],
+    }
+    return ResultadoSugerencias(tuple(recomendaciones), inputs)
+
+
+def _sugerencias(
     situacion: Situacion,
     mi_plantilla: list[PerfilJugador],
     perfiles_rivales: dict[int, PerfilJugador],
     features: Features,
     precio: PrecioPunto,
+    plan: PlanDia,
     disponible: int,
-    plazas: int,
     config: dict,
 ) -> list[Recomendacion]:
-    cfg = config["ofertas"]
+    cfg, plazas = config["ofertas"], plan.plazas_libres
     if disponible <= 0 or plazas <= 0:
         return []
     activos = {m["id"] for m in situacion.liga.managers if not m["es_yo"]}
@@ -310,6 +342,8 @@ def _sugerir(
             jid = j["jugador_id"]
             perfil = perfiles_rivales.get(jid)
             if perfil is None or perfil.valor <= 0 or jid not in features.jugadores:
+                continue
+            if jid in plan.entran:  # ya lo ficho por otro lado
                 continue
             if j["protegido_hasta"] > situacion.fecha_corte:
                 continue
@@ -381,19 +415,17 @@ def _sugerir(
 def evaluar_ofertas(
     situacion: Situacion,
     perfiles: dict[int, PerfilJugador],
-    perfiles_rivales: dict[int, PerfilJugador],
     features: Features,
     precio: PrecioPunto,
     modelo: ModeloRivales,
     plan: PlanDia,
     config: dict,
 ) -> ResultadoOfertas:
-    """Ofertas recibidas (aceptar o rechazar) y ofertas que podría hacer a los rivales.
+    """Ofertas recibidas: aceptar o rechazar.
 
     `perfiles` son los de mis jugadores y `perfiles_rivales` los de las plantillas de
     los rivales. Del `plan` salen el saldo (las pujas de D1 son dinero ya comprometido,
-    y de ahí la necesidad de aceptar ofertas para no acabar en negativo, D6), lo
-    disponible y las plazas libres."""
+    y de ahí la necesidad de aceptar ofertas para no acabar en negativo, D6)."""
     saldo_base = plan.saldo_jornada
     mi_plantilla = list(perfiles.values())
 
@@ -412,18 +444,11 @@ def evaluar_ofertas(
         key=lambda r: (r.accion != ACEPTAR, -r.score, r.detalle["oferta_id"])
     )
 
-    disponible = plan.disponible_jornada(usa_reserva=False)
-    sugerencias = _sugerir(
-        situacion, mi_plantilla, perfiles_rivales, features, precio, disponible,
-        plan.plazas_libres, config,
-    )  # fmt: skip
-
     inputs = {
         "saldo_base": saldo_base,
         "ingreso_aceptado": sum(
             r.importe or 0 for r in recibidas if r.accion == ACEPTAR
         ),
-        "disponible_ofertas": disponible,
         "recibidas": [
             {
                 "oferta_id": r.detalle["oferta_id"],
@@ -438,15 +463,5 @@ def evaluar_ofertas(
             }
             for r in recibidas
         ],
-        "sugerencias": [
-            {
-                "jugador_id": r.jugador_id,
-                "dueno_id": r.detalle["dueno_id"],
-                "importe": r.importe,
-                "valor_justo": r.detalle["valor_justo"],
-                "beneficio": r.score,
-            }
-            for r in sugerencias
-        ],
     }
-    return ResultadoOfertas(tuple(recibidas), tuple(sugerencias), inputs)
+    return ResultadoOfertas(tuple(recibidas), inputs)

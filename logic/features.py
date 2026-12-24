@@ -13,12 +13,13 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 
 from core.database import BaseDatos
 from core.tiempo import dia_madrid
 
 _MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
-_DIAS_VALOR = 365  # historial de valor que se mira (el nombre de valor_max_365)
+DIAS_HISTORIAL = 365  # historial de valor que se mira (el nombre de valor_max_365)
 DIAS_JORNADA = 7  # una jornada a la semana: sitúa las que siguen a la próxima
 
 
@@ -36,6 +37,8 @@ class DatosMotor:
     - valores: jugador_id, fecha (date), valor
     - estados: jugador_id, fuente, fecha (date), estado, probabilidad, vuelta
     - alineaciones: jugador_id, fuente, fecha (date), rol, probabilidad
+    - adelantados: (jornada_id, equipo_id) que ya han jugado su partido de una jornada
+      sin acabar
     """
 
     jugadores: list[dict] = field(default_factory=list)
@@ -46,6 +49,7 @@ class DatosMotor:
     valores: list[dict] = field(default_factory=list)
     estados: list[dict] = field(default_factory=list)
     alineaciones: list[dict] = field(default_factory=list)
+    adelantados: set[tuple[int, int]] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +59,7 @@ class PartidoFuturo:
     rival_id: int
     local: bool | None  # None si aún no se sabe quién juega en casa
     inicio: datetime | None
+    jugado: bool = False  # se adelantó y ya se jugó: no puede dar más puntos
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,22 +165,52 @@ class Features:
 # --- Carga ---------------------------------------------------------------------
 
 
-def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
-    """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
+# Con la fuente de lesiones caída más días que estos, vale más lo que diga Mister.
+_DIAS_FUENTE_VIEJA = 2
+
+
+def _estados(bd: BaseDatos, fecha_corte: datetime) -> list[dict]:
+    externos = bd.estados_externos_en(fecha_corte)
+    ultimo = max((e["fecha"] for e in externos), default=None)
+    if ultimo is not None and (
+        (dia_madrid(fecha_corte) - ultimo).days <= _DIAS_FUENTE_VIEJA
+    ):
+        return externos
+    return bd.estados_catalogo_en(fecha_corte) or externos
+
+
+def cargar_datos(
+    bd: BaseDatos, fecha_corte: datetime, valores: list[dict] | None = None
+) -> DatosMotor:
+    """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos.
+    `valores`: los de `BaseDatos.valores_hasta` ya leídos para otro corte cercano o
+    posterior (son 190.000 filas): quien los usa solo mira los de hasta el suyo."""
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
+    efectivas = fechas_efectivas(jornadas)
     return DatosMotor(
         jugadores=bd.jugadores_activos(),
         jornadas=jornadas,
         calendario=bd.calendario_todo(),
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
-        valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
-        estados=bd.estados_externos_en(fecha_corte),
+        valores=bd.valores_hasta(dia_madrid(fecha_corte), DIAS_HISTORIAL)
+        if valores is None
+        else valores,
+        estados=_estados(bd, fecha_corte),
         # Solo las de la jornada para la que se decide (auditoría 2026-11-19, M1-7).
         alineaciones=bd.alineaciones_externas_en(
             fecha_corte, proxima["numero"] if proxima is not None else None
         ),
+        # Los de la jornada en curso no: solo lo que se jugó antes de que empezara (la
+        # 23, adelantada a diciembre para cuatro equipos, es del 7 de febrero).
+        adelantados={
+            (jornada_id, equipo_id)
+            for (jornada_id, equipo_id), visto in bd.partidos_jugados_antes(
+                fecha_corte
+            ).items()
+            if (inicio := efectivas[jornada_id][0]) is not None and visto < inicio
+        },
     )
 
 
@@ -351,6 +386,20 @@ def _por_jugador(filas: Iterable[dict]) -> dict[int, list[dict]]:
     return grupos
 
 
+def _series_de_valor(
+    valores: list[dict], dia: date
+) -> dict[int, list[tuple[date, int]]]:
+    """(día, valor) de cada jugador en el último año hasta `dia`, por orden."""
+    desde = dia - timedelta(days=DIAS_HISTORIAL)
+    series: dict[int, list[tuple[date, int]]] = defaultdict(list)
+    for v in valores:
+        if desde < v["fecha"] <= dia:
+            series[v["jugador_id"]].append((v["fecha"], v["valor"]))
+    for serie in series.values():
+        serie.sort()  # ya vienen en orden de la BD: no cuesta nada
+    return series
+
+
 def _ultimo_dia_por_fuente(filas: list[dict], dia: date) -> list[dict]:
     """Filas del último día <= `dia` de cada fuente."""
     ultimo: dict[str, date] = {}
@@ -475,18 +524,28 @@ def _rendimiento(
     }
 
 
-def _minutos(filas: list[dict], stats: list[dict], ventana: int) -> dict[str, object]:
+def _minutos(
+    filas: list[dict], stats: list[dict], ventana: int, cfg: dict
+) -> dict[str, object]:
     """Minutos medios de las últimas jornadas del equipo: no jugar = 0; si jugó pero
-    no hay estadística (aún sin bajar), esa jornada se omite en vez de contar 0."""
+    no hay estadística (sin bajar), los típicos de un titular o de un suplente. Antes
+    esa jornada se omitía y quien jugaba siempre parecía jugar poco: solo quedaban los
+    ceros (2026-12-24). Sin ninguna estadística no se dice nada:
+    sería repetir las titularidades."""
     por_jornada = {e["jornada_id"]: e["minutos"] for e in stats}
+    ultimas = filas[-ventana:]
+    if not any(f["jornada_id"] in por_jornada for f in ultimas):
+        return {}
     minutos = []
-    for f in filas[-ventana:]:
+    for f in ultimas:
         if not f["jugo"]:
             minutos.append(0)
         elif f["jornada_id"] in por_jornada:
             minutos.append(por_jornada[f["jornada_id"]] or 0)
-    if not minutos:
-        return {}
+        else:
+            minutos.append(
+                cfg["minutos_titular"] if f["titular"] else cfg["minutos_suplente"]
+            )
     media = statistics.fmean(minutos)
     return {"minutos_media_ult": media, "pct_minutos_ult": media / _MINUTOS_PARTIDO}
 
@@ -558,27 +617,20 @@ def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, ob
                 resultado[f"delta_pct_{k}d"] = (1 + ritmo) ** k - 1
                 resultado[f"delta_{k}d"] = round(valor * resultado[f"delta_pct_{k}d"])
 
-    # Variaciones entre días consecutivos (la racha se corta si falta un día).
-    variaciones = [
-        (b_fecha, b / a - 1 if a else 0.0, b - a)
-        for (a_fecha, a), (b_fecha, b) in zip(serie, serie[1:], strict=False)
-        if b_fecha - a_fecha == timedelta(days=1)
-    ]
+    # De la última hacia atrás: la racha se corta si falta un día, no cambia o cambia de
+    # signo, y la volatilidad solo mira los últimos días (no el año entero).
     racha = 0
-    signo_racha = 0
-    dia_esperado = ultima
-    for fecha, _, cambio in reversed(variaciones):
-        signo = (cambio > 0) - (cambio < 0)
-        if fecha != dia_esperado or signo == 0 or signo_racha not in (0, signo):
+    for (b_fecha, b), (a_fecha, a) in pairwise(reversed(serie)):
+        signo = (b > a) - (b < a)
+        if b_fecha - a_fecha != timedelta(days=1) or signo == 0 or racha * signo < 0:
             break
-        signo_racha = signo
         racha += signo
-        dia_esperado -= timedelta(days=1)
     resultado["racha"] = racha
+    desde = ultima - timedelta(days=dias_volatilidad)
     recientes = [
-        v
-        for fecha, v, _ in variaciones
-        if fecha > ultima - timedelta(days=dias_volatilidad)
+        b / a - 1 if a else 0.0
+        for (a_fecha, a), (b_fecha, b) in pairwise(serie[-(dias_volatilidad + 1) :])
+        if b_fecha > desde and b_fecha - a_fecha == timedelta(days=1)
     ]
     resultado["volatilidad"] = _desviacion(recientes)
 
@@ -611,11 +663,43 @@ def _primero_por_jugador(filas: list[dict]) -> dict[int, dict]:
     return elegidas
 
 
+def completar_locales(calendario: list[dict], estadisticas: list[dict]) -> list[dict]:
+    """El calendario con quién juega en casa en la segunda vuelta, que Mister aún no
+    dice: al revés que en la ida, si se sabe por el calendario o por las estadísticas de
+    alguien que la jugó."""
+    equipos = {(c["jornada_id"], c["rival_id"]): c["equipo_id"] for c in calendario}
+    en_casa: dict[tuple[int, int], tuple[int, bool]] = {}
+    for c in calendario:
+        if c["local"] is not None:
+            clave = (c["equipo_id"], c["rival_id"])
+            en_casa[clave] = (c["jornada_id"], bool(c["local"]))
+    for e in estadisticas:
+        equipo = equipos.get((e["jornada_id"], e["rival_id"]))
+        if equipo is not None and e.get("local") is not None:
+            clave = (equipo, e["rival_id"])
+            en_casa.setdefault(clave, (e["jornada_id"], bool(e["local"])))
+            contraria = (e["rival_id"], equipo)
+            en_casa.setdefault(contraria, (e["jornada_id"], not e["local"]))
+    completo = []
+    for c in calendario:
+        ida = en_casa.get((c["equipo_id"], c["rival_id"]))
+        if c["local"] is None and ida is not None:
+            # La misma jornada (la ida ya jugada, sin local en el calendario) o la otra.
+            local = ida[1] if ida[0] == c["jornada_id"] else not ida[1]
+            c = {**c, "local": local}
+        completo.append(c)
+    return completo
+
+
 def _proximos(
     calendario: list[dict],
     futuras: dict[int, dict],
     horizonte: int,
+    adelantados: set[tuple[int, int]] = frozenset(),
 ) -> dict[int, tuple[PartidoFuturo, ...]]:
+    """Los próximos partidos de cada equipo, uno por jornada. El que ya se jugó se
+    deja en su sitio, marcado: si se quitara, los siguientes pasarían a la jornada
+    anterior y se compararían con los de otra."""
     por_equipo: dict[int, list[PartidoFuturo]] = defaultdict(list)
     # Por número de jornada (el orden en que se juegan), no por id.
     ordenado = sorted(
@@ -636,6 +720,7 @@ def _proximos(
                     rival_id=c["rival_id"],
                     local=c["local"],
                     inicio=c["inicio"],
+                    jugado=(c["jornada_id"], c["equipo_id"]) in adelantados,
                 )
             )
     return {e: tuple(p[:horizonte]) for e, p in por_equipo.items()}
@@ -672,20 +757,12 @@ def calcular_features(
         (e for e in datos.estadisticas if e["jornada_id"] in terminadas),
         key=lambda e: e["jornada_id"],
     )
-    valores = sorted(
-        (
-            v
-            for v in datos.valores
-            if dia - timedelta(days=_DIAS_VALOR) < v["fecha"] <= dia
-        ),
-        key=lambda v: v["fecha"],
-    )
+    series = _series_de_valor(datos.valores, dia)
     estados = _ultimo_dia_por_fuente(datos.estados, dia)
     alineaciones = _ultimo_dia_por_fuente(datos.alineaciones, dia)
 
     puntos_de = _por_jugador(puntos)
     stats_de = _por_jugador(estadisticas)
-    valores_de = _por_jugador(valores)
     estado_de = _primero_por_jugador(estados)
     alineacion_de = _primero_por_jugador(alineaciones)
     # Los próximos partidos empiezan en la jornada para la que se decide: una jornada
@@ -698,7 +775,12 @@ def calcular_features(
             for jid, j in futuras.items()
             if j["numero"] is None or j["numero"] >= proxima["numero"]
         }
-    proximos = _proximos(datos.calendario, futuras, config["horizonte_jornadas"])
+    proximos = _proximos(
+        completar_locales(datos.calendario, estadisticas),
+        futuras,
+        horizonte_maximo(config),
+        datos.adelantados,
+    )
 
     ultima_terminada = sorted(terminadas)
 
@@ -710,12 +792,11 @@ def calcular_features(
         jid = j["jugador_id"]
         filas = puntos_de.get(jid, [])
         stats = stats_de.get(jid, [])
-        serie = [(v["fecha"], v["valor"]) for v in valores_de.get(jid, [])]
         variables: dict[str, object] = {}
         variables |= _rendimiento(filas, config["ewma_alpha"], ventanas)
-        variables |= _minutos(filas, stats, ventana)
+        variables |= _minutos(filas, stats, ventana, config["disponibilidad"])
         variables |= _estadisticas(stats, cfg["estadisticas"], ventana)
-        variables |= _valor(serie, cfg["dias_volatilidad"])
+        variables |= _valor(series.get(jid, []), cfg["dias_volatilidad"])
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
         lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
         if lesiones:
@@ -736,7 +817,10 @@ def calcular_features(
             **variables,
         )
 
-    fechas_externas = [f["fecha"] for f in estados + alineaciones]
+    # El estado de Mister es una reserva: no tapa que la fuente lleve días sin datos.
+    fechas_externas = [
+        f["fecha"] for f in estados + alineaciones if f["fuente"] != "mister"
+    ]
     # Por la fecha efectiva: el partido aplazado de la 8 se jugó dos días después de
     # acabar la 15. No por el número: la 1 de una temporada va después de la 38.
     efectivas = fechas_efectivas(datos.jornadas)
@@ -765,6 +849,13 @@ def calcular_features(
         else None,
         ultima_jornada_id=ultima["jornada_id"] if ultima is not None else None,
     )
+
+
+def horizonte_maximo(config: dict) -> int:
+    """Hasta qué jornada se predicen los puntos: la más lejana que mira alguna decisión
+    (la prima de una cláusula se amortiza en más jornadas que una puja)."""
+    ataque = config.get("clausulas", {}).get("horizonte_ataque", 0)
+    return max(config["horizonte_jornadas"], ataque)
 
 
 def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:

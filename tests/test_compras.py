@@ -108,7 +108,7 @@ def test_mercado_sin_nada_util_no_puja_y_dice_por_que():
 
 def test_mercado_vacio_o_sin_saldo_conocido_tiene_su_motivo():
     vacio = correr_compras([], {})
-    assert "No hay jugadores" in vacio.recomendaciones[0].detalle["motivo"]
+    assert "No hay nadie" in vacio.recomendaciones[0].detalle["motivo"]
     sin_saldo = correr_compras([oferta_mercado(20)], {20: delantero(20)}, saldo=None)
     assert sin_saldo.recomendaciones[0].detalle["motivo"] == "No se conoce tu saldo"
 

@@ -89,7 +89,7 @@ def test_texto_con_pujas_muestra_la_seccion_de_mercado():
 def test_texto_sin_pujas_dice_hoy_no_pujes_con_el_motivo():
     texto = main.texto_resultado(motor())
     assert "Mercado:" in texto
-    assert "Hoy no pujes: No hay jugadores de otros managers en el mercado" in texto
+    assert "Hoy no pujes: No hay nadie en el mercado" in texto
 
 
 def test_texto_con_ofertas_descartadas_las_muestra_como_contexto():
@@ -371,7 +371,12 @@ class NotifierFalso:
 
 CONFIG_TELEGRAM = {
     **CONFIG_MOTOR,
-    "notificaciones": {"silencio_nocturno": ["00:00", "08:00"], "max_pujas": 5},
+    "notificaciones": {
+        "silencio_nocturno": ["00:00", "08:00"],
+        "max_pujas": 5,
+        "repetida_tras_dias": 3,
+        "callar_venta_dias": 14,
+    },
 }
 
 

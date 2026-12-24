@@ -99,7 +99,7 @@ def precio_venta_esperado(
     return round(perfil.valor * factor)
 
 
-def _fuerza_calendario(
+def fuerza_calendario(
     j: FeaturesJugador, features: Features, config: dict
 ) -> tuple[float, int] | None:
     """(fuerza media de los rivales del horizonte, cuántos) o None sin partidos.
@@ -107,6 +107,7 @@ def _fuerza_calendario(
     rivales = [
         features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         for p in j.proximos[: config["horizonte_jornadas"]]
+        if not p.jugado
     ]
     if not rivales:
         return None
@@ -169,7 +170,7 @@ def _detectar(
             )
         )
 
-    calendario = _fuerza_calendario(j, features, config)
+    calendario = fuerza_calendario(j, features, config)
     margen = config["mercado"]["margen_calendario"]
     if calendario is not None and calendario[0] <= 1 - margen:
         fuerza, n = calendario
@@ -184,6 +185,15 @@ def _detectar(
             )
         )
     return señales
+
+
+def _por_importancia(
+    señales: list[tuple[str, Factor]], clasificacion: str
+) -> list[tuple[str, Factor]]:
+    """Delante, la señal que decide: el informe solo enseña la primera. A quien solo se
+    pone en el mercado lo pone ahí ser prescindible, no que baje un poco."""
+    primera = "prescindible" if clasificacion == EN_MERCADO else None
+    return sorted(señales, key=lambda s: s[0] != primera)
 
 
 def _evaluar(
@@ -249,7 +259,7 @@ def _evaluar(
         ya_en_mercado=ya_en_mercado,
         cuando=cuando,
         confianza=perfil.confianza,
-        factores=tuple(f for _, f in señales),
+        factores=tuple(f for _, f in _por_importancia(señales, clasificacion)),
         motivo=motivo,
     )
 

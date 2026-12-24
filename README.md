@@ -14,8 +14,9 @@ tú lo haces.
 
 - **Informe diario** con lo importante, y avisos con sonido solo si algo no puede esperar.
 - **Antes de cada jornada**, el once y el capitán, y un repaso dos horas antes si algo cambia.
-- **Menú en Telegram** (`/menu`): mercado, ventas, once, cláusulas, ficha de un jugador, qué
-  vender para conseguir un importe, ajustes y reglas de la liga.
+- **Menú en Telegram** (`/menu`): mercado, ventas, once, cláusulas, cómo están los rivales, qué
+  vender para conseguir un importe, ajustes y reglas de la liga. Escribe un nombre y te dice qué
+  hacer con ese jugador.
 - **Se evalúa solo:** mide qué pasó con cada recomendación y propone recalibrar sus modelos.
 
 Los modelos estiman si un jugador jugará, sus puntos, cómo cambiará su valor, el riesgo de que te

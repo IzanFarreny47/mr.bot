@@ -126,6 +126,7 @@ def test_los_tipos_estan_todos():
         "prejornada",
         "prejornada_cambios",
         "semanal",
+        "recordatorio",
         "copia",
     }
 

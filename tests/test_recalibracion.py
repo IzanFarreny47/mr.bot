@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
@@ -11,8 +12,10 @@ from core.recalibracion import (
     proponer_puntos,
     proponer_rivales,
     proponer_valor,
+    revisar_datos,
     revisar_puntos,
     revisar_rivales,
+    revisar_sesgos,
     revisar_valor,
 )
 from logic import mensajes
@@ -222,3 +225,55 @@ def test_un_cambio_disparatado_en_los_caros_no_lo_tapan_los_baratos():
     franjas = [1_000_000]
     assert not _cambia_de_golpe(filas, [pesos] * 2, [pesos] * 2, franjas, 0.5)
     assert _cambia_de_golpe(filas, [pesos] * 2, [pesos, al_reves], franjas, 0.5)
+
+
+# --- Fallos hacia un lado y datos que no llegan ----------------------------------
+
+
+def _con_ep(casos, ep):
+    return [replace(c, ep=ep(c)) for c in casos]
+
+
+def _acertados():
+    """Lo previsto es lo que pasó: ningún sesgo."""
+    return _con_ep(casos_de_puntos(), lambda c: c.puntos)
+
+
+def test_sin_sesgo_esta_al_dia():
+    assert revisar_sesgos(_acertados()).estado == "al_dia"
+
+
+def test_avisa_si_a_los_caros_les_quita_puntos():
+    caros = _con_ep(
+        _acertados(), lambda c: c.puntos - (3 if c.jugador.valor > 12e6 else 0)
+    )
+    r = revisar_sesgos(caros)
+    assert r.estado == "revisar"
+    assert "> 12M: predice 3,0 pts de menos" in r.texto
+    assert "< 2M" not in r.texto
+
+
+def test_un_sesgo_pequeno_o_viejo_no_avisa():
+    pequeno = _con_ep(_acertados(), lambda c: c.puntos + 0.3)
+    assert revisar_sesgos(pequeno).estado == "al_dia"
+    viejo = _con_ep(_acertados(), lambda c: c.puntos + (5 if c.jornada < 2 else 0))
+    assert revisar_sesgos(viejo).estado == "al_dia"
+
+
+def test_con_pocos_casos_no_se_opina_de_sesgos():
+    assert revisar_sesgos([]).estado == "faltan_datos"
+    assert revisar_sesgos(casos_de_puntos(1, 10)).estado == "faltan_datos"
+
+
+def test_avisa_si_hace_semanas_que_no_se_puede_medir_ninguna_jornada():
+    casos = casos_de_puntos(3)
+    ultima = max(c.fin for c in casos)
+    nuevas = [ultima + timedelta(days=7 * k) for k in (1, 2)]
+    assert revisar_datos(casos, [ultima], ultima + timedelta(days=90)) is None
+    assert revisar_datos(casos, [ultima, *nuevas], nuevas[0] + timedelta(20)) is None
+    r = revisar_datos(casos, [ultima, *nuevas], nuevas[0] + timedelta(days=22))
+    assert r.estado == "revisar"
+    assert r.texto.startswith("2 jornadas")
+    # Sin ningún caso medido (base de datos nueva): cuenta desde la primera acabada.
+    assert revisar_datos([], nuevas, nuevas[0] + timedelta(days=22)) is not None
+    assert revisar_datos([], [], ultima) is None

@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
-from logic.features import Features, FeaturesJugador, fin_de_ciclo
+from logic.features import Features, FeaturesJugador, fin_de_ciclo, horizonte_maximo
 from logic.formato import coma
 from logic.tipos import Factor, principales
 
@@ -27,7 +27,8 @@ class EPJornada:
     rival_id: int
     local: bool | None
     mu: float  # puntos si juega
-    ep: float  # p_juega × mu
+    ep: float  # p_juega × mu (0 si se adelantó y ya se jugó)
+    p_juega: float = 0.0  # la de esa jornada (un sancionado vuelve a la siguiente)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +71,15 @@ def _cuantil(q: float, p_juega: float, mu: float, sigma: float, minimo: float) -
     return round(float(max(alto, minimo)), 6) + 0.0
 
 
+# Desde aquí los puntos suben con cada millón: con el logaritmo solo, a los de más de
+# 20M se les quitaban casi 3 puntos por partido (2026-12-24).
+_CARO_DESDE_M = 12.0
+
+
+def millones_caros(millones: float) -> float:
+    return max(0.0, millones - _CARO_DESDE_M)
+
+
 def previa(j: FeaturesJugador, cfg: dict) -> float | None:
     """Puntos por partido jugado que se esperan de alguien de su precio y su posición
     (`puntos_esperados.previa_precio`): dice bastante más que la media de la posición.
@@ -77,9 +87,11 @@ def previa(j: FeaturesJugador, cfg: dict) -> float | None:
     pesos = cfg.get("previa_precio")
     if not pesos or not j.valor:
         return None
+    millones = j.valor / 1_000_000
     return (
         pesos["constante"]
-        + pesos["log_valor"] * math.log(j.valor / 1_000_000)
+        + pesos["log_valor"] * math.log(millones)
+        + pesos.get("millon_caro", 0.0) * millones_caros(millones)
         + pesos.get(j.posicion, 0.0)
     )
 
@@ -93,6 +105,7 @@ def predecir(
     cfg = config["puntos_esperados"]
     gamma = config["descuento_jornadas"]
     horizonte = config["horizonte_jornadas"]
+    lejos = horizonte_maximo(config)
     k = cfg["prior_partidos"]
 
     pos = contexto.medias_posicion.get(j.posicion)
@@ -151,7 +164,7 @@ def predecir(
     # (auditoría 2026-11-19, U4).
     numero = contexto.proxima_numero or (j.proximos[0].numero if j.proximos else None)
     fin = fin_de_ciclo(config, numero) if numero is not None else None
-    for i, p in enumerate(j.proximos[:horizonte]):
+    for i, p in enumerate(j.proximos[:lejos]):
         if fin is not None and p.numero is not None and p.numero > fin:
             break
         f_pos = contexto.factor_local.get(j.posicion, 1.0)
@@ -159,16 +172,28 @@ def predecir(
         fuerza = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         f_rival = 1 + cfg["peso_rival"] * (fuerza - 1)
         mu_k = mu * f_rival * f_loc
-        # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0).
-        p_k = (
-            disp.p_juega
-            if i == 0 or disp.p_juega_despues is None
-            else disp.p_juega_despues
-        )
+        # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0). Un
+        # partido adelantado que ya se jugó no puede dar puntos otra vez.
+        if p.jugado:
+            p_k = 0.0
+        elif i == 0 or disp.p_juega_despues is None:
+            p_k = disp.p_juega
+        elif i < len(disp.p_juega_jornadas):
+            p_k = disp.p_juega_jornadas[i]
+        else:
+            p_k = disp.p_juega_despues
         jornadas.append(
-            EPJornada(p.jornada_id, p.numero, p.rival_id, p.local, mu_k, p_k * mu_k)
+            EPJornada(
+                p.jornada_id,
+                p.numero,
+                p.rival_id,
+                p.local,
+                mu_k,
+                p_k * mu_k,
+                p_k,
+            )
         )
-        if i == 0:
+        if i == 0 and not p.jugado:
             mu_proxima = mu_k
             if f_rival != 1.0:
                 tipo = "débil" if f_rival > 1 else "fuerte"
@@ -187,8 +212,11 @@ def predecir(
                 )
 
     ep_proxima = jornadas[0].ep if jornadas else 0.0
-    ep_horizonte = sum(gamma**i * e.ep for i, e in enumerate(jornadas))
-    if jornadas and disp.p_juega < 1:
+    ep_horizonte = sum(gamma**i * e.ep for i, e in enumerate(jornadas[:horizonte]))
+    proxima_jugada = bool(jornadas) and j.proximos[0].jugado
+    if proxima_jugada:
+        factores.append(Factor("Su partido de la próxima jornada ya se jugó", -mu))
+    if jornadas and not proxima_jugada and disp.p_juega < 1:
         factores.append(
             Factor(
                 f"Probabilidad de jugar {disp.p_juega * 100:.0f} %",
@@ -196,7 +224,7 @@ def predecir(
             )
         )
 
-    if jornadas:
+    if jornadas and not proxima_jugada:
         suelo = cfg["puntos_minimos"]
         p20 = _cuantil(0.2, disp.p_juega, mu_proxima, sigma, suelo)
         p80 = _cuantil(0.8, disp.p_juega, mu_proxima, sigma, suelo)

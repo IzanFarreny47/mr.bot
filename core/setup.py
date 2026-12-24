@@ -16,7 +16,7 @@ import requests
 import yaml
 
 from core.config import combinar_config
-from core.paths import RAIZ
+from core.paths import RAIZ, solo_mio
 from logic.perfil import ESTILOS
 
 PATRON_TOKEN_TELEGRAM = re.compile(r"\d+:[\w-]{30,}")
@@ -392,6 +392,7 @@ def asistente(
         actualizar_env(texto_env, {k: v for k, v in valores.items() if v}),
         encoding="utf-8",
     )
+    solo_mio(ruta_env)
     propias = diferencias(base, config)
     ruta_config.write_text(
         CABECERA_CONFIG + yaml.safe_dump(propias, allow_unicode=True, sort_keys=False),

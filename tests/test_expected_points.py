@@ -213,6 +213,17 @@ def _con_previa(**extra):
     return config
 
 
+def test_a_las_estrellas_cada_millon_les_suma():
+    sin = {"partidos": 0, "media_partido": None, "ewma": None, "proximos": ()}
+    previa = {"constante": 4.0, "log_valor": 0.0, "millon_caro": 0.5}
+    config = _con_previa(previa_precio=previa)
+    puntos = [
+        _predecir(config=config, valor=v, **sin).mu_partido
+        for v in (5_000_000, 12_000_000, 14_000_000, 20_000_000)
+    ]
+    assert puntos == pytest.approx([4.0, 4.0, 5.0, 8.0])
+
+
 def test_previa_por_precio_para_quien_no_ha_jugado():
     sin = {"partidos": 0, "media_partido": None, "ewma": None, "proximos": ()}
     caro = _predecir(config=_con_previa(), valor=20_000_000, **sin)

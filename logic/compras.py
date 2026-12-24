@@ -30,7 +30,12 @@ from logic.valuation import (
     mejor_once,
     valor_para_mi,
 )
-from logic.ventas import coste_plan_venta, plan_financiacion, precio_venta_esperado
+from logic.ventas import (
+    coste_plan_venta,
+    fuerza_calendario,
+    plan_financiacion,
+    precio_venta_esperado,
+)
 
 CLARA = "clara"
 INTERESANTE = "interesante"
@@ -70,6 +75,7 @@ class Compra:
     recorte_riesgo: float = 0.0
     texto_riesgo: str | None = None
     cambio_7d: float = 0.0  # M3: cambio de valor esperado en 7 días (fracción)
+    cierra: str | None = None  # cuándo se resuelve la oferta (ISO)
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,12 +151,9 @@ def _tipos(
     ):
         ganancia = valoracion.valor_puntos + max(0, perfil.delta_7d)
         tipos.append(("vuelta_lesion", float(ganancia)))
-    rivales = [
-        features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
-        for p in j.proximos[: config["horizonte_jornadas"]]
-    ]
+    calendario = fuerza_calendario(j, features, config)
     # Fuerza > 1: la posición puntúa más que su media contra ese rival (rival fácil).
-    if rivales and sum(rivales) / len(rivales) >= 1 + cfg["margen_calendario"]:
+    if calendario and calendario[0] >= 1 + cfg["margen_calendario"]:
         tipos.append(("calendario", float(valoracion.valor_puntos)))
     if revaloriza and not puntua:
         tipos.append(("especulativa", float(perfil.delta_7d)))
@@ -291,6 +294,8 @@ def evaluar_oferta(
     defensivo al valor justo. Con `riesgo` (M4) la puja máxima se multiplica por
     `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
+    cierre = oferta.get("fecha_cierre")
+    cierra = cierre.isoformat() if cierre else None
     oferta = {**oferta, "posicion": j.posicion, "delta_pct_7d": j.delta_pct_7d}
     ks = jornadas_que_cuentan(features, config)
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
@@ -345,6 +350,8 @@ def evaluar_oferta(
             "precio_salida": salida,
             "valor_justo": valoracion.valor_justo,
             "puja_maxima": puja_maxima,
+            "maximo_valor": int(maxima),
+            "cierra": cierra,
             "motivo": motivo,
         }
     puja, p, beneficio = mejor
@@ -402,6 +409,7 @@ def evaluar_oferta(
         recorte_riesgo=recorte_riesgo,
         texto_riesgo=texto_riesgo,
         cambio_7d=perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0,
+        cierra=cierra,
     )
 
 
@@ -470,6 +478,7 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "recorte_riesgo": compra.recorte_riesgo,
             "texto_riesgo": compra.texto_riesgo,
             "cambio_7d": compra.cambio_7d,
+            "cierra": compra.cierra,
         },
     )
 
@@ -503,6 +512,7 @@ def _contexto(compra: Compra) -> dict:
         "valor_justo": compra.valor_justo,
         "puja_maxima": compra.puja_maxima,
         "beneficio": round(compra.beneficio),
+        "cierra": compra.cierra,
         "motivo": motivo,
     }
 
@@ -731,10 +741,12 @@ def recomendar_compras(
         )
 
     base = eleccion = seleccionar(disponible)
-    financiacion = _financiar(
-        base, seleccionar, disponible, situacion, mi_plantilla, features, precio,
-        config,
-    )  # fmt: skip
+    financiacion = None
+    if not plan.apartado:
+        financiacion = _financiar(
+            base, seleccionar, disponible, situacion, mi_plantilla, features, precio,
+            config,
+        )  # fmt: skip
     financiado = 0
     if financiacion is not None:
         eleccion, financiado, inputs_financiacion = financiacion
@@ -768,6 +780,8 @@ def recomendar_compras(
     contexto = [_contexto(c) for c in compras if c.jugador_id not in ids_elegidas]
     contexto += descartadas
     contexto.sort(key=lambda d: d["precio_salida"] - d["valor_justo"])
+    # Todas, para el veredicto de la ficha y la lista de las que casi compensan.
+    valoradas = [c for c in contexto if "puja_maxima" in c]
     contexto = contexto[: cfg["top_n_informe"]]
 
     if not pujas:
@@ -778,7 +792,7 @@ def recomendar_compras(
         elif disponible <= 0:
             motivo = "Sin saldo disponible por encima de la reserva"
         elif not ofertas:
-            motivo = "No hay jugadores de otros managers en el mercado"
+            motivo = "No hay nadie en el mercado"
         elif buenas:
             motivo = "Las compras interesantes no caben en tu saldo o tus plazas"
         else:
@@ -797,6 +811,7 @@ def recomendar_compras(
             for r in pujas
         ],
         "contexto": contexto,
+        "valoradas": valoradas,
         "financiacion": inputs_financiacion if financiado else None,
     }
     return ResultadoCompras(

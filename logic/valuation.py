@@ -43,6 +43,23 @@ class PerfilJugador:
     eps: tuple[float, ...]  # EP de cada jornada del horizonte (vacío = sin partidos)
     valor_inicio: int  # valor estimado al empezar la próxima jornada
     confianza: float = 1.0  # la menor de M1 y M2 (0-1)
+    # Valor estimado al empezar las jornadas siguientes (k = 1, 2...): quien sube de 5M
+    # deja de ser capitán ×3. Vacío = el de la próxima.
+    valores_despues: tuple[int, ...] = ()
+    # P(juega) en cada jornada (vacío = la de la próxima). Con la de la próxima para
+    # todas, un sancionado un partido o un lesionado que vuelve en dos semanas no
+    # entraba en ningún once del horizonte.
+    p_juega_ks: tuple[float, ...] = ()
+
+    def p_en(self, k: int) -> float:
+        if k >= len(self.eps):
+            return 0.0  # sin partido no puede puntuar
+        return self.p_juega_ks[k] if k < len(self.p_juega_ks) else self.p_juega
+
+    def valor_en(self, k: int) -> int:
+        if k <= 0 or not self.valores_despues:
+            return self.valor_inicio
+        return self.valores_despues[min(k, len(self.valores_despues)) - 1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +157,7 @@ def perfil_jugador(
     pts: PrediccionPuntos,
     pred_valor: PrediccionValor,
     valor_inicio: int,
+    valores_despues: tuple[int, ...] = (),
 ) -> PerfilJugador:
     """Perfil de valoración a partir de las predicciones de M1, M2 y M3."""
     return PerfilJugador(
@@ -152,20 +170,22 @@ def perfil_jugador(
         eps=tuple(e.ep for e in pts.ep_jornadas),
         valor_inicio=valor_inicio,
         confianza=min(disp.confianza, pts.confianza),
+        valores_despues=valores_despues,
+        p_juega_ks=tuple(e.p_juega for e in pts.ep_jornadas),
     )
 
 
 def candidatos_jornada(perfiles: list[PerfilJugador], k: int) -> list[CandidatoOnce]:
     """Candidatos al once de la jornada `k` del horizonte (0 = la próxima). Quien no
-    tiene partido esa jornada no puede puntuar: P(jugar) = 0."""
+    tiene partido esa jornada (o ya lo jugó) no puede puntuar: P(jugar) = 0."""
     return [
         CandidatoOnce(
             p.jugador_id,
             p.posicion,
             p.eps[k] if k < len(p.eps) else 0.0,
-            p.p_juega if k < len(p.eps) else 0.0,
+            p.p_en(k),
             p.p20,
-            p.valor_inicio,
+            p.valor_en(k),
         )
         for p in perfiles
     ]

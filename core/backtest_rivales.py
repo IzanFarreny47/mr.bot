@@ -165,8 +165,3 @@ def resueltas_desde_bd(bd, ahora: datetime) -> list:
         - timedelta(hours=HORAS_OFERTA)
     )
     return ofertas_resueltas(ofertas, compras, bd.mi_id())
-
-
-def desde_bd(bd, config: dict, ahora: datetime, modelo: ModeloRivales):
-    """Las ofertas resueltas hasta `ahora` y su calibración."""
-    return calibrar(resueltas_desde_bd(bd, ahora), modelo, config)

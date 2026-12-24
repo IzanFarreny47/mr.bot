@@ -115,6 +115,9 @@ def test_mensaje_y_texto():
 class _Bd:
     """Una lectura del mercado con el delantero 16 (vale 9 puntos por partido)."""
 
+    def valores_hasta(self, dia, dias):
+        return []
+
     def __init__(self, compras=(), puntos=9, filas=None, sube=500_000, pujas=()):
         self.compras, self.puntos, self.sube = list(compras), puntos, sube
         self.pujas = list(pujas)
@@ -162,9 +165,11 @@ class _Bd:
 
 @pytest.fixture
 def mercado(monkeypatch):
-    monkeypatch.setattr(simulacion, "cargar_datos", lambda bd, c: liga_con_fichable())
+    monkeypatch.setattr(simulacion, "cargar_datos", lambda *_: liga_con_fichable())
     monkeypatch.setattr(
-        simulacion, "cargar_situacion", lambda bd, c: con_mercado(oferta_fichable())
+        simulacion,
+        "cargar_situacion",
+        lambda bd, c: con_mercado(oferta_fichable()),
     )
 
 
@@ -225,7 +230,7 @@ def test_la_propuesta_es_la_de_ese_dia_por_esa_oferta(mercado):
 
 
 def test_lo_que_vende_otro_manager_no_se_mide(monkeypatch):
-    monkeypatch.setattr(simulacion, "cargar_datos", lambda bd, c: liga_con_fichable())
+    monkeypatch.setattr(simulacion, "cargar_datos", lambda *_: liga_con_fichable())
     monkeypatch.setattr(
         simulacion,
         "cargar_situacion",

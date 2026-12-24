@@ -437,6 +437,29 @@ ALTER TABLE puntos_jornada ADD COLUMN inferido INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE estadisticas_jornada ADD COLUMN visto_en TEXT
 """
 
+# El catálogo de Mister, solo cuando algo cambia: los puntos totales de un jugador el
+# lunes menos los del viernes son los de su partido (sin esperar a releer su ficha ni a
+# que acabe la jornada), y su estado es la reserva si falla la fuente de lesiones.
+_MIGRACION_14 = """
+CREATE TABLE catalogo_cambios (
+    jugador_id INTEGER NOT NULL,
+    leido_en TEXT NOT NULL,
+    puntos INTEGER NOT NULL,
+    estado TEXT,
+    PRIMARY KEY (jugador_id, leido_en)
+) WITHOUT ROWID
+"""
+
+# Jugadores que el usuario no quiere que se le vuelva a decir que venda (botón "No me lo
+# repitas" del menú), hasta cuándo.
+_MIGRACION_15 = """
+CREATE TABLE ventas_calladas (
+    jugador_id INTEGER PRIMARY KEY,
+    accion TEXT NOT NULL,
+    hasta TEXT NOT NULL
+)
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -451,7 +474,24 @@ MIGRACIONES: list[str] = [
     _MIGRACION_11,
     _MIGRACION_12,
     _MIGRACION_13,
+    _MIGRACION_14,
+    _MIGRACION_15,
 ]
+
+# De los estados del catálogo de Mister solo se ha visto "injury"; los demás son los
+# nombres probables. Uno desconocido se guarda igual, pero no dice nada al motor.
+_ESTADOS_MISTER = {
+    "injury": "lesion",
+    "suspended": "sancion",
+    "suspension": "sancion",
+    "doubt": "duda",
+}
+_ULTIMO_CATALOGO = """
+SELECT c.jugador_id, c.puntos, c.estado FROM catalogo_cambios c
+JOIN (SELECT jugador_id, MAX(leido_en) AS leido_en FROM catalogo_cambios
+      WHERE leido_en <= ? GROUP BY jugador_id) u
+ON u.jugador_id = c.jugador_id AND u.leido_en = c.leido_en
+"""
 
 # Con un partido aplazado, Mister da como "jugado con 0 puntos" el once que se había
 # anunciado (jornada 8 de 2026: 22 titulares de un partido que se jugó dos meses
@@ -646,6 +686,44 @@ class BaseDatos:
                 "UPDATE jugadores SET activo = 0 WHERE id = ?",
                 [(i,) for i in todos - vigentes],
             )
+
+    def guardar_cambios_catalogo(
+        self, catalogo: Iterable[JugadorCatalogo], leido_en: datetime
+    ) -> int:
+        """Los puntos totales y el estado (lesión, sanción) de cada jugador, solo si
+        han cambiado desde la última vez. Devuelve cuántos."""
+        ultimos = {
+            f["jugador_id"]: (f["puntos"], f["estado"])
+            for f in self._con.execute(_ULTIMO_CATALOGO, ("9999",))
+        }
+        ts = _iso(leido_en)
+        nuevas = [
+            (j.jugador_id, ts, j.puntos, j.estado)
+            for j in catalogo
+            if ultimos.get(j.jugador_id) != (j.puntos, j.estado)
+        ]
+        with self._con:
+            self._con.executemany(
+                "INSERT OR REPLACE INTO catalogo_cambios VALUES (?, ?, ?, ?)", nuevas
+            )
+        return len(nuevas)
+
+    def estados_catalogo_en(self, fecha_corte: datetime) -> list[dict]:
+        """Los que Mister daba por lesionados, sancionados o en duda, con la forma de
+        `estados_externos_en`: la reserva cuando falla la fuente de lesiones."""
+        dia = dia_madrid(fecha_corte)
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": "mister",
+                "fecha": dia,
+                "estado": _ESTADOS_MISTER[f["estado"]],
+                "probabilidad": None,
+                "vuelta": None,
+            }
+            for f in self._con.execute(_ULTIMO_CATALOGO, (_iso(fecha_corte),))
+            if f["estado"] in _ESTADOS_MISTER
+        ]
 
     def guardar_valores_catalogo(
         self, catalogo: Iterable[JugadorCatalogo], leido_en: datetime
@@ -1291,19 +1369,20 @@ class BaseDatos:
     def fichas_pendientes(
         self,
         catalogo: Iterable[JugadorCatalogo],
-        relevantes: Iterable[int] = (),
+        relevantes: Iterable[Iterable[int]] = (),
         jornada_acabada: datetime | None = None,
     ) -> list[int]:
         """Ids del catálogo cuya ficha falta (nunca leída) o está desfasada (su total
-        de puntos ha cambiado), y los `relevantes` (los míos, los de los rivales y los
-        del mercado) leídos antes del fin de la última jornada acabada
-        (`jornada_acabada`): quien no juega no cambia de puntos y su ficha no se
-        relee, así que no quedaría que su equipo jugó y él no.
+        de puntos ha cambiado), y los `relevantes` (grupos por orden de importancia: los
+        míos, los del mercado y los de los rivales) leídos antes del fin de la última
+        jornada acabada (`jornada_acabada`): quien no juega no cambia de puntos y su
+        ficha no se relee, así que no quedaría que su equipo jugó y él no.
 
         Orden: las nunca leídas, después las de los relevantes (desfasadas o tras la
-        jornada) y al final las demás desfasadas; dentro de cada grupo, las más
-        antiguas primero. Antes los relevantes iban al final y, con 40 fichas por
-        recogida, a un día de la jornada a 85 de 125 les faltaba la anterior
+        jornada), grupo a grupo, y al final las demás desfasadas; dentro de cada grupo,
+        las más antiguas primero. Con los tres grupos juntos, a una semana de la jornada
+        17 aún faltaban 8 de mis 18. Antes los relevantes iban al final y, con 40 fichas
+        por recogida, a un día de la jornada a 85 de 125 les faltaba la anterior
         (auditoría 2026-11-19, M1-2)."""
         guardadas = {
             f["id"]: (f["puntos_ficha"], f["ficha_leida_en"])
@@ -1311,22 +1390,25 @@ class BaseDatos:
                 "SELECT id, puntos_ficha, ficha_leida_en FROM jugadores"
             )
         }
-        relevantes = set(relevantes)
+        grupo_de: dict[int, int] = {}
+        for n, grupo in enumerate(relevantes):
+            for jid in grupo:
+                grupo_de.setdefault(jid, n)
         limite = _iso(jornada_acabada) if jornada_acabada is not None else None
         nunca, de_relevantes, desfasadas = [], [], []
         for j in catalogo:
             puntos, leida = guardadas.get(j.jugador_id, (None, None))
             if leida is None:
                 nunca.append(j.jugador_id)
-            elif j.jugador_id in relevantes and (
+            elif j.jugador_id in grupo_de and (
                 puntos != j.puntos or (limite is not None and leida < limite)
             ):
-                de_relevantes.append((leida, j.jugador_id))
+                de_relevantes.append((grupo_de[j.jugador_id], leida, j.jugador_id))
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
         return (
             nunca
-            + [i for _, i in sorted(de_relevantes)]
+            + [i for *_, i in sorted(de_relevantes)]
             + [i for _, i in sorted(desfasadas)]
         )
 
@@ -1571,6 +1653,34 @@ class BaseDatos:
             for f in filas
         ]
 
+    def partidos_jugados_antes(
+        self, fecha_corte: datetime
+    ) -> dict[tuple[int, int], datetime]:
+        """(jornada_id, equipo_id) → cuándo se supo que había jugado su partido, de las
+        jornadas sin acabar a `fecha_corte`: alguien de uno de los dos equipos ya tiene
+        puntos en ella."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT c.jornada_id, c.equipo_id, c.rival_id, "
+            # `leido_en` se pisa al releer la ficha; `visto_en` no, pero es posterior.
+            "MIN(MIN(p.leido_en, COALESCE(p.visto_en, p.leido_en))) AS visto "
+            "FROM calendario c "
+            "JOIN jornadas j ON j.jornada_id = c.jornada_id "
+            "JOIN puntos_jornada p ON p.jornada_id = c.jornada_id "
+            "AND p.rival_id = c.rival_id "
+            "WHERE j.fin > ? AND p.puntos <> 0 AND p.leido_en >= j.inicio "
+            "AND COALESCE(p.visto_en, p.leido_en) <= ? "
+            "GROUP BY c.jornada_id, c.equipo_id, c.rival_id",
+            (ts, ts),
+        )
+        jugados: dict[tuple[int, int], datetime] = {}
+        for f in filas:
+            visto = datetime.fromisoformat(f["visto"])
+            for equipo in (f["equipo_id"], f["rival_id"]):
+                clave = (f["jornada_id"], equipo)
+                jugados[clave] = min(visto, jugados.get(clave, visto))
+        return jugados
+
     def estadisticas_hasta(self, fecha_corte: datetime) -> list[dict]:
         """`estadisticas_jornada` de las jornadas terminadas, sin las marcadas como
         "sin datos" ni las leídas después. El JSON viene decodificado."""
@@ -1621,11 +1731,16 @@ class BaseDatos:
         hasta el corte, ya emparejados con Mister (los no emparejados se descartan)."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
+            # El último día de cada fuente, una vez: como subconsulta de cada fila,
+            # se recalculaba miles de veces.
+            "WITH u AS MATERIALIZED (SELECT fuente, MAX(fecha) AS fecha "
+            "FROM estado_jugador WHERE leido_en <= ? GROUP BY fuente) "
             "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
-            "e.vuelta FROM estado_jugador e JOIN mapeo_jugadores m "
+            "e.vuelta FROM u CROSS JOIN estado_jugador e "
+            "ON e.fuente = u.fuente AND e.fecha = u.fecha "
+            "JOIN mapeo_jugadores m "
             "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
-            "WHERE e.leido_en <= ? AND e.fecha = (SELECT MAX(x.fecha) "
-            "FROM estado_jugador x WHERE x.fuente = e.fuente AND x.leido_en <= ?) "
+            "WHERE e.leido_en <= ? "
             "ORDER BY e.fuente, m.jugador_id",
             (ts, ts),
         )
@@ -1937,12 +2052,20 @@ class BaseDatos:
 
     def resultados_jornada_hasta(self, fecha_corte: datetime) -> list[dict]:
         """Resultado de cada manager en las jornadas terminadas (`fin` <= corte):
-        `cobro` es el dinero que recibió al acabar la jornada."""
+        `cobro` es el dinero que recibió al acabar la jornada. Una jornada con un
+        partido suelto se paga cuando se juega su primera parte, no semanas después:
+        cuenta desde unos días tras su inicio (los cobros de la 23, jugada
+        a medias en diciembre, no existían hasta febrero)."""
+        fin = (
+            "CASE WHEN julianday(j.fin) - julianday(j.inicio) > 6 "
+            "THEN strftime('%Y-%m-%dT%H:%M:%S+00:00', j.inicio, '+4 days') "
+            "ELSE j.fin END"
+        )
         filas = self._con.execute(
-            "SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, j.fin "
+            f"SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, {fin} AS fin "
             "FROM resultados_jornada r "
             "JOIN jornadas j ON j.jornada_id = r.jornada_id "
-            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            f"WHERE j.fin IS NOT NULL AND {fin} <= ? "
             "ORDER BY r.jornada_id, r.manager_id",
             (_iso(fecha_corte),),
         )
@@ -1968,12 +2091,14 @@ class BaseDatos:
             "SELECT p.manager_id, p.jugador_id, j.posicion, p.protegido_hasta, "
             "p.valor, p.clausula, p.clausula_floor, p.clausula_multiplicador, "
             "p.clausula_paso, p.escudo "
-            "FROM plantillas_snapshot p "
-            "JOIN managers m ON m.id = p.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "FROM (SELECT x.manager_id AS mid, MAX(x.fecha) AS fecha "
+            "FROM plantillas_snapshot x JOIN managers m "
+            "ON m.id = x.manager_id AND m.activo = 1 AND m.es_yo = 0 "
+            "WHERE x.leido_en <= ? GROUP BY x.manager_id) u "
+            "CROSS JOIN plantillas_snapshot p "
+            "ON p.fecha = u.fecha AND p.manager_id = u.mid "
             "LEFT JOIN jugadores j ON j.id = p.jugador_id "
-            "WHERE p.leido_en <= ? AND p.fecha = (SELECT MAX(x.fecha) "
-            "FROM plantillas_snapshot x WHERE x.manager_id = p.manager_id "
-            "AND x.leido_en <= ?) ORDER BY p.manager_id, p.jugador_id",
+            "WHERE p.leido_en <= ? ORDER BY p.manager_id, p.jugador_id",
             (ts, ts),
         )
         plantillas: dict[int, list[dict]] = {}
@@ -1994,6 +2119,13 @@ class BaseDatos:
             "SELECT firma FROM avisos_enviados WHERE clave = ?", (clave,)
         ).fetchone()
         return fila["firma"] if fila else None
+
+    def aviso_desde(self, clave: str) -> datetime | None:
+        """Cuándo se anotó el aviso de esa clave."""
+        fila = self._con.execute(
+            "SELECT enviado_en FROM avisos_enviados WHERE clave = ?", (clave,)
+        ).fetchone()
+        return datetime.fromisoformat(fila["enviado_en"]) if fila else None
 
     def guardar_aviso(self, clave: str, firma: str, enviado_en: datetime) -> None:
         with self._con:
@@ -2099,6 +2231,40 @@ class BaseDatos:
         return None if inicio is None else datetime.fromisoformat(inicio)
 
     # --- Menú de Telegram (core/menu.py) ------------------------------------------
+
+    def ventas_repetidas(self, ahora: datetime, dias: int) -> set[tuple[int, str]]:
+        """(jugador, acción) de las ventas ya recomendadas en `dias` días distintos de
+        la última semana (sin contar hoy): decirlas otra vez arriba no aporta."""
+        hoy = dia_madrid(ahora)
+        filas = self._con.execute(
+            "SELECT jugador_id, accion FROM recomendaciones WHERE tipo = 'venta' "
+            "AND fecha >= ? AND fecha < ? GROUP BY jugador_id, accion "
+            "HAVING COUNT(DISTINCT fecha) >= ?",
+            ((hoy - timedelta(days=7)).isoformat(), hoy.isoformat(), dias),
+        )
+        return {(f["jugador_id"], f["accion"]) for f in filas}
+
+    def callar_venta(
+        self, jugador_id: int, accion: str, hasta: datetime | None
+    ) -> None:
+        """No recomendar su venta en el informe hasta entonces (None: se quita)."""
+        with self._con:
+            if hasta is None:
+                self._con.execute(
+                    "DELETE FROM ventas_calladas WHERE jugador_id = ?", (jugador_id,)
+                )
+            else:
+                self._con.execute(
+                    "INSERT OR REPLACE INTO ventas_calladas VALUES (?, ?, ?)",
+                    (jugador_id, accion, _iso(hasta)),
+                )
+
+    def ventas_calladas(self, ahora: datetime) -> set[tuple[int, str]]:
+        filas = self._con.execute(
+            "SELECT jugador_id, accion FROM ventas_calladas WHERE hasta > ?",
+            (_iso(ahora),),
+        )
+        return {(f["jugador_id"], f["accion"]) for f in filas}
 
     def buscar_jugadores(self, texto: str, limite: int = 8) -> list[dict]:
         """Jugadores activos cuyo nombre contiene `texto` (sin tildes ni mayúsculas),
@@ -2504,7 +2670,12 @@ class BaseDatos:
         que ya tienen resultado evaluado."""
         recomendaciones = list(recomendaciones)
         dia = dia_madrid(fecha_corte).isoformat()
-        inputs_json = json.dumps(inputs, ensure_ascii=False)
+        # Todo lo usado para decidir va una vez por tanda, en la primera; las demás,
+        # solo lo que se consulta (repetirlo entero era la cuarta parte de la BD).
+        completos = json.dumps(inputs, ensure_ascii=False)
+        basicos = json.dumps(
+            {k: inputs[k] for k in ("fecha_corte", "jornada") if k in inputs}
+        )
         with self._con:
             for tipo in {r.tipo for r in recomendaciones}:
                 self._con.execute(
@@ -2532,12 +2703,12 @@ class BaseDatos:
                             ],
                             ensure_ascii=False,
                         ),
-                        inputs_json,
+                        basicos if i else completos,
                         # Solo el once: es lo único que se evalúa con su detalle.
                         json.dumps(r.detalle, ensure_ascii=False)
                         if r.tipo == "alineacion" and r.detalle
                         else None,
                     )
-                    for r in recomendaciones
+                    for i, r in enumerate(recomendaciones)
                 ],
             )

@@ -1,7 +1,10 @@
 from copy import deepcopy
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from logic import recommender
 from logic.plan import plan_inicial
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE, liga, mi_plantilla, plan_de, puja, rec, situacion
@@ -209,3 +212,37 @@ def test_un_clausulazo_posterior_al_corte_no_cuenta_en_el_plan_inicial():
     }
     plan = plan_inicial(sit(liga=liga(eventos=[posterior])), CONFIG)
     assert plan.clausulazos_restantes == CONFIG["liga"]["clausulazos_hechos_max_dia"]
+
+
+# --- Reparto del dinero entre pujas y un clausulazo -----------------------------------
+
+
+def _reparto(monkeypatch, gana_puja, gana_clausula):
+    """Con 10M: una puja de 6M y una cláusula de 8M. ¿Se queda la puja?"""
+
+    def compras(sit, mercado, mios, feats, precio, config, plan, *_):
+        cabe = plan.saldo_jornada >= 6_000_000
+        pujas = (replace(puja(6_000_000), score=gana_puja),) if cabe else ()
+        return SimpleNamespace(pujas=pujas, recomendaciones=pujas)
+
+    ataque = SimpleNamespace(
+        jugador_id=2, manager_id=9, clausula=8_000_000, beneficio=gana_clausula
+    )
+    monkeypatch.setattr(recommender, "recomendar_compras", compras)
+    monkeypatch.setattr(recommender, "candidatos_ataque", lambda *_: ([ataque], []))
+    campos = "situacion mercado features precio modelo riesgos rivales perfiles"
+    defensa = SimpleNamespace(contexto=None)
+    e = SimpleNamespace(**dict.fromkeys(campos.split()), defensa=defensa, config=CONFIG)
+    plan = plan_inicial(sit(10_000_000), CONFIG)
+    return bool(recommender._repartir_dinero(e, plan, []).pujas)
+
+
+def test_se_guarda_dinero_para_un_clausulazo_mejor_que_la_puja(monkeypatch):
+    assert _reparto(monkeypatch, 1_000_000, 3_000_000) is False
+    assert _reparto(monkeypatch, 3_000_000, 1_000_000) is True
+
+
+def test_lo_apartado_se_acumula_y_no_es_un_gasto():
+    plan = plan_inicial(sit(10_000_000), CONFIG).apartar(3_000_000, 1).apartar(1, 0)
+    assert plan.apartado == 3_000_001 and plan.saldo_jornada == 6_999_999
+    assert plan.plazas == 6 and plan.gasto_clausulas == 0
