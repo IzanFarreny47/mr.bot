@@ -82,13 +82,14 @@ def test_config_example_tiene_los_parametros_de_d2_y_d6():
         "liquidez_permanente",
         "factor_precio_juego",
         "umbral_venta",
+        "factor_bajada",
         "umbral_bajada",
         "umbral_titularidad",
         "umbral_ep_prescindible",
         "max_ventas_plan",
         "candidatos_plan",
     }
-    assert config["saldo"].keys() == {"mercados_aviso"}
+    assert config["saldo"].keys() == {"mercados_alarma", "mercados_aviso"}
 
 
 def test_config_example_tiene_los_parametros_de_d5():

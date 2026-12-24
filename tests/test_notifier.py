@@ -240,3 +240,18 @@ def test_silenciado_todo_llega_sin_sonido_tambien_lo_urgente():
     n._silenciar_hasta = "2026-10-28T09:00+00:00"  # ya pasó
     n.enviar("🚨 urgente", urgente=True)
     assert sesion.enviados[-1]["disable_notification"] is False
+
+
+def test_si_telegram_no_entiende_el_formato_va_sin_el():
+    class Quisquillosa(_Sesion):
+        def post(self, url, data, timeout):
+            super().post(url, data, timeout)
+            if "parse_mode" in data:
+                error = "Bad Request: can't parse entities: unclosed tag"
+                return _Respuesta(400, {"ok": False, "description": error})
+            return _Respuesta()
+
+    sesion = Quisquillosa()
+    assert notifier(sesion).enviar("<b>Vende</b> a A &amp; B <i>ya") == 1
+    assert sesion.enviados[-1]["text"] == "Vende a A & B ya"
+    assert sesion.enviados[-1]["chat_id"] == "42"

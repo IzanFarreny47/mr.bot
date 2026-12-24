@@ -1,7 +1,9 @@
 import json
 from copy import deepcopy
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+
+import pytest
 
 from logic.features import JornadaProxima
 from logic.saldo import gestionar_saldo, mercados_antes_de_jornada
@@ -124,7 +126,7 @@ def test_los_horarios_de_los_mercados_salen_de_config():
 
 
 def test_saldo_negativo_da_alerta_urgente_con_plan_de_venta():
-    sit = en_jornada(5_000_000)
+    sit = en_jornada(5_000_000, inicio=INICIO_HOY)
     r = gestionar(sit, [puja(8_000_000)])
     assert r.inputs["saldo_proyectado"] == -3_000_000
     (alerta,) = r.inputs["alertas"]
@@ -169,12 +171,34 @@ def test_sin_mercados_restantes_tambien_avisa_de_que_hay_que_actuar_hoy():
 def test_con_margen_de_mercados_la_alerta_no_dice_actua_hoy():
     r = gestionar(en_jornada(5_000_000), [puja(8_000_000)])
     assert r.inputs["mercados_antes_de_jornada"] == 7
-    assert "actúa hoy" not in r.inputs["alertas"][0]
+    (rec,) = r.recomendaciones
+    # Con mercados de sobra y ventas que lo cubren, se dice sin alarma.
+    assert (rec.accion, rec.detalle["urgente"]) == ("cubrir_saldo", False)
+    assert rec.factores[0].descripcion.startswith("Si ganas todas tus pujas")
+    assert "actúa hoy" not in rec.factores[0].descripcion
+    assert r.inputs["alertas"] == []
+
+
+@pytest.mark.parametrize(
+    ("saldo", "futuro", "horas", "urgente"),
+    [
+        (5_000_000, -2_000_000, 72, False),  # las pujas ya puestas en Mister
+        (5_000_000, -2_000_000, 40, False),  # quedan 4 mercados
+        (5_000_000, -2_000_000, 30, True),  # quedan 3
+        (-1_000_000, -1_000_000, 72, True),  # ya está en negativo
+        (-1_000_000, None, 72, True),
+        (None, -1_000_000, 72, True),  # no se sabe si es por las pujas
+    ],
+)
+def test_cuando_suena_la_alarma_del_saldo(saldo, futuro, horas, urgente):
+    inicio = CORTE + timedelta(hours=horas)
+    r = gestionar(en_jornada(saldo, futuro=futuro, inicio=inicio))
+    assert r.recomendaciones[0].detalle["urgente"] is urgente
 
 
 def test_el_umbral_de_mercados_sale_de_config():
     cfg = deepcopy(CONFIG)
-    cfg["saldo"]["mercados_aviso"] = 7
+    cfg["saldo"]["mercados_aviso"] = cfg["saldo"]["mercados_alarma"] = 7
     r = gestionar(en_jornada(5_000_000), [puja(8_000_000)], config=cfg)
     assert "Último mercado antes de la jornada: actúa hoy" in r.inputs["alertas"][0]
     cfg["saldo"]["mercados_aviso"] = 0
@@ -249,10 +273,21 @@ def test_el_plan_de_emergencia_no_incluye_a_quien_ya_sale():
     sit = en_jornada(5_000_000)
     plan = gestionar(sit, [puja(8_000_000)]).planes_venta[0].jugadores
     assert plan
-    # El mismo escenario, con esos jugadores ya vendidos por otra recomendación.
-    r = gestionar(sit, [puja(8_000_000), *map(vendido, plan)])
+    # El mismo escenario, con esos jugadores vendidos en una oferta que se acepta: su
+    # dinero ya está en el saldo.
+    ofertas = [rec("oferta_recibida", "aceptar", 1, j) for j in plan]
+    r = gestionar(sit, [puja(8_000_000), *ofertas])
     assert not set(plan) & set(r.planes_venta[0].jugadores)
     assert not set(plan) & set(r.recomendaciones[0].detalle["plan"]["jugadores"])
+
+
+def test_el_plan_de_emergencia_cuenta_con_los_que_ya_se_iban_a_vender():
+    """Su dinero no está en el saldo: dejarlos fuera mandaba vender al portero titular
+    teniendo a uno lesionado que el mismo informe ponía a la venta."""
+    sit = en_jornada(5_000_000)
+    plan = gestionar(sit, [puja(8_000_000)]).planes_venta[0].jugadores
+    r = gestionar(sit, [puja(8_000_000), *map(vendido, plan)])
+    assert r.planes_venta[0].jugadores == plan
 
 
 def test_los_blindajes_no_disparan_el_aviso_de_reponer_la_reserva():

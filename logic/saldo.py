@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from core.tiempo import MADRID, dia_madrid
 from logic.features import Features, Situacion
 from logic.formato import euros
+from logic.rules import saldo_proyectado
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import PerfilJugador, PrecioPunto
 from logic.ventas import PlanVenta, plan_financiacion, vender_para
@@ -82,8 +83,10 @@ def gestionar_saldo(
     menos TODAS las pujas, como si se ganaran todas, más las ofertas que se aceptan y
     menos las cláusulas (clausulazos y blindajes). Blindar puede usar la reserva, así
     que el aviso de reponerla se calcula sin los blindajes (el saldo negativo, con
-    todo). Los jugadores que ya se van (`plan.salen`) no pueden entrar otra vez en el
-    plan de venta de emergencia."""
+    todo). Los de las ofertas que se aceptan (`plan.cobrados`) ya suman en el saldo y no
+    pueden entrar otra vez en el plan de venta de emergencia; los que solo se
+    recomienda vender sí: su dinero no está contado, y dejarlos fuera hacía vender al
+    portero titular teniendo a otro que sobraba."""
     proyectado = plan.saldo_jornada
     reserva = plan.reserva
     inicio = inicio_que_importa(situacion)
@@ -147,9 +150,28 @@ def gestionar_saldo(
             )
         )
     elif proyectado < 0:
+        # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
+        sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
+        venta = vender_para(
+            reserva, sin_pujas, perfiles, features, precio, config, plan.cobrados
+        )
+        mejor = venta[0]
+        # Si solo falta por pujas que a lo mejor no se ganan, hay ventas que lo cubren y
+        # quedan mercados para hacerlas, no es una alarma (sonaba a diario). Las que ya
+        # están puestas en Mister son lo que va del saldo al saldo futuro.
+        puestas = 0
+        if situacion.saldo is not None:
+            puestas = max(0, situacion.saldo - saldo_proyectado(situacion))
+        urgente = (
+            mercados is None
+            or mercados <= config["saldo"]["mercados_alarma"]
+            or proyectado + plan.pujas + puestas < 0
+            or not mejor.suficiente
+        )
         texto = (
-            f"URGENTE: tu saldo al empezar la jornada sería {euros(proyectado)} y "
-            "con saldo negativo no puntúas"
+            f"{'URGENTE: tu' if urgente else 'Si ganas todas tus pujas, tu'} saldo al "
+            f"empezar la jornada sería {euros(proyectado)} y con saldo negativo no "
+            "puntúas"
         )
         if mercados is not None and mercados <= config["saldo"]["mercados_aviso"]:
             texto += ". " + (
@@ -157,13 +179,8 @@ def gestionar_saldo(
                 if mercados
                 else "Ya no queda ningún mercado antes de la jornada: actúa hoy"
             )
-        alertas.append(texto)
-        # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
-        sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
-        venta = vender_para(
-            reserva, sin_pujas, perfiles, features, precio, config, plan.salen
-        )
-        mejor = venta[0]
+        if urgente:  # si no, ya va con las ventas
+            alertas.append(texto)
         factores = [Factor(texto, float(proyectado)), *mejor.factores]
         recomendaciones.append(
             Recomendacion(
@@ -175,7 +192,7 @@ def gestionar_saldo(
                 confianza=1.0,
                 factores=tuple(factores),
                 detalle={
-                    "urgente": True,
+                    "urgente": urgente,
                     "saldo_proyectado": proyectado,
                     "mercados_antes_de_jornada": mercados,
                     "plan": _plan_a_dict(mejor),

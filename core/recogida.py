@@ -68,6 +68,7 @@ class ResumenRecogida:
     sin_emparejar: int = 0  # equipos y jugadores externos sin pareja en Mister
     fuentes_caidas: tuple[str, ...] = ()
     ofertas: int = 0  # ofertas recibidas leídas
+    rivales_ilegibles: int = 0  # plantillas de rivales que no se han podido leer
     reinicio: bool = False  # los puntos de todos han bajado: época nueva (core/epocas)
 
 
@@ -234,7 +235,7 @@ def recoger(
     reinicio = comprobar_reinicio(bd, puntos_antes, ahora(), config)
 
     proteccion = config["liga"]["proteccion_clausula_dias"]
-    plantillas = 0
+    plantillas = ilegibles = 0
     # Los que pueden entrar en mis decisiones: sus fichas se releen tras cada jornada.
     mios: set[int] = set()
     de_rivales: set[int] = set()
@@ -244,11 +245,20 @@ def recoger(
         if m.manager_id == mi_id:
             plantilla = cliente.get_mi_equipo()  # trae también el saldo
         else:
-            plantilla = cliente.get_equipo_manager(m.manager_id)
+            try:
+                plantilla = cliente.get_equipo_manager(m.manager_id)
+            except ContratoRoto as e:
+                # Vale la última que se leyó: sin él hay informe, sin el mío no.
+                log.warning("plantilla de un rival ilegible, se salta: %s", e)
+                ilegibles += 1
+                continue
         bd.guardar_plantilla(plantilla, ahora(), proteccion)
         suyos = mios if m.manager_id == mi_id else de_rivales
         suyos |= {j.jugador_id for j in plantilla.jugadores}
         plantillas += 1
+
+    if ilegibles > 1 and plantillas <= 1:  # todas: ha cambiado la respuesta
+        raise ContratoRoto("perfil de manager", "ninguna plantilla rival se lee")
 
     ofertas_recibidas = _recoger_ofertas_recibidas(cliente, bd, ahora)
 
@@ -294,11 +304,12 @@ def recoger(
         eventos=len(eventos),
         fichas=de_calendario + fichas,
         fichas_pendientes=len(por_actualizar) - fichas,
-        completo=completo and limpio,
+        completo=completo and limpio and not ilegibles,
         estadisticas=estadisticas,
         estadisticas_pendientes=len(pares) - estadisticas,
         ofertas=ofertas_recibidas,
         reinicio=reinicio,
+        rivales_ilegibles=ilegibles,
         **externo,
     )
 

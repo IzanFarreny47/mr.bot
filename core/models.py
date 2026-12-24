@@ -155,7 +155,7 @@ class JugadorCatalogo:
     posicion: str
     equipo_id: int
     valor: int
-    valor_anterior: int
+    valor_anterior: int | None  # None si Mister no lo da
     puntos: int
     media: float
     estado: str | None

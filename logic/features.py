@@ -17,6 +17,7 @@ from itertools import pairwise
 
 from core.database import BaseDatos
 from core.tiempo import dia_madrid
+from logic.vueltas import jornada_de_sancion, partidos_de_sancion
 
 _MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
 DIAS_HISTORIAL = 365  # historial de valor que se mira (el nombre de valor_max_365)
@@ -116,6 +117,9 @@ class FeaturesJugador:
     estado_externo: str | None = None  # lesion | duda | disponible | sancion
     prob_disponible_externa: float | None = None  # tal cual la da la fuente, 0-1
     vuelta_externa: str | None = None
+    desde_externa: str | None = None  # «Desde 21/12 (3 días)»
+    # Sancionado: partidos que se pierde además del próximo de `proximos`.
+    sancion_despues: int = 0
     rol_alineacion: str | None = None  # titular | suplente
     prob_titular_externa: float | None = None  # 0-1
 
@@ -160,6 +164,7 @@ class Features:
     # La jornada para la que se decide ya ha empezado (con su inicio efectivo): quien
     # cambia de dueño ahora no suma ni pierde sus puntos de esta jornada.
     jornada_en_curso: bool = False
+    siguiente_inicio: datetime | None = None  # el de la primera sin empezar
 
 
 # --- Carga ---------------------------------------------------------------------
@@ -167,6 +172,8 @@ class Features:
 
 # Con la fuente de lesiones caída más días que estos, vale más lo que diga Mister.
 _DIAS_FUENTE_VIEJA = 2
+# La lista de sancionados de hasta estos días antes de una jornada es la de esa jornada.
+_DIAS_LISTA_VIGENTE = 3
 
 
 def _estados(bd: BaseDatos, fecha_corte: datetime) -> list[dict]:
@@ -649,10 +656,29 @@ def _externos(estado: dict | None, alineacion: dict | None) -> dict[str, object]
         resultado["estado_externo"] = estado["estado"]
         resultado["prob_disponible_externa"] = estado["probabilidad"]
         resultado["vuelta_externa"] = estado["vuelta"]
+        resultado["desde_externa"] = estado.get("desde")
     if alineacion:
         resultado["rol_alineacion"] = alineacion["rol"]
         resultado["prob_titular_externa"] = alineacion["probabilidad"]
     return resultado
+
+
+def _sancion_despues(
+    estado: dict, empezada_el: date | None, proxima: int | None = None
+) -> int:
+    """Los partidos que se pierde después del próximo (`proxima`, su número). Con la
+    jornada en curso (`empezada_el`), la fuente ya da las sanciones de la siguiente: por
+    tarjetas lo dice ella; en las demás, si no salía en la lista de justo antes de
+    empezar."""
+    jornada = jornada_de_sancion(estado.get("detalle"))
+    if jornada is not None and proxima is not None:
+        return int(jornada > proxima)
+    partidos = partidos_de_sancion(estado.get("detalle"))
+    visto, sin_ella = estado.get("visto_desde"), estado.get("sin_ella")
+    if empezada_el is None or visto is None or sin_ella is None:
+        return partidos
+    justo_antes = empezada_el - timedelta(days=_DIAS_LISTA_VIGENTE)
+    return partidos + (visto > empezada_el and sin_ella >= justo_antes)
 
 
 def _primero_por_jugador(filas: list[dict]) -> dict[int, dict]:
@@ -695,11 +721,13 @@ def _proximos(
     calendario: list[dict],
     futuras: dict[int, dict],
     horizonte: int,
-    adelantados: set[tuple[int, int]] = frozenset(),
+    adelantados: set[tuple[int, int]],
+    efectivas: dict[int, tuple[datetime | None, datetime | None]],
 ) -> dict[int, tuple[PartidoFuturo, ...]]:
     """Los próximos partidos de cada equipo, uno por jornada. El que ya se jugó se
     deja en su sitio, marcado: si se quitara, los siguientes pasarían a la jornada
-    anterior y se compararían con los de otra."""
+    anterior y se compararían con los de otra. El calendario da a todos la fecha del
+    primero: en la 23, adelantada para cuatro equipos, la buena es la efectiva."""
     por_equipo: dict[int, list[PartidoFuturo]] = defaultdict(list)
     # Por número de jornada (el orden en que se juegan), no por id.
     ordenado = sorted(
@@ -713,14 +741,18 @@ def _proximos(
     for c in ordenado:
         jornada = futuras.get(c["jornada_id"])
         if jornada is not None:
+            jugado = (c["jornada_id"], c["equipo_id"]) in adelantados
+            inicio, efectivo = c["inicio"], efectivas.get(c["jornada_id"])
+            if not jugado and inicio and efectivo and efectivo[0]:
+                inicio = max(inicio, efectivo[0])
             por_equipo[c["equipo_id"]].append(
                 PartidoFuturo(
                     jornada_id=c["jornada_id"],
                     numero=jornada["numero"],
                     rival_id=c["rival_id"],
                     local=c["local"],
-                    inicio=c["inicio"],
-                    jugado=(c["jornada_id"], c["equipo_id"]) in adelantados,
+                    inicio=inicio,
+                    jugado=jugado,
                 )
             )
     return {e: tuple(p[:horizonte]) for e, p in por_equipo.items()}
@@ -769,6 +801,7 @@ def calcular_features(
     # vieja con un partido aplazado (la 8 hasta el 9-dic) se colaba como la primera
     # y el once y el capitán se calculaban con su rival (auditoría 2026-11-19, U1).
     proxima = proxima_jornada(datos.jornadas, fecha_corte)
+    efectivas = fechas_efectivas(datos.jornadas)
     if proxima is not None:
         futuras = {
             jid: j
@@ -780,7 +813,11 @@ def calcular_features(
         futuras,
         horizonte_maximo(config),
         datos.adelantados,
+        efectivas,
     )
+    inicio = efectivas[proxima["jornada_id"]][0] if proxima is not None else None
+    en_curso = inicio is not None and inicio < fecha_corte
+    empezada_el = dia_madrid(inicio) if en_curso else None
 
     ultima_terminada = sorted(terminadas)
 
@@ -798,6 +835,10 @@ def calcular_features(
         variables |= _estadisticas(stats, cfg["estadisticas"], ventana)
         variables |= _valor(series.get(jid, []), cfg["dias_volatilidad"])
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
+        if variables.get("estado_externo") == "sancion":
+            variables["sancion_despues"] = _sancion_despues(
+                estado_de[jid], empezada_el, proxima["numero"] if proxima else None
+            )
         lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
         if lesiones:
             variables["jornadas_lesionado"] = len(lesiones)
@@ -823,7 +864,6 @@ def calcular_features(
     ]
     # Por la fecha efectiva: el partido aplazado de la 8 se jugó dos días después de
     # acabar la 15. No por el número: la 1 de una temporada va después de la 38.
-    efectivas = fechas_efectivas(datos.jornadas)
     ultima = max(
         (j for j in datos.jornadas if j["jornada_id"] in terminadas),
         key=lambda j: (efectivas[j["jornada_id"]][1] or j["fin"], j["jornada_id"]),
@@ -839,8 +879,11 @@ def calcular_features(
         factor_local=factor_local(estadisticas, datos.jugadores),
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
-        jornada_en_curso=proxima is not None
-        and (efectivas[proxima["jornada_id"]][0] or fecha_corte) < fecha_corte,
+        jornada_en_curso=en_curso,
+        siguiente_inicio=min(
+            (i for i, _ in efectivas.values() if i is not None and i > fecha_corte),
+            default=None,
+        ),
         ultima_jornada_fin=min(
             ultima["fin"],
             efectivas[ultima["jornada_id"]][1] or ultima["fin"],
@@ -924,7 +967,14 @@ def fechas_efectivas(
         if en_su_sitio:  # el suelto es el del final (aplazado)
             efectivas[j["jornada_id"]] = (inicio, inicio + _DURACION_TIPICA)
         else:  # el suelto es el del principio (adelantado)
-            efectivas[j["jornada_id"]] = (fin - _DURACION_TIPICA, fin)
+            # El primer partido de verdad, si ya se sabe; si no, un fin de semana.
+            suyos = [
+                p for p in j.get("partidos", ()) if fin - _DURACION_MAXIMA <= p <= fin
+            ]
+            efectivas[j["jornada_id"]] = (
+                min(suyos, default=fin - _DURACION_TIPICA),
+                fin,
+            )
         if j["numero"] is not None:
             inicio_de[j["numero"]] = efectivas[j["jornada_id"]][0]
     return efectivas

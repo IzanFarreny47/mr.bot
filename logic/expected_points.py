@@ -172,8 +172,9 @@ def predecir(
         fuerza = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         f_rival = 1 + cfg["peso_rival"] * (fuerza - 1)
         mu_k = mu * f_rival * f_loc
-        # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0). Un
-        # partido adelantado que ya se jugó no puede dar puntos otra vez.
+        # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0),
+        # salvo lo que diga `p_juega_jornadas`. Un partido adelantado que ya se jugó no
+        # puede dar puntos otra vez.
         if p.jugado:
             p_k = 0.0
         elif i == 0 or disp.p_juega_despues is None:

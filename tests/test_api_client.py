@@ -880,4 +880,32 @@ def test_catalogo_con_un_jugador_sin_valor_no_falla():
     contenido["players"][1]["prev_value"] = None
     jugadores = _parsear_catalogo(contenido)
     assert len(jugadores) == len(contenido["players"]) - 1
-    assert jugadores[0].valor_anterior == jugadores[0].valor
+    assert jugadores[0].valor_anterior is None  # no se inventa
+
+
+@pytest.mark.parametrize(("rotos", "falla"), [(2, False), (6, True)])
+def test_los_ilegibles_se_cuentan_en_todo_el_listado(monkeypatch, rotos, falla):
+    """Dos en una página de 50 no son un cambio de la respuesta; muchos, sí."""
+    base = datos("lista_jugadores.json")["players"][0]
+    filas = [{**base, "id": n} for n in range(150)]
+    for fila in filas[:rotos]:
+        fila["value"] = None
+    paginas = iter([filas[:50], filas[50:100], filas[100:], []])
+    cliente = object.__new__(MisterClient)
+    monkeypatch.setattr(
+        cliente, "_pedir_json", lambda *a, **k: {"players": next(paginas)}
+    )
+    if falla:
+        with pytest.raises(ContratoRoto, match="6 jugadores ilegibles"):
+            cliente.get_todos_los_jugadores()
+    else:
+        assert len(cliente.get_todos_los_jugadores()) == 148
+
+
+def test_en_una_plantilla_un_valor_vacio_es_el_de_ayer():
+    perfil = copy.deepcopy(datos("perfil_manager.json"))
+    uno, otro = perfil["team_now"][:2]
+    uno["value"], otro["prev_value"], otro["points"] = None, None, None
+    a, b = _parsear_plantilla(perfil).jugadores[:2]
+    assert a.valor == a.valor_anterior == round(float(uno["prev_value"]))
+    assert b.valor_anterior == b.valor and b.puntos == 0

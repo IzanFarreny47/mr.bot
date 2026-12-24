@@ -24,7 +24,7 @@ from logic.simulacion import CompraSimulada
 from logic.valuation import (
     cache_onces,
     ep_mejor_once,
-    jornadas_que_cuentan,
+    jornadas_de_puja,
     mejor_once,
 )
 
@@ -119,7 +119,7 @@ def _caso(
         return None
     perfil, jugador = m.mercado[jid], m.features.jugadores[jid]
     esperados, reales, pendientes, n = _puntos_que_suma(
-        m, perfil, config, puntos, acabadas
+        m, perfil, oferta["fecha_cierre"], config, puntos, acabadas
     )
     pujable = isinstance(evaluada, Compra)
     puja = evaluada.puja_sugerida if pujable else None
@@ -172,7 +172,12 @@ def _quien_lo_compro(
 
 
 def _puntos_que_suma(
-    m: MercadoValorado, perfil, config: dict, puntos: dict, acabadas: set[int]
+    m: MercadoValorado,
+    perfil,
+    cierre: datetime,
+    config: dict,
+    puntos: dict,
+    acabadas: set[int],
 ) -> tuple[float, float, float, int]:
     """(puntos esperados, puntos reales, esperados aún por saber, jornadas sabidas) que
     suma el jugador a mi once en el horizonte, con el descuento de siempre. Los reales
@@ -182,11 +187,11 @@ def _puntos_que_suma(
     gamma = config["descuento_jornadas"]
     jid = perfil.jugador_id
     proximos = m.features.jugadores[jid].proximos
-    ks = jornadas_que_cuentan(m.features, config)
+    ks = jornadas_de_puja(m.features, cierre, config)
     con_el = [*m.perfiles, perfil]
     esperados = reales = pendientes = 0.0
     n = 0
-    for k in ks if ks is not None else range(config["horizonte_jornadas"]):
+    for k in ks:
         if k >= len(proximos) or k >= len(perfil.eps):
             break
         if proximos[k].jugado:

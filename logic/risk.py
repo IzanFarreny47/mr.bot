@@ -38,9 +38,11 @@ def _lesion(j: FeaturesJugador, disp: PrediccionDisponibilidad) -> float:
     """1 si no puede jugar. Si no, `1 − P(disponible)` combinado con la fracción de
     jornadas de su equipo en que estuvo lesionado como un O probabilístico,
     `1 − (1 − a)(1 − b)`: una duda pesa más en quien ya acumula lesiones."""
+    historial = j.jornadas_lesionado / j.jornadas_equipo if j.jornadas_equipo else 0.0
+    if j.estado_externo == "sancion":
+        return historial  # el partido que se pierde ya está en sus puntos esperados
     if disp.p_disponible == 0:
         return 1.0
-    historial = j.jornadas_lesionado / j.jornadas_equipo if j.jornadas_equipo else 0.0
     return 1 - disp.p_disponible * (1 - historial)
 
 

@@ -2,6 +2,7 @@ import json
 import random
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 from itertools import combinations
 
 import pytest
@@ -22,6 +23,7 @@ from logic.risk import PrediccionRiesgo
 from logic.valuation import PerfilJugador
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import (
+    CORTE,
     PRECIO,
     contexto,
     correr_compras,
@@ -530,3 +532,17 @@ def test_el_motivo_no_dice_que_vale_menos_si_vale_mas_que_la_salida(salida, moti
     o = oferta_mercado(50, salida=salida)
     r = evaluar_oferta(o, p, j, contexto([j]), MIS, PRECIO, 10**9, CONFIG)
     assert r["motivo"].startswith(motivo)
+
+
+def test_una_oferta_que_se_resuelve_con_la_jornada_empezada_no_llega_a_ella():
+    j, p = features_jugador(jugador_id=20, nombre="X"), delantero(20)
+    inicio = CORTE + timedelta(hours=3)
+    f = contexto([j], siguiente_inicio=inicio)
+
+    def valor(horas):
+        o = {**oferta_mercado(20), "fecha_cierre": CORTE + timedelta(hours=horas)}
+        return evaluar_oferta(o, p, j, f, MIS, PRECIO, 10**9, CONFIG)
+
+    a_tiempo, tarde = valor(1), valor(12)
+    assert not a_tiempo.no_llega and tarde.no_llega
+    assert tarde.valor_justo < a_tiempo.valor_justo

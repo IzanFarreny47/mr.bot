@@ -506,3 +506,20 @@ def test_explica_el_plan_y_si_ya_esta_en_el_mercado():
     assert any(d.startswith("Ingresas ") for d in descripciones)
     assert any(d.startswith("Pierdes ") and "pts esperados" in d for d in descripciones)
     assert "Ya en el mercado: J2" in descripciones
+
+
+def test_quien_baja_se_vende_antes_porque_seguira_bajando():
+    """Los puntos se cuentan a 4 jornadas, así que la bajada también."""
+    mis = con(MIS, 18, delta_7d=-200_000)
+    sen = {18: Senales(1.0, 0.9, -0.01, -0.05, False)}
+    cfg = deepcopy(CONFIG)
+    antes = por_id(correr(mis, sen=sen, config=cfg))[18]
+    cfg["venta"]["factor_bajada"] = 2.0
+    ahora = por_id(correr(mis, sen=sen, config=cfg))[18]
+    assert ahora.ganancia == antes.ganancia + 200_000
+    # A quien sube no le cambia nada, y nadie baja del valor mínimo de Mister.
+    sube = con(MIS, 18, delta_7d=200_000)
+    assert por_id(correr(sube, config=cfg))[18] == por_id(correr(sube))[18]
+    cfg["tendencia_valor"]["valor_minimo"] = MIS[17].valor - 250_000
+    tope = por_id(correr(mis, sen=sen, config=cfg))[18]
+    assert tope.ganancia == antes.ganancia + 50_000

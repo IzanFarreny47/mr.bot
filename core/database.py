@@ -460,6 +460,13 @@ CREATE TABLE ventas_calladas (
 )
 """
 
+# Cuándo se juega de verdad cada partido (`calendario.inicio` es el de la jornada: en la
+# 23, con cuatro equipos adelantados a diciembre, dice diciembre para todos). Solo se
+# sabe del próximo de cada equipo.
+_MIGRACION_16 = """
+ALTER TABLE calendario ADD COLUMN fecha_partido TEXT
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -476,6 +483,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_13,
     _MIGRACION_14,
     _MIGRACION_15,
+    _MIGRACION_16,
 ]
 
 # De los estados del catálogo de Mister solo se ha visto "injury"; los demás son los
@@ -529,6 +537,7 @@ VALUES (?, ?, ?, ?, ?)
 ON CONFLICT(jugador_id, fecha) DO UPDATE SET
     valor = excluded.valor, fuente = excluded.fuente, leido_en = excluded.leido_en
 WHERE valores_historicos.valor != excluded.valor
+    OR valores_historicos.fuente = 'anterior'
 """
 
 
@@ -734,6 +743,23 @@ class BaseDatos:
                 _UPSERT_VALOR,
                 [(j.jugador_id, dia, j.valor, "catalogo", ts) for j in catalogo],
             )
+            # Con el equipo apagado un día faltaba el valor de ayer, y la tendencia es
+            # sobre todo lo que se movió ayer. Va marcado: cualquier otra lectura vale
+            # más (antes de la actualización de Mister, "ayer" aún es anteayer).
+            ayer = (date.fromisoformat(dia) - timedelta(days=1)).isoformat()
+            self._con.executemany(
+                "INSERT INTO valores_historicos "
+                "(jugador_id, fecha, valor, fuente, leido_en) "
+                "VALUES (?, ?, ?, 'anterior', ?) ON CONFLICT(jugador_id, fecha) "
+                "DO UPDATE SET valor = excluded.valor, leido_en = excluded.leido_en "
+                "WHERE valores_historicos.fuente = 'anterior' "
+                "AND valores_historicos.valor != excluded.valor",
+                [
+                    (j.jugador_id, ayer, j.valor_anterior, ts)
+                    for j in catalogo
+                    if j.valor_anterior is not None
+                ],
+            )
 
     def guardar_ficha(self, detalle: JugadorDetalle, leido_en: datetime) -> None:
         ts = _iso(leido_en)
@@ -924,16 +950,18 @@ class BaseDatos:
         self._con.executemany(
             """
             INSERT INTO calendario
-                (jornada_id, jornada, equipo_id, rival_id, inicio, local)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (jornada_id, jornada, equipo_id, rival_id, inicio, local,
+                 fecha_partido)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(jornada_id, equipo_id) DO UPDATE SET
-                rival_id = excluded.rival_id, local = excluded.local
+                rival_id = excluded.rival_id, local = excluded.local,
+                fecha_partido = excluded.fecha_partido
             """,
             [
                 (partido.jornada_id, numero, partido.local_id, partido.visitante_id,
-                 inicio, 1),
+                 inicio, 1, _iso(partido.fecha)),
                 (partido.jornada_id, numero, partido.visitante_id, partido.local_id,
-                 inicio, 0),
+                 inicio, 0, _iso(partido.fecha)),
             ],
         )  # fmt: skip
 
@@ -1353,14 +1381,25 @@ class BaseDatos:
         filas = self._con.execute(sql + " ORDER BY fecha", params).fetchall()
         return [(date.fromisoformat(f["fecha"]), f["valor"]) for f in filas]
 
-    def puntos_ultimas(self, jugador_id: int, n: int) -> list[tuple[int, int]]:
+    def puntos_ultimas(
+        self, jugador_id: int, n: int, ahora: datetime | None = None
+    ) -> list[tuple[int, int | str | None]]:
+        """(jornada, puntos) de las `n` últimas por fecha: None si no jugó y, de las ya
+        acabadas (con `ahora`), «?» si han acabado después de leer su ficha. Solo con
+        las que jugó, cinco suplencias seguidas no se veían."""
         filas = self._con.execute(
-            "SELECT jornada, puntos FROM puntos_jornada "
-            "WHERE jugador_id = ? AND puntos IS NOT NULL "
-            "ORDER BY jornada_id DESC LIMIT ?",
-            (jugador_id, n),
+            "SELECT j.numero, p.puntos, p.leido_en, j.inicio "
+            "FROM jornadas j CROSS JOIN jugadores g LEFT JOIN puntos_jornada p "
+            "ON p.jornada_id = j.jornada_id AND p.jugador_id = g.id "
+            "WHERE g.id = ? AND (p.puntos IS NOT NULL OR (j.fin <= ? AND "
+            "(p.leido_en IS NOT NULL OR j.fin > COALESCE(g.ficha_leida_en, '')))) "
+            "ORDER BY j.inicio IS NULL, j.inicio DESC, j.jornada_id DESC LIMIT ?",
+            (jugador_id, _iso(ahora) if ahora else "", n),
         ).fetchall()
-        return [(f["jornada"], f["puntos"]) for f in reversed(filas)]
+        return [
+            (f["numero"], f["puntos"] if f["leido_en"] else "?")
+            for f in reversed(filas)
+        ]
 
     def ultima_fecha_evento(self) -> datetime | None:
         maxima = self._con.execute("SELECT MAX(fecha) FROM eventos_liga").fetchone()[0]
@@ -1736,7 +1775,8 @@ class BaseDatos:
             "WITH u AS MATERIALIZED (SELECT fuente, MAX(fecha) AS fecha "
             "FROM estado_jugador WHERE leido_en <= ? GROUP BY fuente) "
             "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
-            "e.vuelta FROM u CROSS JOIN estado_jugador e "
+            "e.vuelta, e.desde, e.detalle, e.id_externo "
+            "FROM u CROSS JOIN estado_jugador e "
             "ON e.fuente = u.fuente AND e.fecha = u.fecha "
             "JOIN mapeo_jugadores m "
             "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
@@ -1752,9 +1792,31 @@ class BaseDatos:
                 "estado": f["estado"],
                 "probabilidad": f["probabilidad"],
                 "vuelta": f["vuelta"],
+                "desde": f["desde"],
+                "detalle": f["detalle"],
             }
-            for f in filas
+            | (self._sancion_vista(f) if f["estado"] == "sancion" else {})
+            for f in filas.fetchall()
         ]
+
+    def _sancion_vista(self, f: sqlite3.Row) -> dict:
+        """`visto_desde`: el primer día en que salió esa sanción; `sin_ella`: el último
+        en que se leyó la fuente antes de eso. Dicen si es para la jornada que se está
+        jugando o para la siguiente."""
+        visto = self._con.execute(
+            "SELECT MIN(fecha) FROM estado_jugador WHERE fuente = ? "
+            "AND fecha BETWEEN date(?, '-15 day') AND ? AND id_externo = ? "
+            "AND estado = 'sancion' AND detalle IS ?",
+            (f["fuente"], f["fecha"], f["fecha"], f["id_externo"], f["detalle"]),
+        ).fetchone()[0]
+        antes = self._con.execute(
+            "SELECT MAX(fecha) FROM estado_jugador WHERE fuente = ? AND fecha < ?",
+            (f["fuente"], visto),
+        ).fetchone()[0]
+        return {
+            "visto_desde": date.fromisoformat(visto),
+            "sin_ella": date.fromisoformat(antes) if antes else None,
+        }
 
     def alineaciones_externas_en(
         self, fecha_corte: datetime, jornada: int | None = None
@@ -1797,12 +1859,20 @@ class BaseDatos:
         filas = self._con.execute(
             "SELECT jornada_id, numero, inicio, fin FROM jornadas ORDER BY jornada_id"
         )
+        partidos: dict[int, list[datetime]] = {}
+        for c in self._con.execute(
+            "SELECT DISTINCT jornada_id, fecha_partido FROM calendario "
+            "WHERE fecha_partido IS NOT NULL ORDER BY fecha_partido"
+        ):
+            fecha = datetime.fromisoformat(c["fecha_partido"])
+            partidos.setdefault(c["jornada_id"], []).append(fecha)
         return [
             {
                 "jornada_id": f["jornada_id"],
                 "numero": f["numero"],
                 "inicio": _fecha_o_none(f["inicio"]),
                 "fin": _fecha_o_none(f["fin"]),
+                "partidos": partidos.get(f["jornada_id"], []),
             }
             for f in filas
         ]
@@ -2042,11 +2112,16 @@ class BaseDatos:
             )
         return eventos
 
-    def ultima_recogida_buena(self) -> datetime | None:
-        """Cuándo acabó la última recogida que fue bien (leyó el feed entero)."""
+    def ultima_recogida_buena(
+        self, tipos: tuple[str, ...] | None = None
+    ) -> datetime | None:
+        """Cuándo acabó la última recogida que fue bien (leyó el feed entero), de uno de
+        esos `tipos` si se dicen."""
+        de_tipo = f"AND tipo IN ({', '.join('?' * len(tipos))})" if tipos else ""
         f = self._con.execute(
             "SELECT MAX(fin) AS fin FROM ejecuciones "
-            "WHERE estado IN ('ok', 'incompleta')"
+            f"WHERE estado IN ('ok', 'incompleta') {de_tipo}",
+            tipos or (),
         ).fetchone()
         return datetime.fromisoformat(f["fin"]) if f["fin"] else None
 
@@ -2326,7 +2401,7 @@ class BaseDatos:
             "posicion": f["posicion"],
             "equipo": f["equipo"],
             "valores": self.historico_valor(jugador_id, 15, dia_madrid(ahora)),
-            "puntos": self.puntos_ultimas(jugador_id, 5),
+            "puntos": self.puntos_ultimas(jugador_id, 5, ahora),
             "dueno": dueno,
             "mercado": mercado,
         }
@@ -2674,7 +2749,7 @@ class BaseDatos:
         # solo lo que se consulta (repetirlo entero era la cuarta parte de la BD).
         completos = json.dumps(inputs, ensure_ascii=False)
         basicos = json.dumps(
-            {k: inputs[k] for k in ("fecha_corte", "jornada") if k in inputs}
+            {k: inputs[k] for k in ("fecha_corte", "jornada", "estilo") if k in inputs}
         )
         with self._con:
             for tipo in {r.tipo for r in recomendaciones}:

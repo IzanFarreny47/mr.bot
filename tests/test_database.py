@@ -118,7 +118,8 @@ def test_migracion_2_conserva_los_datos_y_pide_otra_vez_las_fichas(
 
     with BaseDatos(ruta) as bd:
         assert bd.version == len(MIGRACIONES)
-        assert bd.puntos_ultimas(59415, 5) == [(9, 14)]
+        fila = bd._con.execute("SELECT jornada, puntos FROM puntos_jornada").fetchone()
+        assert tuple(fila) == (9, 14)
         leida = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()[0]
         assert leida is None  # el próximo backfill la vuelve a bajar
     assert (tmp_path / "mister.db.v1.bak").is_file()
@@ -290,12 +291,13 @@ def test_valores_catalogo_idempotentes_y_leido_en_es_la_primera_lectura(bd):
     catalogo = _parsear_catalogo(datos("lista_jugadores.json"))
     bd.guardar_valores_catalogo(catalogo, T0)
     bd.guardar_valores_catalogo(catalogo, T1)
-    assert contar(bd, "valores_historicos") == 3
+    assert contar(bd, "valores_historicos") == 6  # los de hoy y los de ayer
 
     jid = catalogo[0].jugador_id
-    fila = bd._con.execute(
-        "SELECT * FROM valores_historicos WHERE jugador_id = ?", (jid,)
-    ).fetchone()
+    de_hoy = (
+        "SELECT * FROM valores_historicos WHERE jugador_id = ? AND fecha = '2026-10-27'"
+    )
+    fila = bd._con.execute(de_hoy, (jid,)).fetchone()
     assert fila["fecha"] == "2026-10-27"
     assert fila["valor"] == 11994000
     assert fila["fuente"] == "catalogo"
@@ -303,11 +305,46 @@ def test_valores_catalogo_idempotentes_y_leido_en_es_la_primera_lectura(bd):
 
     cambiado = [dataclasses.replace(catalogo[0], valor=12000000)]
     bd.guardar_valores_catalogo(cambiado, T1)
-    fila = bd._con.execute(
-        "SELECT * FROM valores_historicos WHERE jugador_id = ?", (jid,)
-    ).fetchone()
+    fila = bd._con.execute(de_hoy, (jid,)).fetchone()
     assert fila["valor"] == 12000000
     assert fila["leido_en"] == "2026-10-27T17:10:00+00:00"
+
+
+def test_el_valor_de_ayer_solo_rellena_el_hueco(bd):
+    j = _parsear_catalogo(datos("lista_jugadores.json"))[0]
+    hoy = T0.date()
+
+    def leer(valor, anterior, cuando):
+        leido = dataclasses.replace(j, valor=valor, valor_anterior=anterior)
+        bd.guardar_valores_catalogo([leido], cuando)
+
+    dia = timedelta(days=1)
+    leer(100, 90, T0 - 3 * dia)
+    # Dos días apagado; a las 5:10 Mister aún no ha actualizado: "ayer" es anteayer.
+    leer(120, 110, T0)
+    leer(130, 120, T1)
+    assert [v for _, v in bd.historico_valor(j.jugador_id, 9, hoy)] == [
+        90,
+        100,
+        120,
+        130,
+    ]
+    # Lo leído de verdad no se toca, y sustituye a lo rellenado.
+    leer(140, 999, T0 + dia)
+    assert (hoy, 130) in bd.historico_valor(j.jugador_id, 9, hoy + dia)
+    ficha = dataclasses.replace(
+        _parsear_jugador(datos("ficha_jugador.json")),
+        jugador_id=j.jugador_id,
+        historico_valor=((hoy - dia, 121),),
+    )
+    bd.guardar_ficha(ficha, T1)
+    assert (hoy - dia, 121) in bd.historico_valor(j.jugador_id, 9, hoy)
+
+
+def test_sin_valor_de_ayer_no_se_inventa(bd):
+    j = _parsear_catalogo(datos("lista_jugadores.json"))[0]
+    bd.guardar_valores_catalogo([dataclasses.replace(j, valor_anterior=None)], T0)
+    assert contar(bd, "valores_historicos") == 1
 
 
 def test_guardar_ficha_guarda_valores_puntos_y_marca_la_lectura(bd):
@@ -357,6 +394,35 @@ def test_puntos_ultimas_devuelve_las_n_ultimas_en_orden(bd):
     jornadas = tuple(PuntosJornada(4000 + i, i, i * 2) for i in range(1, 6))
     bd.guardar_ficha(dataclasses.replace(ficha, puntos_jornadas=jornadas), T0)
     assert bd.puntos_ultimas(ficha.jugador_id, 3) == [(3, 6), (4, 8), (5, 10)]
+
+
+def test_la_racha_dice_cuando_no_jugo_y_que_falta_por_leer(bd):
+    from core.models import PuntosJornada
+
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    otra = dataclasses.replace(ficha, jugador_id=1)
+    dia = timedelta(days=1)
+
+    def jornada(n, puntos, cuando, jugo=True):
+        # La 23 se adelantó: va por su fecha, no por su número.
+        return PuntosJornada(
+            4000 + n,
+            n,
+            puntos,
+            equipo_jugo=jugo,
+            inicio=T0 + cuando * dia,
+            fin=T0 + (cuando + 1) * dia,
+        )
+
+    suyas = (jornada(8, 6, -20), jornada(23, 4, -15), jornada(9, None, -10))
+    bd.guardar_ficha(dataclasses.replace(ficha, puntos_jornadas=suyas), T0 - 6 * dia)
+    # Con la ficha del otro se sabe que ya ha acabado la 10; la 7 es de antes de que
+    # llegara a la liga.
+    futura = jornada(11, None, 5, jugo=False)
+    todas = (jornada(7, 2, -30), *suyas, jornada(10, 3, -5), futura)
+    bd.guardar_ficha(dataclasses.replace(otra, puntos_jornadas=todas), T0)
+    racha = bd.puntos_ultimas(ficha.jugador_id, 5, T0)
+    assert racha == [(8, 6), (23, 4), (9, None), (10, "?")]
 
 
 def test_fichas_pendientes(bd):

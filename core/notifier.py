@@ -5,6 +5,7 @@ Telegram (`logic/mensajes.py`)."""
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import os
@@ -163,6 +164,9 @@ def dar_por_avisado(bd: BaseDatos, aviso: Aviso, momento: datetime) -> None:
     bd.guardar_aviso(aviso.clave, _escrita(aviso.firma), momento)
 
 
+_SIN_FORMATO = "can't parse entities"  # así lo dice la Bot API
+
+
 class Notifier:
     """Manda mensajes al chat de `TELEGRAM_CHAT_ID`. Los urgentes suenan siempre; los
     informes, en la ventana de silencio nocturno, llegan sin sonido."""
@@ -291,6 +295,14 @@ class Notifier:
             respuesta = {}
         if r.status_code != 200 or not respuesta.get("ok"):
             descripcion = respuesta.get("description", f"HTTP {r.status_code}")
+            if "parse_mode" in datos and _SIN_FORMATO in descripcion.lower():
+                # Reintentarlo igual fallaría siempre: mejor feo que nada.
+                log.error(
+                    "Telegram no entiende el formato (%s): va sin él", descripcion
+                )
+                plano = {k: v for k, v in datos.items() if k != "parse_mode"}
+                plano["text"] = html.unescape(re.sub(r"<[^>]*>", "", datos["text"]))
+                return self.llamar(metodo, plano, timeout)
             raise ErrorTelegram(f"Telegram rechaza el mensaje: {descripcion}")
         return respuesta.get("result")
 

@@ -26,7 +26,7 @@ from logic.valuation import (
     PrecioPunto,
     Valoracion,
     ep_horizonte,
-    jornadas_que_cuentan,
+    jornadas_de_puja,
     mejor_once,
     valor_para_mi,
 )
@@ -76,6 +76,7 @@ class Compra:
     texto_riesgo: str | None = None
     cambio_7d: float = 0.0  # M3: cambio de valor esperado en 7 días (fracción)
     cierra: str | None = None  # cuándo se resuelve la oferta (ISO)
+    no_llega: bool = False  # se resuelve con la próxima jornada ya empezada
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +86,7 @@ class ResultadoCompras:
     alertas: tuple[str, ...]
     inputs: dict
     financiado: int = 0  # euros de las pujas que se pagan vendiendo (D6 lo cubre)
+    coste_venta: float = 0.0  # lo que se pierde con esas ventas
 
 
 def rejilla_pujas(precio_salida: int, puja_maxima: int, paso: int) -> list[int]:
@@ -161,10 +163,10 @@ def _tipos(
 
 
 def _es_capitan(
-    perfil: PerfilJugador, mi_plantilla: list[PerfilJugador], config: dict
+    perfil: PerfilJugador, mi_plantilla: list[PerfilJugador], k: int, config: dict
 ) -> float | None:
-    """Multiplicador si con él mi mejor once de la próxima jornada lo hace capitán."""
-    once = mejor_once([*mi_plantilla, perfil], 0, config)
+    """Multiplicador si con él mi mejor once de la jornada `k` lo hace capitán."""
+    once = mejor_once([*mi_plantilla, perfil], k, config)
     if once is not None and once.capitan_id == perfil.jugador_id:
         return once.multiplicador
     return None
@@ -177,6 +179,7 @@ def _factores(
     oferta: dict,
     multiplicador: float | None,
     recorte: float,
+    primera: int,
     config: dict,
     extra: tuple[Factor, ...] = (),
 ) -> tuple[Factor, ...]:
@@ -191,7 +194,9 @@ def _factores(
             )
         )
     if multiplicador is not None:
-        extra = (multiplicador - 1) * (perfil.eps[0] if perfil.eps else 0.0)
+        extra = (multiplicador - 1) * (
+            perfil.eps[primera] if primera < len(perfil.eps) else 0.0
+        )
         factores.append(
             Factor(
                 f"Podría ser tu capitán {mult(multiplicador)}",
@@ -297,7 +302,8 @@ def evaluar_oferta(
     cierre = oferta.get("fecha_cierre")
     cierra = cierre.isoformat() if cierre else None
     oferta = {**oferta, "posicion": j.posicion, "delta_pct_7d": j.delta_pct_7d}
-    ks = jornadas_que_cuentan(features, config)
+    ks = jornadas_de_puja(features, cierre, config)
+    primera = ks[0]
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
     defensa = None
     preparada = rivals.preparar(oferta, modelo, config) if modelo is not None else None
@@ -395,8 +401,9 @@ def evaluar_oferta(
             valoracion,
             precio,
             oferta,
-            _es_capitan(perfil, mi_plantilla, config),
+            _es_capitan(perfil, mi_plantilla, primera, config),
             recorte,
+            primera,
             config,
             extra,
         ),
@@ -410,6 +417,7 @@ def evaluar_oferta(
         texto_riesgo=texto_riesgo,
         cambio_7d=perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0,
         cierra=cierra,
+        no_llega=primera > int(features.jornada_en_curso),
     )
 
 
@@ -478,6 +486,7 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "recorte_riesgo": compra.recorte_riesgo,
             "texto_riesgo": compra.texto_riesgo,
             "cambio_7d": compra.cambio_7d,
+            "no_llega": compra.no_llega,
             "cierra": compra.cierra,
         },
     )
@@ -820,4 +829,5 @@ def recomendar_compras(
         tuple(alertas),
         inputs,
         financiado,
+        inputs_financiacion["coste_venta"] if financiado else 0.0,
     )

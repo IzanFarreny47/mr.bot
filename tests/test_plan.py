@@ -217,13 +217,15 @@ def test_un_clausulazo_posterior_al_corte_no_cuenta_en_el_plan_inicial():
 # --- Reparto del dinero entre pujas y un clausulazo -----------------------------------
 
 
-def _reparto(monkeypatch, gana_puja, gana_clausula):
+def _reparto(monkeypatch, gana_puja, gana_clausula, coste_venta=0.0):
     """Con 10M: una puja de 6M y una cláusula de 8M. ¿Se queda la puja?"""
 
     def compras(sit, mercado, mios, feats, precio, config, plan, *_):
         cabe = plan.saldo_jornada >= 6_000_000
         pujas = (replace(puja(6_000_000), score=gana_puja),) if cabe else ()
-        return SimpleNamespace(pujas=pujas, recomendaciones=pujas)
+        return SimpleNamespace(
+            pujas=pujas, recomendaciones=pujas, coste_venta=coste_venta if cabe else 0
+        )
 
     ataque = SimpleNamespace(
         jugador_id=2, manager_id=9, clausula=8_000_000, beneficio=gana_clausula
@@ -240,6 +242,8 @@ def _reparto(monkeypatch, gana_puja, gana_clausula):
 def test_se_guarda_dinero_para_un_clausulazo_mejor_que_la_puja(monkeypatch):
     assert _reparto(monkeypatch, 1_000_000, 3_000_000) is False
     assert _reparto(monkeypatch, 3_000_000, 1_000_000) is True
+    # Lo que se pierde vendiendo para pagar la puja también cuenta.
+    assert _reparto(monkeypatch, 3_000_000, 1_000_000, 2_500_000) is False
 
 
 def test_lo_apartado_se_acumula_y_no_es_un_gasto():

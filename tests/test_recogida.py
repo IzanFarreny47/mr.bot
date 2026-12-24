@@ -639,3 +639,29 @@ def test_recoger_detecta_el_reinicio_de_la_liga(bd):
     assert recoger(cliente, bd, CONFIG, ahora=lambda: despues).reinicio is True
     assert bd.inicio_epoca() == despues
     assert recoger(cliente, bd, CONFIG, ahora=lambda: despues).reinicio is False
+
+
+@pytest.mark.parametrize("todas", [False, True])
+def test_la_plantilla_ilegible_de_un_rival_no_deja_sin_informe(bd, todas, caplog):
+    class Rota(ClienteFalso):
+        def get_clasificacion(self):
+            managers = super().get_clasificacion()
+            rival = next(
+                m for m in managers if m.activo and m.manager_id != self.manager_id
+            )
+            return [*managers, dataclasses.replace(rival, manager_id=900099)]
+
+        def get_equipo_manager(self, manager_id):
+            otras = {m for m in self.equipos_pedidos if m != self.manager_id}
+            if manager_id != self.manager_id and (todas or not otras):
+                self.equipos_pedidos.append(manager_id)
+                raise ContratoRoto("perfil de manager", "KeyError: 'clause'")
+            return super().get_equipo_manager(manager_id)
+
+    if todas:  # no es un dato suelto: ha cambiado la respuesta
+        with pytest.raises(ContratoRoto):
+            recoger(Rota(), bd, CONFIG, ahora=lambda: AHORA)
+        return
+    resumen = recoger(Rota(), bd, CONFIG, ahora=lambda: AHORA)
+    assert not resumen.completo and resumen.plantillas > 1
+    assert "plantilla de un rival ilegible" in caplog.text

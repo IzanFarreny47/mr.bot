@@ -65,6 +65,7 @@ class Mundo:
         self.once = SimpleNamespace(titulares=(1, 2, 3), capitan_id=2)
         self.recogidas: list[bool] = []  # ligero de cada recogida
         self.guardados = 0
+        self.ilegibles = 0
         self.fallo: BaseException | None = None
         self.notifier = NotifierFalso()
         self.reloj = AHORA
@@ -96,7 +97,7 @@ class Mundo:
         if self.fallo is not None:
             raise self.fallo
         self.recogidas.append(ligero)
-        return SimpleNamespace(completo=True)
+        return SimpleNamespace(completo=True, rivales_ilegibles=self.ilegibles)
 
     def _motor(self, *a):
         return SimpleNamespace(
@@ -226,7 +227,7 @@ def test_el_repaso_espera_a_que_la_prejornada_este_hecha(mundo, monkeypatch):
     hechas = hacer_pendientes(mundo.e)
     assert [(t.tipo, e) for t, e in hechas] == [
         ("prejornada", "enviado"),
-        ("prejornada_cambios", "sin_cambios"),
+        ("prejornada_cambios", "cubierta"),
     ]
     assert mundo.titulos() == ["⏱️ PREJORNADA"]
 
@@ -375,6 +376,7 @@ def test_el_contrato_roto_no_se_repite_aunque_cambie_el_detalle(mundo):
     mundo.fallo = None
     mundo.avisos = []
     ejecutar(vigilar(), mundo.e)
+    mundo.reloj += timedelta(hours=2)
     mundo.fallo = ContratoRoto("listado de jugadores", "TypeError: avg")
     with pytest.raises(Reintentar):
         ejecutar(vigilar(), mundo.e)
@@ -465,6 +467,7 @@ def test_en_otra_liga_se_avisa_una_vez_y_se_reintenta(mundo):
     # Vuelve a su liga: se olvida, y si vuelve a pasar se avisa otra vez.
     mundo.fallo = None
     ejecutar(vigilar(), mundo.e)
+    mundo.reloj += timedelta(hours=2)
     mundo.fallo = LigaDistinta(800002)
     with pytest.raises(Reintentar):
         ejecutar(vigilar(), mundo.e)
@@ -536,7 +539,9 @@ def test_una_recogida_buena_entre_medias_empieza_la_cuenta(mundo, monkeypatch):
     mundo.fallo = MisterNoDisponible("sin red")
     caido(mundo, *cada_media_hora(0, 5.5))
     buena = AHORA + timedelta(hours=5.75)
-    monkeypatch.setattr(mundo.e.bd, "ultima_recogida_buena", lambda: buena)
+    monkeypatch.setattr(
+        mundo.e.bd, "ultima_recogida_buena", lambda tipo=None: None if tipo else buena
+    )
     caido(mundo, 6, 6.5)
     assert mundo.titulos() == []
 
@@ -640,3 +645,147 @@ def test_la_prejornada_de_una_jornada_con_un_partido_adelantado(bd):
     inicios = dict(tareas.jornadas_conocidas(bd))
     assert inicios[4023] == FEBRERO - timedelta(days=3)
     assert inicios[4023] > HOY
+
+
+def con_jornada(monkeypatch, inicio):
+    monkeypatch.setattr(tareas, "jornadas_conocidas", lambda bd: [(4059, inicio)])
+
+
+def test_informe_y_prejornada_a_la_vez_son_un_solo_mensaje(mundo, monkeypatch):
+    """Equipo encendido a las 14:00 con partido a las 16:30: salían dos iguales."""
+    con_jornada(monkeypatch, AHORA + timedelta(hours=2.5))
+    hechas = {t.tipo: estado for t, estado in hacer_pendientes(mundo.e)}
+    assert hechas == {
+        "informe": "enviado",
+        "prejornada": "cubierta",
+        "vigilar": "cubierta",
+    }
+    assert mundo.titulos() == ["⏱️ PREJORNADA"]
+    assert mundo.recogidas == [False]
+    mundo.reloj = AHORA + timedelta(hours=1)
+    assert ("prejornada_cambios", "sin_cambios") in [
+        (t.tipo, estado) for t, estado in hacer_pendientes(mundo.e)
+    ]
+
+
+def test_el_repaso_compara_con_el_informe_de_despues_de_la_prejornada(
+    mundo, monkeypatch
+):
+    """Partido el sábado a las 14:00: prejornada 05:15, informe 08:00, repaso 12:00."""
+    con_jornada(monkeypatch, AHORA + timedelta(hours=3))
+    assert ejecutar(pre("prejornada"), mundo.e) == "enviado"
+    mundo.e.bd.marcar_tarea("prejornada:4059", "prejornada", AHORA, AHORA, "enviado")
+    mundo.once = SimpleNamespace(titulares=(1, 2, 4), capitan_id=2)
+    assert ejecutar(INFORME, mundo.e) == "enviado"  # ya dice el cambio
+    repaso = Tarea(
+        "prejornada_cambios:4059", "prejornada_cambios",
+        AHORA, AHORA + timedelta(hours=3), 4059,
+    )  # fmt: skip
+    assert ejecutar(repaso, mundo.e) == "sin_cambios"
+    assert mundo.titulos() == ["⏱️ PREJORNADA", "⚽ MISTER"]
+
+
+def test_un_reintento_no_espera_otra_vuelta_por_unos_segundos(mundo):
+    clave = INFORME.clave
+    no_antes = {clave: AHORA + timedelta(seconds=40)}
+    assert INFORME.tipo in [t.tipo for t, _ in hacer_pendientes(mundo.e, no_antes)]
+
+
+def test_si_falla_telegram_no_se_recoge_otra_vez(mundo, monkeypatch):
+    def sin_red(*_, **__):
+        raise ErrorTelegram("Sin conexión con Telegram")
+
+    with monkeypatch.context() as m:
+        m.setattr(mundo.notifier, "enviar", sin_red)
+        with pytest.raises(Reintentar):
+            ejecutar(INFORME, mundo.e)
+    mundo.reloj += timedelta(minutes=15)
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert mundo.recogidas == [False]
+    mundo.reloj += timedelta(hours=2)  # la de otro rato ya no vale
+    ejecutar(INFORME, mundo.e)
+    assert len(mundo.recogidas) == 2
+
+
+@pytest.mark.parametrize(
+    ("horas", "estado", "veces"), [(2, "enviado", 2), (5, "caducada", 1)]
+)
+def test_una_recogida_cortada_por_una_suspension(
+    mundo, monkeypatch, horas, estado, veces
+):
+    recogidas = []
+
+    def recoger(*_, ligero):
+        if not recogidas:
+            mundo.reloj += timedelta(hours=horas)
+        recogidas.append(ligero)
+        return SimpleNamespace(completo=True, rivales_ilegibles=0)
+
+    monkeypatch.setattr(tareas, "recoger", recoger)
+    assert ejecutar(pre("prejornada"), mundo.e) == estado
+    assert len(recogidas) == veces
+    assert len(mundo.titulos()) == (estado == "enviado")
+
+
+def test_una_recogida_cortada_no_vale_para_el_reintento(mundo, monkeypatch):
+    veces = []
+
+    def recoger(*_, ligero):
+        veces.append(ligero)
+        if len(veces) == 1:
+            mundo.reloj += timedelta(hours=1)
+        if len(veces) == 2:
+            raise MisterNoDisponible("aún sin wifi")
+        return SimpleNamespace(completo=True, rivales_ilegibles=0)
+
+    monkeypatch.setattr(tareas, "recoger", recoger)
+    with pytest.raises(Reintentar):
+        ejecutar(INFORME, mundo.e)
+    mundo.reloj += timedelta(minutes=15)
+    assert ejecutar(INFORME, mundo.e) == "enviado"
+    assert len(veces) == 3
+
+
+def test_a_mano_siempre_se_lee_mister(mundo):
+    ejecutar(INFORME, mundo.e)
+    ayer = AHORA - timedelta(days=1)
+    manual = Tarea("manual:informe", "informe", ayer, AHORA + timedelta(days=1))
+    ejecutar(manual, mundo.e)
+    assert len(mundo.recogidas) == 2
+
+
+def test_con_el_partido_encima_la_prejornada_va_antes_que_el_informe(
+    mundo, monkeypatch
+):
+    con_jornada(monkeypatch, AHORA + timedelta(minutes=5))
+    hechas = [t.tipo for t, _ in hacer_pendientes(mundo.e)]
+    assert hechas[0].startswith("prejornada")
+    assert mundo.recogidas[0] is True  # la recogida corta
+
+
+def test_el_informe_cubre_una_prejornada_que_esperaba_su_reintento(mundo, monkeypatch):
+    con_jornada(monkeypatch, AHORA + timedelta(hours=1.9))
+    no_antes = {"prejornada:4059": AHORA + timedelta(minutes=10)}
+    hechas = {t.tipo: estado for t, estado in hacer_pendientes(mundo.e, no_antes)}
+    assert hechas["prejornada"] == "cubierta" and no_antes == {}
+    mundo.reloj += timedelta(minutes=15)
+    assert hacer_pendientes(mundo.e, no_antes) == []
+    assert mundo.titulos() == ["⏱️ PREJORNADA"]
+
+
+def test_las_plantillas_de_rivales_ilegibles_se_avisan_una_vez(mundo):
+    mundo.ilegibles = 6
+    ejecutar(vigilar(), mundo.e)
+    mundo.reloj += timedelta(hours=5)
+    mundo.ilegibles = 5
+    ejecutar(vigilar(), mundo.e)
+    (aviso,) = mundo.titulos()
+    assert "plantilla de 6 rivales" in aviso
+
+
+def test_dos_tareas_ligeras_seguidas_comparten_recogida(mundo):
+    ejecutar(pre("prejornada"), mundo.e)
+    ejecutar(vigilar(), mundo.e)
+    assert mundo.recogidas == [True]
+    ejecutar(INFORME, mundo.e)  # esta lee más: necesita la suya
+    assert mundo.recogidas == [True, False]

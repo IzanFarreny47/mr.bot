@@ -23,6 +23,7 @@ from logic.clausulas import (
     Ataque,
     Defensa,
     candidatos_ataque,
+    clausulas_cerradas,
     elegir_ataques,
     preparar_defensa,
     recomendar_clausulas,
@@ -428,7 +429,8 @@ def _repartir_dinero(
         return compras
 
     def total(c: ResultadoCompras, a: list[Ataque]) -> float:
-        return sum(r.score for r in c.pujas) + sum(x.beneficio for x in a)
+        pujas = sum(r.score for r in c.pujas) - c.coste_venta
+        return pujas + sum(x.beneficio for x in a)
 
     despues = elegir_ataques(candidatos, plan.con(compras.recomendaciones))
     if {a.jugador_id for a in despues} == {a.jugador_id for a in ataque}:
@@ -492,9 +494,12 @@ def _decisiones(
     parado = plan.disponible_jornada(usa_reserva=False)
     minimo = e.config["mercado"].get("aviso_saldo_parado")
     if minimo and parado >= minimo:
+        mas = " más" if compras.recomendaciones[0].accion == "pujar" else ""
+        cerradas = clausulas_cerradas(e.situacion, e.config)
+        donde = "del mercado" if cerradas else "del mercado ni de las cláusulas"
         alertas.append(
-            f"Te sobran {millones(parado)}: hoy nada del mercado ni de las cláusulas "
-            "los merece, pero parados no suman puntos"
+            f"Te sobran {millones(parado)}: hoy nada{mas} {donde} los merece, pero "
+            "parados no suman puntos"
         )
 
     alertas += [f"Plan del día incoherente: {p}" for p in validar_plan(plan, e.config)]

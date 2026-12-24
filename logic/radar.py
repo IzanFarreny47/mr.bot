@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from core.models import ORDEN_POSICIONES
 from logic.features import Situacion
-from logic.valuation import PerfilJugador, mejor_once
+from logic.valuation import PerfilJugador, ep_mejor_once, mejor_once
 
 _DIFERENCIA_MINIMA = 0.3  # puntos por jugador: menos no dice nada
 
@@ -32,7 +32,9 @@ def _manager(
     fila = {
         "manager_id": m["id"],
         "es_yo": bool(m["es_yo"]),
-        "ep": round(once.ep_total, 1) if once is not None else None,
+        # Con huecos si le falta gente: con 12 jugadores no se queda en 0.
+        "ep": round(ep_mejor_once(plantilla, 0, config), 1) if plantilla else None,
+        "huecos": once is None,
         "jugadores": len(plantilla),
         "completo": once is not None and once.completo,
     }
@@ -46,7 +48,8 @@ def radar(
     config: dict,
 ) -> dict | None:
     """Cada manager con sus puntos y lo que se espera de su mejor once en la próxima
-    jornada (`ep`, None si no puede formarlo), y mi línea más floja: la que más puntos
+    jornada (`ep`, con `huecos` si no puede formarlo), y mi línea más floja: la que más
+    puntos
     por jugador pierde contra la media de los rivales. None sin rivales."""
     managers, mias, suyas = [], {}, []
     puntos = situacion.liga.puntos

@@ -202,3 +202,23 @@ def test_un_partido_sin_estadistica_cuenta_los_minutos_tipicos(con_datos, espera
     ]
     stats = [{"jornada_id": i, "minutos": 90} for i in con_datos]
     assert _minutos(filas, stats, 5, CFG_MINUTOS).get("minutos_media_ult") == esperado
+
+
+def test_el_inicio_de_verdad_sale_del_proximo_partido(bd):
+    """Cuando las fichas ya dan el partido de febrero, la jornada empieza ese día y no
+    unos días antes del último."""
+    from core.models import PartidoProximo
+    from logic.features import fechas_efectivas
+
+    _guardar(bd, 1, 1, 2, None)
+    (j,) = [j for j in bd.jornadas_todas() if j["numero"] == 23]
+    assert fechas_efectivas(bd.jornadas_todas())[4023][0] == FEBRERO - timedelta(days=3)
+    assert j["partidos"] == []
+    viernes = FEBRERO - timedelta(days=2)
+    ficha = dataclasses.replace(
+        _ficha(2, "J2", "DEL", [_jornada(23, DICIEMBRE, FEBRERO, rival=4)]),
+        equipo_id=3,
+        proximo_partido=PartidoProximo(4023, 3, 4, viernes),
+    )
+    bd.guardar_ficha(ficha, HOY)
+    assert fechas_efectivas(bd.jornadas_todas())[4023] == (viernes, FEBRERO)

@@ -30,6 +30,7 @@ from logic.valuation import (
     mejor_once,
     perdida_ep,
     valor_para_mi,
+    valor_si_se_queda,
 )
 
 VENDER = "vender"
@@ -70,6 +71,7 @@ class Venta:
     confianza: float
     factores: tuple[Factor, ...]
     motivo: str  # el porqué, sobre todo para las "mantener"
+    cambio_7d: float = 0.0  # fracción prevista (M3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,7 +213,8 @@ def _evaluar(
         perfil, mi_plantilla, precio, config, jornadas_que_cuentan(features, config)
     )
     venta = precio_venta_esperado(perfil, precio, config)
-    ganancia = venta - val.valor_justo
+    valor_justo = valor_si_se_queda(perfil, val, config)
+    ganancia = venta - valor_justo
     señales = _detectar(
         perfil, val.ep_marginal_h, venta, sen, j, features, precio, config
     )
@@ -251,7 +254,7 @@ def _evaluar(
         posicion=perfil.posicion,
         valor=perfil.valor,
         precio_venta_esperado=venta,
-        valor_justo=val.valor_justo,
+        valor_justo=valor_justo,
         ganancia=ganancia,
         ep_marginal_h=val.ep_marginal_h,
         clasificacion=clasificacion,
@@ -261,6 +264,7 @@ def _evaluar(
         confianza=perfil.confianza,
         factores=tuple(f for _, f in _por_importancia(señales, clasificacion)),
         motivo=motivo,
+        cambio_7d=sen.pct_7d,
     )
 
 
@@ -342,6 +346,7 @@ def _recomendacion(v: Venta) -> Recomendacion:
             "senales": list(v.senales),
             "ya_en_mercado": v.ya_en_mercado,
             "cuando": v.cuando,
+            "cambio_7d": v.cambio_7d,
         },
     )
 

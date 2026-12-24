@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
@@ -279,6 +280,17 @@ def jornadas_que_cuentan(features, config: dict) -> range | None:
     return None
 
 
+def jornadas_de_puja(features, cierre: datetime | None, config: dict) -> range:
+    """Las que cuentan para un fichaje del mercado: si su oferta se resuelve con la
+    jornada ya empezada, a esa no llega (tras el último mercado se pujaba contando
+    puntos que nunca serían míos)."""
+    ks = jornadas_que_cuentan(features, config) or range(config["horizonte_jornadas"])
+    inicio = getattr(features, "siguiente_inicio", None)
+    if cierre is None or inicio is None or cierre < inicio:
+        return ks
+    return ks[1:] or ks
+
+
 def ep_horizonte(
     perfil: PerfilJugador, config: dict, ks: Iterable[int] | None = None
 ) -> float:
@@ -330,6 +342,18 @@ def cambio_esperado(delta_7d: float, config: dict) -> int:
     pesos = config.get("valoracion", {})
     clave = "peso_subidas" if delta_7d >= 0 else "peso_bajadas"
     return round(delta_7d * pesos.get(clave, 1.0))
+
+
+def valor_si_se_queda(
+    jugador: PerfilJugador, valoracion: Valoracion, config: dict
+) -> int:
+    """El `valor_justo` de uno mío al decidir si se vende (D2, D5). Quien baja sigue
+    bajando: en las jornadas en que se cuentan sus puntos pierde más que en los 7 días
+    de la predicción (`venta.factor_bajada`), sin pasar del valor mínimo de Mister."""
+    baja_7d = min(0, valoracion.valor_financiero - jugador.valor)
+    suelo = config["tendencia_valor"].get("valor_minimo", 0) - jugador.valor
+    baja = max(round(config["venta"]["factor_bajada"] * baja_7d), min(suelo, baja_7d))
+    return valoracion.valor_justo + baja - baja_7d
 
 
 def valor_para_mi(

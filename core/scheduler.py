@@ -218,6 +218,21 @@ def pendientes(
     return sorted(ultimas.values(), key=lambda t: (t.momento, TIPOS.index(t.tipo)))
 
 
+def en_prejornada(
+    ahora: datetime, jornadas: list[tuple[int, datetime]], config: dict
+) -> int | None:
+    """La jornada que está entre su prejornada y su primer partido: un informe que sale
+    en ese rato es el último antes de jugar."""
+    return next(
+        (
+            t.jornada_id
+            for t in pendientes(ahora, jornadas, set(), config)
+            if t.tipo == "prejornada"
+        ),
+        None,
+    )
+
+
 def siguiente(
     ahora: datetime, jornadas: list[tuple[int, datetime]], config: dict
 ) -> datetime | None:
