@@ -315,6 +315,16 @@ class Notifier:
             datos["text"] = texto
         self.llamar("answerCallbackQuery", datos)
 
+    def responde(self) -> bool:
+        """Si Telegram contesta y conoce el chat: si no, no llegaría ningún aviso
+        (tampoco los de error). Lo mira el latido (`core/latido.py`)."""
+        try:
+            self.llamar("getChat", {"chat_id": self.chat_id})
+        except ErrorTelegram as e:
+            log.warning("Telegram no responde: %s", e)
+            return False
+        return True
+
     def poner_comandos(self, comandos: list[tuple[str, str]]) -> None:
         """Los comandos que Telegram sugiere al escribir "/"."""
         lista = [{"command": c, "description": d} for c, d in comandos]

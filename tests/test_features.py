@@ -182,6 +182,20 @@ def test_la_ultima_jornada_no_es_una_vieja_con_un_aplazado():
     assert (f.ultima_jornada_id, f.ultima_jornada_fin.day) == (115, 7)
 
 
+def test_la_ultima_jornada_es_de_esta_temporada():
+    def jornada(jid, numero, inicio):
+        fin = inicio + timedelta(days=3)
+        return {"jornada_id": jid, "numero": numero, "inicio": inicio, "fin": fin}
+
+    jornadas = [
+        jornada(138, 38, datetime(2027, 5, 22, tzinfo=UTC)),
+        jornada(201, 1, datetime(2027, 8, 14, tzinfo=UTC)),
+    ]
+    corte = datetime(2027, 8, 18, tzinfo=UTC)
+    f = calcular_features(DatosMotor(jornadas=jornadas), CONFIG, corte)
+    assert f.ultima_jornada_id == 201
+
+
 # --- No mirar al futuro ----------------------------------------------------------
 
 

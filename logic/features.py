@@ -720,11 +720,12 @@ def calcular_features(
         )
 
     fechas_externas = [f["fecha"] for f in estados + alineaciones]
-    # La de número más alto, no la que acabó más tarde: el partido aplazado de la 8
-    # se jugó dos días después de acabar la 15.
+    # Por la fecha efectiva: el partido aplazado de la 8 se jugó dos días después de
+    # acabar la 15. No por el número: la 1 de una temporada va después de la 38.
+    efectivas = fechas_efectivas(datos.jornadas)
     ultima = max(
         (j for j in datos.jornadas if j["jornada_id"] in terminadas),
-        key=lambda j: (j["numero"] or 0, j["jornada_id"]),
+        key=lambda j: (efectivas[j["jornada_id"]][1] or j["fin"], j["jornada_id"]),
         default=None,
     )
     return Features(
@@ -738,11 +739,10 @@ def calcular_features(
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
         jornada_en_curso=proxima is not None
-        and (fechas_efectivas(datos.jornadas)[proxima["jornada_id"]][0] or fecha_corte)
-        < fecha_corte,
+        and (efectivas[proxima["jornada_id"]][0] or fecha_corte) < fecha_corte,
         ultima_jornada_fin=min(
             ultima["fin"],
-            fechas_efectivas(datos.jornadas)[ultima["jornada_id"]][1] or ultima["fin"],
+            efectivas[ultima["jornada_id"]][1] or ultima["fin"],
         )
         if ultima is not None
         else None,

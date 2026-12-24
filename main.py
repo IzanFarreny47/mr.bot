@@ -685,13 +685,9 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
         if comando == "pendientes":
             ruta_reintentos = data_dir() / "reintentos.json"
             no_antes = cargar_reintentos(ruta_reintentos)
-            try:
-                hechas = hacer_pendientes(e, no_antes)
-            except Exception:
-                latir(bien=False)
-                raise
+            hechas = hacer_pendientes(e, no_antes)
             guardar_reintentos(ruta_reintentos, no_antes)
-            latir()
+            latir(e.notifier)
             for tarea, estado in hechas:
                 print(f"{tarea.clave}: {estado}")
             if not hechas:

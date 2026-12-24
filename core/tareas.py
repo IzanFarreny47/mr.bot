@@ -499,7 +499,7 @@ def servicio(
                 with candado(ruta_candado, e.ahora) as mio:
                     if mio:
                         hacer_pendientes(e, no_antes)
-                        latir()
+                        latir(e.notifier)
                     else:
                         log.info("Otro proceso está haciendo las tareas; se espera")
                 ahora = e.ahora()
@@ -510,7 +510,6 @@ def servicio(
             # Un config.yaml mal escrito o la BD ocupada no pueden parar el servicio:
             # en Termux nadie lo volvería a arrancar.
             log.exception("La vuelta del servicio ha fallado; se reintentará")
-            latir(bien=False)
             espera = _ESPERA_TRAS_FALLO_S
         log.info("Próxima comprobación en %.0f min", espera / 60)
         dormir(espera)

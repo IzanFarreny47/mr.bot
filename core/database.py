@@ -453,18 +453,25 @@ MIGRACIONES: list[str] = [
     _MIGRACION_13,
 ]
 
-# Partidos (jornada, rival) que ya se habían jugado cuando se leyó una ficha antes del
-# fin de la jornada: alguien tenía puntos. Con un partido aplazado, Mister da como
-# "jugado con 0 puntos" el once que se había anunciado (jornada 8 de 2026: 22 titulares
-# de un partido que se jugó dos meses después): esas lecturas no cuentan.
+# Con un partido aplazado, Mister da como "jugado con 0 puntos" el once que se había
+# anunciado (jornada 8 de 2026: 22 titulares de un partido que se jugó dos meses
+# después). Una lectura de antes del fin solo se pone en duda si la jornada dura más de
+# lo normal (tiene un partido suelto) y no consta que ese partido (jornada, rival) ya
+# se hubiera jugado: alguien con puntos, según la ficha o las estadísticas, que no se
+# pisan al releer la ficha.
 _CTE_JUGADOS_PRONTO = """
 WITH jugados_pronto AS (
     SELECT DISTINCT q.jornada_id, q.rival_id
     FROM puntos_jornada q JOIN jornadas k ON k.jornada_id = q.jornada_id
-    WHERE q.leido_en < k.fin AND q.puntos <> 0
+    WHERE COALESCE(q.visto_en, q.leido_en) < k.fin AND q.puntos <> 0
+    UNION
+    SELECT e.jornada_id, e.rival_id
+    FROM estadisticas_jornada e JOIN jornadas k ON k.jornada_id = e.jornada_id
+    WHERE e.leido_en < k.fin AND e.puntos <> 0
 )
 """
-_LECTURA_VALIDA = """(p.leido_en >= j.fin OR EXISTS (
+_LECTURA_VALIDA = """(p.leido_en >= j.fin
+    OR julianday(j.fin) - julianday(j.inicio) <= 6 OR EXISTS (
     SELECT 1 FROM jugados_pronto x
     WHERE x.jornada_id = p.jornada_id AND x.rival_id IS p.rival_id))"""
 # Mister tarda en cerrar los puntos de una jornada: antes de este margen no se deduce
@@ -652,6 +659,13 @@ class BaseDatos:
 
     def guardar_ficha(self, detalle: JugadorDetalle, leido_en: datetime) -> None:
         ts = _iso(leido_en)
+        # La primera lectura de una ficha trae la temporada entera: de lo ya acabado no
+        # se sabe cuándo se habría visto (sin esto, tras un backfill el backtesting
+        # mediría a los modelos sin ningún historial).
+        antes = self._con.execute(
+            "SELECT ficha_leida_en FROM jugadores WHERE id = ?", (detalle.jugador_id,)
+        ).fetchone()
+        primera = antes is None or antes["ficha_leida_en"] is None
         with self._con:
             self._con.execute(
                 """
@@ -719,7 +733,7 @@ class BaseDatos:
                         p.rival_id,
                         int(p.lesionado),
                         ts,
-                        ts,
+                        None if primera and p.fin and _iso(p.fin) <= ts else ts,
                     )
                     for p in detalle.puntos_jornadas
                     if p.equipo_jugo or p.jugo
@@ -755,7 +769,11 @@ class BaseDatos:
                     (jugador_id, jornada_id, partido_id, equipo_id, rival_id, local,
                      goles_favor, goles_contra, puntos, valor_inicio, minutos, nota,
                      estadisticas, sin_datos, leido_en, visto_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?,
+                    -- Si no se sabe cuándo se vieron sus puntos, tampoco esto.
+                    CASE WHEN EXISTS (SELECT 1 FROM puntos_jornada
+                        WHERE jugador_id = ? AND jornada_id = ? AND visto_en IS NULL)
+                    THEN NULL ELSE ? END)
                 ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
                     visto_en = CASE WHEN sin_datos = 0 AND puntos IS excluded.puntos
                         THEN visto_en ELSE excluded.visto_en END,
@@ -772,7 +790,7 @@ class BaseDatos:
                     est.rival_id, int(est.local), est.goles_favor, est.goles_contra,
                     est.puntos, est.valor_inicio, est.minutos, est.nota,
                     json.dumps(est.estadisticas, sort_keys=True), _iso(leido_en),
-                    _iso(leido_en),
+                    est.jugador_id, est.jornada_id, _iso(leido_en),
                 ),
             )  # fmt: skip
 
@@ -1507,7 +1525,7 @@ class BaseDatos:
                 "JOIN jornadas j ON j.jornada_id = c.jornada_id "
                 "WHERE c.equipo_id = ? AND c.rival_id = ? AND j.inicio IS NOT NULL "
                 "ORDER BY MIN(ABS(julianday(j.inicio) - julianday(?)), "
-                "ABS(julianday(j.fin) - julianday(?))) LIMIT 1",
+                "ABS(julianday(COALESCE(j.fin, j.inicio)) - julianday(?))) LIMIT 1",
                 (uno, otro, fecha, fecha),
             ).fetchone()
             if jornada is not None:
@@ -1629,18 +1647,24 @@ class BaseDatos:
         """Igual que `estados_externos_en`, para las alineaciones probables de la
         `jornada` (número): en cuanto empieza una, la fuente ya da las de la siguiente,
         y tras unos días apagado las últimas guardadas son de una anterior. Las que no
-        tienen jornada averiguada cuentan como si fueran de la pedida."""
+        tienen jornada averiguada cuentan como si fueran de la pedida, pero no deciden
+        el día si hay alguna que sí lo es."""
         ts = _iso(fecha_corte)
+        ultima = (
+            "(SELECT MAX(x.fecha) FROM alineaciones_probables x "
+            "WHERE x.fuente = a.fuente AND x.leido_en <= :ts AND {})"
+        )
         filas = self._con.execute(
             "SELECT m.jugador_id, a.fuente, a.fecha, a.rol, a.probabilidad "
             "FROM alineaciones_probables a JOIN mapeo_jugadores m "
             "ON m.fuente = a.fuente AND m.id_externo = a.id_externo "
             "WHERE a.leido_en <= :ts "
             "AND (:jornada IS NULL OR a.jornada IS NULL OR a.jornada = :jornada) "
-            "AND a.fecha = (SELECT MAX(x.fecha) "
-            "FROM alineaciones_probables x WHERE x.fuente = a.fuente "
-            "AND x.leido_en <= :ts "
-            "AND (:jornada IS NULL OR x.jornada IS NULL OR x.jornada = :jornada)) "
+            "AND a.fecha = COALESCE("
+            + ultima.format("(:jornada IS NULL OR x.jornada = :jornada)")
+            + ", "
+            + ultima.format("x.jornada IS NULL")
+            + ") "
             "ORDER BY a.fuente, m.jugador_id",
             {"ts": ts, "jornada": jornada},
         )
