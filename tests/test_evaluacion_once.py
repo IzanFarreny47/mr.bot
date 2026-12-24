@@ -70,10 +70,13 @@ def test_resumen_de_las_jornadas():
         EvaluacionOnce(11, 2, None, 8, 1.0, 70.0, 9, None, False),
     ]
     r = resumen_onces(evs)
-    assert r["jornadas"] == 2
+    # Las medias, de las mismas jornadas: las que tienen once del bot.
+    assert r["jornadas"] == 1
     assert r["bot_medio"] == 50.0 and r["perdidos_bot"] == 10.0
-    assert r["real_medio"] == 45 and r["mejor_medio"] == 65.0
+    assert r["real_medio"] == 45 and r["mejor_medio"] == 60.0
     assert (r["capitan_acertado"], r["capitanes"]) == (1, 2)
+    # Sin ningún once guardado, las de todas.
+    assert resumen_onces(evs[1:])["mejor_medio"] == 70.0
 
 
 INICIO = datetime(2026, 10, 30, 20, tzinfo=UTC)

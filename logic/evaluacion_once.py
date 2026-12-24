@@ -117,19 +117,22 @@ def evaluar_once(
 
 def resumen_onces(evaluaciones: list[EvaluacionOnce]) -> dict:
     """Medias por jornada: puntos del bot, míos y del mejor posible, lo que deja el
-    bot por el camino y cuántas veces acertó el capitán (empates incluidos)."""
+    bot por el camino y cuántas veces acertó el capitán (empates incluidos). Las medias
+    son de las mismas jornadas, las que tienen once del bot (si ninguna lo tiene, de
+    todas): mezclando, el bot parecía mejor que "el mejor posible"."""
     con_bot = [e for e in evaluaciones if e.bot is not None]
-    con_real = [e for e in evaluaciones if e.real is not None]
+    comparables = con_bot or evaluaciones
+    con_real = [e for e in comparables if e.real is not None]
     con_capitan = [e for e in evaluaciones if e.capitan_acertado is not None]
 
     def media(valores: list[float]) -> float | None:
         return sum(valores) / len(valores) if valores else None
 
     return {
-        "jornadas": len(evaluaciones),
+        "jornadas": len(comparables),
         "bot_medio": media([e.bot for e in con_bot]),
         "real_medio": media([e.real for e in con_real]),
-        "mejor_medio": media([e.mejor for e in evaluaciones]),
+        "mejor_medio": media([e.mejor for e in comparables]),
         "perdidos_bot": media([e.mejor - e.bot for e in con_bot]),
         "capitan_acertado": sum(bool(e.capitan_acertado) for e in con_capitan),
         "capitanes": len(con_capitan),

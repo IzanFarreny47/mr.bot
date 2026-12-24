@@ -48,12 +48,14 @@ from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
+from core.simulacion import simular
 from core.tiempo import dia_madrid
 from logic import mensajes
 from logic.evaluacion import resumen as resumen_evaluacion
 from logic.evaluacion_once import resumen_onces
 from logic.features import cargar_datos, cargar_situacion
 from logic.recommender import ResultadoMotor, ejecutar_motor
+from logic.simulacion import ResumenSimulacion, resumir
 
 log = logging.getLogger(__name__)
 
@@ -332,15 +334,28 @@ def _semanal(tarea: Tarea, e: Entorno) -> str:
     except Exception:
         log.exception("No se ha podido revisar la calibración de los modelos")
         revisiones = None
-    texto = texto_semanal(e.bd, e.config, e.ahora(), revisiones)
+    try:
+        dias = e.config["recalibracion"]["dias_simulacion"]
+        simulacion = resumir(simular(e.bd, e.config, e.ahora(), dias))
+        if revisiones is not None:
+            revisiones.append(recalibracion.revisar_compras(simulacion))
+    except Exception:
+        log.exception("No se han podido simular las compras")
+        simulacion = None
+    texto = texto_semanal(e.bd, e.config, e.ahora(), revisiones, simulacion)
     e.notifier.enviar(texto, urgente=False)
     return "enviado"
 
 
 def texto_semanal(
-    bd: BaseDatos, config: dict, ahora: datetime, revisiones: list | None = None
+    bd: BaseDatos,
+    config: dict,
+    ahora: datetime,
+    revisiones: list | None = None,
+    simulacion: ResumenSimulacion | None = None,
 ) -> str:
-    """📈 Cómo voy: lo usan el informe semanal y el botón del menú."""
+    """📈 Cómo voy: lo usan el informe semanal y el botón del menú (sin la simulación,
+    que tarda)."""
     dias = config["horarios"]["informe_semanal_dias_evaluacion"]
     evaluacion = resumen_evaluacion(
         bd.resultados_desde(dia_madrid(ahora) - timedelta(days=dias))
@@ -362,6 +377,7 @@ def texto_semanal(
         dias,
         revisiones,
         onces,
+        simulacion,
     )
 
 

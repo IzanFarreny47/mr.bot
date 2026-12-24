@@ -135,9 +135,12 @@ CONFIG_MODELOS = {
     "recalibracion": {
         "dias_nuevos_valor": 14,
         "ofertas_nuevas": 100,
-        "jornadas_externas_m12": 2,
+        "jornadas_nuevas_puntos": 3,
+        "mejora_minima_puntos": 0.005,
+        "dias_simulacion": 35,
         "mejora_minima": 0.05,
         "cambio_brusco": 3.0,
+        "cambio_prediccion": 0.5,
     },
     "evaluacion": {"jornadas_once": 8, "cobertura_once": 0.9, "dias_plantilla_once": 7},
     "epocas": {"fraccion_reinicio": 0.5, "dias_aviso": 7},
@@ -226,6 +229,9 @@ CONFIG_MODELOS = {
         "masa_previa": 0.5,
         "margen_masa": 1000,
         "peso_necesidad": 0.6,
+        "suavizado_actividad": 0.0,
+        "peso_tendencia": 0.0,
+        "tendencia_max": 0.3,
         "distancia_rival_directo": 40,
         "factor_defensivo": 0.3,
     },
@@ -248,6 +254,7 @@ CONFIG_MODELOS = {
     },
     "puntos_esperados": {
         "prior_partidos": 5,
+        "peso_rival": 1.0,
         "media_sin_datos": 4.0,
         "peso_forma": 0.5,
         "forma_min": 0.6,
@@ -865,3 +872,49 @@ def correr_compras(
         sit, perfiles, list(mis), feats, PRECIO, config, plan_inicial(sit, config),
         modelo, riesgos,
     )  # fmt: skip
+
+
+def casos_de_puntos(jornadas=10, por_jornada=150, fin_ultima=date(2026, 12, 6)):
+    """Casos de `backtest_puntos` con una verdad conocida: juega más cuanto más vale
+    (P = logística de −1 + log(valor)) y puntúa 3 + 1 × log(valor en M) si juega."""
+    import math
+    import random
+
+    from core.backtest_puntos import Caso
+
+    azar = random.Random(7)
+    casos = []
+    for n in range(jornadas):
+        dia = fin_ultima - timedelta(days=7 * (jornadas - 1 - n))
+        fin = datetime(dia.year, dia.month, dia.day, 21, tzinfo=UTC)
+        for i in range(por_jornada):
+            log_valor = azar.uniform(-1.5, 3)
+            jugo = azar.random() < 1 / (1 + math.exp(1 - log_valor))
+            puntos = 3 + log_valor + azar.gauss(0, 1) if jugo else 0.0
+            j = features_jugador(
+                jugador_id=i,
+                valor=round(1e6 * math.exp(log_valor)),
+                partidos=0,
+                media_partido=None,
+                delta_pct_7d=0.0,
+                puntos_ultima=0.0,
+            )
+            casos.append(
+                Caso(
+                    n,
+                    fin - timedelta(days=3),
+                    fin,
+                    False,
+                    False,
+                    j,
+                    0.5,
+                    0.5,
+                    2.0,
+                    1.0,
+                    puntos,
+                    jugo,
+                    2.0,
+                    0.5,
+                )
+            )
+    return casos

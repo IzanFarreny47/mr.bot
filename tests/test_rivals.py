@@ -837,3 +837,33 @@ def test_el_sobrepago_se_mide_contra_la_salida_de_la_oferta_vista():
     series = valores(1, {date(2026, 1, 1): 1_000_000})
     m = modelo_de(eventos=eventos * 6, valores_=series)
     assert m.perfiles[2].masa > 0.5  # a la salida exacta, aunque el valor fuera menor
+
+
+def _config_atractivo(**cambios):
+    config = deepcopy(CONFIG)
+    config["rivales"] |= {"q_base": 0.1, "q_max": 0.9, **cambios}
+    return config
+
+
+def test_pujan_mas_por_los_que_suben():
+    m = modelo(perfil(1))
+    config = _config_atractivo(peso_tendencia=6.0)
+
+    def q(delta):
+        oferta = {"precio_salida": 1_000_000, "valor": 1_000_000}
+        return rivals.probabilidades_puja({**oferta, "delta_pct_7d": delta}, m, config)[
+            1
+        ]
+
+    assert q(0.1) / q(0.0) == pytest.approx(math.exp(0.6))
+    assert q(-0.1) < q(None) == q(0.0)
+    assert q(5.0) == q(0.3)  # tope: un dato raro no dispara la probabilidad
+
+
+def test_quien_lleva_semanas_sin_comprar_tambien_puede_pujar():
+    m = modelo(perfil(1, cpw=0.0), perfil(2, cpw=2.0), actividad_media=1.0)
+    sin, con = _config_atractivo(), _config_atractivo(suavizado_actividad=1.0)
+    parado, activo = m.perfiles[1], m.perfiles[2]
+    assert probabilidad_puja(parado, "DEF", m, sin) == 0
+    q_parado = probabilidad_puja(parado, "DEF", m, con)
+    assert 0 < q_parado < probabilidad_puja(activo, "DEF", m, con)

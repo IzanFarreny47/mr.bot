@@ -9,6 +9,7 @@ Sin factor europeo ni de cambio de entrenador: no hay datos todavía.
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass
 
 from core.tiempo import dia_madrid
@@ -17,6 +18,10 @@ from logic.formato import pct
 from logic.tipos import Factor, principales
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
+_P_MINIMA = 0.02  # para el logit: ni 0 ni 1 rotundos
+_DELTA_7D_MAX = 0.5  # un cambio de valor mayor no dice más
+_MILLON = 1_000_000
+VARIABLES_CORRECCION = ("logit", "log_valor", "delta_7d", "ultima")
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +93,31 @@ def _p_entra_banquillo(j: FeaturesJugador, cfg: dict) -> float:
     return min(1.0, max(0.0, p))
 
 
+def variables_correccion(p: float, j: FeaturesJugador) -> dict[str, float]:
+    """Lo que afina la P(juega) de las señales: su logit, el valor (el mercado ya sabe
+    quién cuenta para su entrenador), cómo se mueve y los puntos de la última."""
+    p = min(1 - _P_MINIMA, max(_P_MINIMA, p))
+    delta = j.delta_pct_7d or 0.0
+    return {
+        "logit": math.log(p / (1 - p)),
+        "log_valor": math.log(j.valor / _MILLON),
+        "delta_7d": max(-_DELTA_7D_MAX, min(_DELTA_7D_MAX, delta)),
+        "ultima": j.puntos_ultima or 0.0,
+    }
+
+
+def corregir(p: float, j: FeaturesJugador, cfg: dict, con_fuente: bool) -> float:
+    """P(juega) calibrada con lo que pasó (`disponibilidad.correccion`, pesos aparte
+    con y sin alineación probable). Una baja (p = 0) no se toca."""
+    correccion = cfg.get("correccion")
+    if not correccion or p <= 0 or not j.valor:
+        return p
+    pesos = correccion["con_fuente" if con_fuente else "sin_fuente"]
+    x = variables_correccion(p, j)
+    z = pesos["constante"] + sum(pesos[v] * x[v] for v in VARIABLES_CORRECCION)
+    return 1 / (1 + math.exp(-z))
+
+
 def _fuente_vigente(contexto: Features, cfg: dict) -> bool:
     fecha = contexto.fecha_datos_externos
     if fecha is None:
@@ -137,8 +167,13 @@ def predecir(
         p_tit = ajustada
 
     p_banquillo = _p_entra_banquillo(j, cfg)
-    p_titular = p_disp * p_tit
-    p_juega = p_disp * (p_tit + (1 - p_tit) * p_banquillo)
+    p_señales = p_disp * (p_tit + (1 - p_tit) * p_banquillo)
+    p_juega = corregir(p_señales, j, cfg, j.prob_titular_externa is not None)
+    p_titular = min(p_disp * p_tit, p_juega)
+    if abs(p_juega - p_señales) >= 0.005:
+        factores.append(
+            Factor("Por su valor, su tendencia y su última", p_juega - p_señales)
+        )
     minutos = (
         p_titular * cfg["minutos_titular"]
         + (p_juega - p_titular) * cfg["minutos_suplente"]
@@ -163,7 +198,9 @@ def predecir(
     tit_despues, _ = _p_titular_base(
         dataclasses.replace(j, prob_titular_externa=None), cfg
     )
-    p_juega_despues = p_disp_despues * (tit_despues + (1 - tit_despues) * p_banquillo)
+    p_juega_despues = corregir(
+        p_disp_despues * (tit_despues + (1 - tit_despues) * p_banquillo), j, cfg, False
+    )
 
     factores.append(Factor(f"Probabilidad de jugar {pct(p_juega)}", p_juega))
     return PrediccionDisponibilidad(

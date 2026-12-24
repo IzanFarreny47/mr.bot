@@ -1650,21 +1650,20 @@ class BaseDatos:
         tienen jornada averiguada cuentan como si fueran de la pedida, pero no deciden
         el día si hay alguna que sí lo es."""
         ts = _iso(fecha_corte)
-        ultima = (
-            "(SELECT MAX(x.fecha) FROM alineaciones_probables x "
-            "WHERE x.fuente = a.fuente AND x.leido_en <= :ts AND {})"
-        )
+        # El día se busca una vez por fuente: con una subconsulta por fila tardaba
+        # segundos con dos meses de alineaciones.
         filas = self._con.execute(
+            "WITH ultima AS (SELECT fuente, COALESCE("
+            "MAX(CASE WHEN :jornada IS NULL OR jornada = :jornada THEN fecha END), "
+            "MAX(CASE WHEN jornada IS NULL THEN fecha END)) AS fecha "
+            "FROM alineaciones_probables WHERE leido_en <= :ts GROUP BY fuente) "
             "SELECT m.jugador_id, a.fuente, a.fecha, a.rol, a.probabilidad "
-            "FROM alineaciones_probables a JOIN mapeo_jugadores m "
+            "FROM ultima u JOIN alineaciones_probables a "
+            "ON a.fuente = u.fuente AND a.fecha = u.fecha "
+            "JOIN mapeo_jugadores m "
             "ON m.fuente = a.fuente AND m.id_externo = a.id_externo "
             "WHERE a.leido_en <= :ts "
             "AND (:jornada IS NULL OR a.jornada IS NULL OR a.jornada = :jornada) "
-            "AND a.fecha = COALESCE("
-            + ultima.format("(:jornada IS NULL OR x.jornada = :jornada)")
-            + ", "
-            + ultima.format("x.jornada IS NULL")
-            + ") "
             "ORDER BY a.fuente, m.jugador_id",
             {"ts": ts, "jornada": jornada},
         )
@@ -2243,18 +2242,54 @@ class BaseDatos:
 
     def ofertas_cerradas(self, hasta: datetime) -> list[dict]:
         """Las ofertas del mercado vistas que caducaban antes de `hasta`, con la
-        posición del jugador (para calibrar M5)."""
+        posición del jugador y su cambio de valor en los 7 días anteriores a la
+        víspera del cierre, `delta_pct_7d` (para calibrar M5)."""
         filas = self._con.execute(
             "SELECT m.jugador_id, m.fecha_cierre, m.precio_salida, m.valor, "
             "m.vendedor_id, j.posicion FROM mercado_snapshot m "
             "JOIN jugadores j ON j.id = m.jugador_id WHERE m.fecha_cierre < ? "
             "ORDER BY m.fecha_cierre",
             (_iso(hasta),),
+        ).fetchall()
+        valores: dict[int, dict[date, int]] = {}
+        for f in self._con.execute(
+            "SELECT jugador_id, fecha, valor FROM valores_historicos WHERE "
+            "jugador_id IN (SELECT jugador_id FROM mercado_snapshot)"
+        ):
+            serie = valores.setdefault(f["jugador_id"], {})
+            serie[date.fromisoformat(f["fecha"])] = f["valor"]
+        ofertas = []
+        for f in filas:
+            cierre = datetime.fromisoformat(f["fecha_cierre"])
+            vispera = dia_madrid(cierre) - timedelta(days=1)
+            serie = valores.get(f["jugador_id"], {})
+            # La víspera o, si falta ese día (equipo apagado), hasta 3 días antes.
+            delta = None
+            for atras in range(4):
+                dia = vispera - timedelta(days=atras)
+                ahora, antes = serie.get(dia), serie.get(dia - timedelta(days=7))
+                if ahora and antes:
+                    delta = ahora / antes - 1
+                    break
+            ofertas.append({**dict(f), "fecha_cierre": cierre, "delta_pct_7d": delta})
+        return ofertas
+
+    def filas_por_jornada(self) -> dict[int, int]:
+        """`jornada_id` → de cuántos jugadores se sabe qué hicieron."""
+        filas = self._con.execute(
+            "SELECT jornada_id, COUNT(*) AS n FROM puntos_jornada GROUP BY jornada_id"
         )
-        return [
-            {**dict(f), "fecha_cierre": datetime.fromisoformat(f["fecha_cierre"])}
-            for f in filas
-        ]
+        return {f["jornada_id"]: f["n"] for f in filas}
+
+    def lecturas_mercado(self, desde: datetime, hasta: datetime) -> list[datetime]:
+        """Los momentos en que se leyó el mercado: con cada uno como corte se ve lo
+        que había entonces (`core/simulacion.py`)."""
+        filas = self._con.execute(
+            "SELECT DISTINCT leido_en FROM mercado_snapshot "
+            "WHERE leido_en BETWEEN ? AND ? ORDER BY leido_en",
+            (_iso(desde), _iso(hasta)),
+        )
+        return [datetime.fromisoformat(f["leido_en"]) for f in filas]
 
     def valores_todos(self) -> list[tuple[int, date, int]]:
         """Todo el histórico de valores (jugador, día, valor), para calibrar M3."""

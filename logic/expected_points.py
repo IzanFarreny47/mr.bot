@@ -70,6 +70,20 @@ def _cuantil(q: float, p_juega: float, mu: float, sigma: float, minimo: float) -
     return round(float(max(alto, minimo)), 6) + 0.0
 
 
+def previa(j: FeaturesJugador, cfg: dict) -> float | None:
+    """Puntos por partido jugado que se esperan de alguien de su precio y su posición
+    (`puntos_esperados.previa_precio`): dice bastante más que la media de la posición.
+    None sin valor o sin configurar."""
+    pesos = cfg.get("previa_precio")
+    if not pesos or not j.valor:
+        return None
+    return (
+        pesos["constante"]
+        + pesos["log_valor"] * math.log(j.valor / 1_000_000)
+        + pesos.get(j.posicion, 0.0)
+    )
+
+
 def predecir(
     j: FeaturesJugador,
     disp: PrediccionDisponibilidad,
@@ -96,19 +110,24 @@ def predecir(
         # 2026-11-19, M2-7). Se usa una media de liga por defecto.
         media_pos, sd_pos = cfg["media_sin_datos"], None
 
+    por_precio = previa(j, cfg)
+    if por_precio is not None:
+        media_pos = por_precio
+    grupo = "su posición" if por_precio is None else "los de su precio"
+
     factores: list[Factor] = []
     if j.partidos and j.media_partido is not None:
         base = (j.partidos * j.media_partido + k * media_pos) / (j.partidos + k)
         if j.partidos < k:
             factores.append(
                 Factor(
-                    "Pocos partidos: se tira hacia la media de su posición",
+                    f"Pocos partidos: se tira hacia la media de {grupo}",
                     base - j.media_partido,
                 )
             )
     else:
         base = media_pos
-        factores.append(Factor("Sin partidos: se usa la media de su posición", base))
+        factores.append(Factor(f"Sin partidos: se usa la media de {grupo}", base))
 
     mu = base
     if j.ewma is not None and j.media_jornada and j.media_jornada > 0:
@@ -137,7 +156,8 @@ def predecir(
             break
         f_pos = contexto.factor_local.get(j.posicion, 1.0)
         f_loc = 1.0 if p.local is None else (f_pos if p.local else 2 - f_pos)
-        f_rival = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
+        fuerza = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
+        f_rival = 1 + cfg["peso_rival"] * (fuerza - 1)
         mu_k = mu * f_rival * f_loc
         # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0).
         p_k = (

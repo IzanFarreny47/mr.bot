@@ -497,16 +497,78 @@ def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
     modelo = rivales(config, bd, ahora)
     p = panel(valores, config["features"]["dias_volatilidad"])
+    casos = backtest_puntos.recorrer(
+        lambda corte: cargar_datos(bd, corte), config, ahora
+    )
     return {
         "valor": calibrar(p, config),
         "sorpresa": calibrar_sorpresa(
             p, bd.puntos_hasta(ahora), bd.jornadas_todas(), config
         ),
         "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
-        "puntos": backtest_puntos.comparar(
-            lambda corte: cargar_datos(bd, corte), config, ahora
+        "puntos": backtest_puntos.comparar_casos(casos),
+        "ajuste_puntos": (
+            backtest_puntos.validar(casos, config),
+            backtest_puntos.ajustar(casos),
         ),
     }
+
+
+DIAS_SIMULAR = 90
+
+
+def _simular(config: dict, bd: BaseDatos, ahora: datetime):
+    from core.simulacion import simular
+    from logic.simulacion import resumir
+
+    return resumir(simular(bd, config, ahora, DIAS_SIMULAR))
+
+
+def texto_simulacion(r) -> str:
+    """«¿Y si lo hubiera comprado?» con todas las ofertas vistas (logic/simulacion)."""
+    if not r.ofertas:
+        return "Aún no hay ofertas con el valor a 7 días conocido"
+    lineas = [
+        f"¿Y si lo hubiera comprado? {r.ofertas} ofertas vistas de los últimos"
+        f" {DIAS_SIMULAR} días, con los modelos de ahora.",
+        "Ganancia a 7 días: valor + puntos que suma a tu once − lo pagado.",
+        "",
+    ]
+    filas = [
+        ("Te propuse y no hiciste", r.sin_seguir),
+        ("Compensaban (claras)", r.grupos.get("clara")),
+        ("Compensaban (interesantes)", r.grupos.get("interesante")),
+        ("Descartadas (a precio de salida)", r.descartadas),
+    ]
+    lineas += [
+        f"{nombre:34s} {g.n:4d} · salen bien {pct(g.aciertos / g.n)}"
+        f" · real {euros(round(g.real))} de media · esperaba {euros(round(g.esperado))}"
+        for nombre, g in filas
+        if g is not None
+    ]
+    if r.ratio_dinero is not None:
+        lineas += [
+            "",
+            f"Por cada euro de subida que esperaba en las que compensaban:"
+            f" {coma(r.ratio_dinero, 2)}",
+        ]
+    if r.ratio_puntos is not None:
+        lineas.append(f"Por cada punto que esperaba: {coma(r.ratio_puntos, 2)}")
+    lineas.append(
+        "(«Compensaban»: según los modelos de ahora y aunque no te llegara el dinero."
+        " Las pujas que un rival habría superado no cuentan"
+        + (
+            f", ni {r.sin_medir} ofertas con sus jornadas aún por saber"
+            if r.sin_medir
+            else ""
+        )
+        + ". Los modelos se calibraron en parte con estas fechas)"
+    )
+    return "\n".join(lineas)
+
+
+def _en_linea(pesos: dict[str, float]) -> str:
+    return "{" + ", ".join(f"{k}: {v:.4f}" for k, v in pesos.items()) + "}"
 
 
 def texto_calibracion(resultado: dict) -> str:
@@ -535,7 +597,11 @@ def texto_calibracion(resultado: dict) -> str:
         ]
         if r["pesos_nuevos"]:
             propuesta.append(f"  pesos_{h}d:")
-            propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+            nuevos = r["pesos_nuevos"]
+            if isinstance(nuevos, dict):
+                propuesta += [f"    {k}: {v:.4f}" for k, v in nuevos.items()]
+            else:  # uno por franja de `franjas_valor`
+                propuesta += [f"    - {_en_linea(w)}" for w in nuevos]
     sorpresas = resultado.get("sorpresa") or []
     if sorpresas:
         lineas += [
@@ -568,6 +634,27 @@ def texto_calibracion(resultado: dict) -> str:
         lineas += [
             f"    P(juega) {tramo:8s} {n:5d} casos · media {pct(p)} · jugó {pct(j)}"
             for tramo, n, p, j in c.calibracion
+        ]
+    validacion, nuevos = resultado.get("ajuste_puntos") or (None, None)
+    if validacion is not None:
+        v = validacion
+        lineas += [
+            "",
+            f"M1 y M2 reajustados antes de cada jornada ({v.jornadas} jornadas,"
+            f" {v.casos} casos) frente a la configuración:",
+            f"  Puntos: error cuadrático {coma(v.ecm_actual, 3)} →"
+            f" {coma(v.ecm_nuevo, 3)} · ¿juega?: Brier {coma(v.brier_actual, 4)} →"
+            f" {coma(v.brier_nuevo, 4)}",
+        ]
+    if nuevos is not None:
+        correccion = nuevos["disponibilidad"]["correccion"]
+        previa = nuevos["puntos_esperados"]["previa_precio"]
+        propuesta += [
+            "",
+            "Corrección de M1 (disponibilidad.correccion) y previa de M2"
+            " (puntos_esperados.previa_precio):",
+            *(f"  {k}: {_en_linea(w)}" for k, w in correccion.items()),
+            f"  previa_precio: {_en_linea(previa)}",
         ]
     franjas = resultado["rivales"]
     if franjas:
@@ -823,6 +910,7 @@ def main(argv: list[str] | None = None) -> int:
             "vender",
             "rivales",
             "evaluar",
+            "simular",
             "calibrar",
             "copia",
             "liga",
@@ -889,6 +977,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.comando == "copia":
         return _informe_sin_red(_copia, lambda ruta: f"Copia hecha: {ruta}")
+    if args.comando == "simular":
+        return _informe_sin_red(_simular, texto_simulacion)
     if args.comando == "calibrar":
         return _informe_sin_red(_calibrar, texto_calibracion)
     if args.comando == "vender":

@@ -201,3 +201,40 @@ def test_los_parametros_salen_de_config():
     assert predecir(j, disp, ctx, otra).ep_horizonte == pytest.approx(
         base.ep_jornadas[0].ep
     )
+
+
+def _con_previa(**extra):
+    config = deepcopy(CONFIG)
+    config["puntos_esperados"] |= {
+        "previa_precio": {"constante": 4.0, "log_valor": 1.0, "POR": -0.5},
+        "peso_forma": 0.0,
+        **extra,
+    }
+    return config
+
+
+def test_previa_por_precio_para_quien_no_ha_jugado():
+    sin = {"partidos": 0, "media_partido": None, "ewma": None, "proximos": ()}
+    caro = _predecir(config=_con_previa(), valor=20_000_000, **sin)
+    barato = _predecir(config=_con_previa(), valor=1_000_000, **sin)
+    assert barato.mu_partido == pytest.approx(4.0)
+    assert caro.mu_partido > barato.mu_partido + 2
+    assert "los de su precio" in caro.factores[0].descripcion
+    # Sin valor, la media de su posición (DEL: 4).
+    assert _predecir(config=_con_previa(), valor=None, **sin).mu_partido == 4
+
+
+def test_peso_rival_encoge_la_fuerza_del_rival():
+    extra = {"fuerza_rival": {(30, "DEL"): 1.4}}
+    futuro = {"proximos": _partidos((30, None))}
+    entero = _predecir(ctx_extra=extra, **futuro)
+    mitad = _predecir(ctx_extra=extra, config=_con_mitad(), **futuro)
+    neutro = _predecir(**futuro)
+    assert entero.ep_proxima / neutro.ep_proxima == pytest.approx(1.4)
+    assert mitad.ep_proxima / neutro.ep_proxima == pytest.approx(1.2)
+
+
+def _con_mitad():
+    config = deepcopy(CONFIG)
+    config["puntos_esperados"]["peso_rival"] = 0.5
+    return config

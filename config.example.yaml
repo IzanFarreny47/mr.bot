@@ -158,7 +158,16 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   # solo ofertas de Mister y cortada en el feed leído): 481 ofertas hasta el 23-dic. En
   # diciembre se compra menos: < 1M 1,4 % (el modelo decía 3,5 %), 1-5M 9,6 % (17,7 %),
   # 5-15M 25,4 % (35,7 %). Sin ofertas ≥ 15M aún: la de 5-15M.
-  q_base: [0.003, 0.023, 0.063, 0.063]
+  # Y el mismo día, junto a los dos de abajo (sin ellos eran 0,003 / 0,023 / 0,063).
+  q_base: [0.002, 0.0183, 0.0534, 0.0534]
+  # Medido el 2026-12-24 con las 114 compras de los rivales en el feed y las 474 ofertas
+  # vistas. Pujan mucho más por los que suben: por quien sube un 10 % en la semana, el doble
+  # que por quien está quieto (igual en las dos mitades del periodo; AUC 0,76 → 0,87 y
+  # logloss 0,216 → 0,176). Y la actividad reciente, sin suavizar, acertaba quién compra
+  # peor que el azar (logloss 2,19; a partes iguales 1,95; suavizada 1,87).
+  peso_tendencia: 6.0          # la probabilidad de puja se multiplica por e^(peso × cambio de valor en 7 días)
+  tendencia_max: 0.3           # tope de ese cambio (fracción)
+  suavizado_actividad: 1.0     # compras por semana que se suman a cada rival al comparar su actividad
   calibrado_hasta: "2026-12-23"  # último día de las ofertas con que se calibró q_base
   q_max: 0.9
   # Puja de un rival = mezcla (auditoría 2026-11-19, M5-1): en esta liga más de la mitad
@@ -193,9 +202,26 @@ disponibilidad:                # M1 (logic/availability.py)
   dias_validez_fuente: 2       # días máximos de antigüedad de los datos externos
   jornadas_confianza_plena: 5  # jornadas de historial para confianza plena
   confianza_minima: 0.2
+  # Corrección final de P(juega), calibrada el 2026-12-24 con `python main.py calibrar` (las
+  # 12 jornadas con todas las fichas leídas, 6.436 casos): afina la probabilidad de las
+  # señales con su valor (el mercado ya sabe quién cuenta para su entrenador), cómo se mueve
+  # y los puntos de la última. Pesos aparte con alineación probable y sin ella. Avanzando
+  # jornada a jornada, Brier 0,154 → 0,146 (los de > 2M, 0,129 → 0,117).
+  calibrado_hasta: "2026-11-23"  # el fin de la última jornada con que se calibró
+  correccion:
+    con_fuente: {logit: 0.9339, log_valor: 0.2817, delta_7d: 0.9083, ultima: 0.0585, constante: 0.2238}
+    sin_fuente: {logit: 0.6033, log_valor: 0.4313, delta_7d: 1.6895, ultima: 0.0572, constante: 0.1936}
 
 puntos_esperados:              # M2 (logic/expected_points.py)
-  prior_partidos: 5            # partidos "ficticios" con la media de la posición
+  prior_partidos: 20           # partidos "ficticios" con la previa por precio (o la media de la posición)
+  peso_rival: 0.5              # cuánto cuenta la fuerza del rival (1 = entera; con pocos partidos es sobre todo ruido)
+  # Puntos por partido jugado que se esperan de alguien de su precio (log de los millones) y
+  # su posición: la previa a la que tiran los de pocos partidos. Dice más que la media de la
+  # posición. Calibrada el 2026-12-24 como la corrección de M1; con ella y los dos cambios de
+  # este bloque, error cuadrático 9,43 → 9,09 puntos² y correlación con lo que pasó 0,46 →
+  # 0,48 (los de > 2M, 0,28 → 0,31), mejor en las 10 jornadas probadas.
+  calibrado_hasta: "2026-11-23"
+  previa_precio: {constante: 3.697, log_valor: 0.5762, POR: 0.0447, DEF: -0.2573, MED: -0.0122}
   media_sin_datos: 4.0         # puntos por partido que se suponen cuando aún no hay medias por posición (primeras jornadas de la temporada)
   peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma
@@ -216,27 +242,45 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
   # fantasma) y sin el día exacto los cambios de 1 y 3 días se estiman (M3-2). Fuera de
   # muestra (ajuste < 1-sep, prueba sep-dic), error a 7 días en €: > 20M 610k → 91k ("no
   # cambia" 129k), 10-20M 382k → 236k, total 256k → 235k. Mes a mes: 10,55 → 10,36 pp.
+  # Por franja de precio desde el 2026-12-24 (mismos datos): con unos pesos para todos,
+  # los baratos (que se mueven ±10 % al día) mandaban sobre los caros. De 1M para arriba el
+  # cambio de mañana es casi el de hoy. Mes a mes, sin ver el mes de prueba: a 1 día acierta
+  # la dirección el 92,8 % (antes 84,3 %) y a 7 días error 10,36 → 9,03 pp; en euros, de mar.
+  # a dic., 220k → 173k a 7 días y, > 15M, 177k → 113k. Más franjas o interpolar: igual.
   calibrado_hasta: "2026-12-23"  # último día de los datos con que se calibraron los pesos
+  franjas_valor: [500000, 1000000, 3000000, 8000000]  # euros; los pesos, uno más que límites
   pesos_1d:
-    d1: 0.2259
-    d3: 0.1663
-    d7: 0.0213
-    d1_sube: -0.3733
-    racha: 0.7757
-    volatilidad: -0.7197
-    dist_max: 0.0131
-    dist_min: 0.0001
-    constante: 0.0042
+    # < 500k
+    - {d1: 0.3279, d3: 0.1604, d7: -0.0012, d1_sube: -0.4698, racha: 0.9642,
+       volatilidad: -0.8301, dist_max: 0.0201, dist_min: 0.0224, constante: 0.0008}
+    # 500k-1M
+    - {d1: 1.0111, d3: -0.0712, d7: 0.0206, d1_sube: -0.0786, racha: 0.0786,
+       volatilidad: -0.1204, dist_max: 0.0014, dist_min: 0.0007, constante: -0.0015}
+    # 1-3M
+    - {d1: 1.1097, d3: -0.0847, d7: 0.0178, d1_sube: -0.1235, racha: 0.0353,
+       volatilidad: -0.1388, dist_max: -0.0001, dist_min: 0.0, constante: 0.0025}
+    # 3-8M
+    - {d1: 1.102, d3: -0.0856, d7: 0.0061, d1_sube: 0.0647, racha: 0.0782,
+       volatilidad: -0.0434, dist_max: 0.0006, dist_min: 0.0, constante: -0.0007}
+    # > 8M
+    - {d1: 1.0408, d3: -0.0592, d7: 0.0105, d1_sube: -0.0291, racha: 0.0502,
+       volatilidad: -0.0408, dist_max: 0.0002, dist_min: 0.0, constante: 0.0}
   pesos_7d:
-    d1: 0.6377
-    d3: 0.6173
-    d7: 0.287
-    d1_sube: -0.3999
-    racha: 1.1829
-    volatilidad: -2.0539
-    dist_max: 0.0509
-    dist_min: 0.0002
-    constante: -0.0012
+    # < 500k
+    - {d1: 0.578, d3: 0.4286, d7: 0.1263, d1_sube: -0.6396, racha: 2.622,
+       volatilidad: -1.9759, dist_max: 0.1097, dist_min: -0.0168, constante: 0.0379}
+    # 500k-1M
+    - {d1: 4.9693, d3: -0.1826, d7: 0.1882, d1_sube: -0.0728, racha: 0.5935,
+       volatilidad: -1.7534, dist_max: 0.0615, dist_min: 0.0032, constante: -0.0314}
+    # 1-3M
+    - {d1: 5.6691, d3: -0.0765, d7: 0.102, d1_sube: 0.4339, racha: -0.9188,
+       volatilidad: -1.4709, dist_max: 0.0059, dist_min: -0.0009, constante: 0.0148}
+    # 3-8M
+    - {d1: 5.9451, d3: -0.2349, d7: -0.0153, d1_sube: 1.016, racha: -0.7384,
+       volatilidad: -0.5854, dist_max: 0.0192, dist_min: 0.0001, constante: -0.0112}
+    # > 8M
+    - {d1: 5.7559, d3: -0.0274, d7: 0.0218, d1_sube: -0.6361, racha: -0.574,
+       volatilidad: -0.442, dist_max: 0.0036, dist_min: 0.0, constante: -0.0003}
   # Sorpresa de la jornada: euros por cada punto por encima (o por debajo) de lo esperado,
   # que se suman a la inercia. Una lista por horizonte (el cambio a 1 y a 7 días); la posición
   # es el día desde que acabó la jornada (0 = el mismo; pasada la lista, nada).
@@ -244,9 +288,11 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
   # inercia no explica, validada jornada a jornada): sale casi igual en todas las jornadas y
   # baja el error a 7 días de 242.000 a 211.000 € el mismo día y de 235.000 a 212.000 € al
   # siguiente. En fracción de valor (como antes) no era estable: por eso estaba a 0.
+  # Recalibrada el mismo día sobre la inercia por franjas, que ya recoge buena parte (sin
+  # ella, el mismo día, 41.000 €/punto): error a 7 días 187.000 → 178.000 €.
   sorpresa:
-    eur_punto_1d: [4800, 3600, 2200, 1000]
-    eur_punto_7d: [41000, 33000, 26000, 20000, 17000, 13000]
+    eur_punto_1d: [2200, 1100, 500, 500]
+    eur_punto_7d: [21600, 11000, 6900, 6900, 6900, 6600]
     max_fraccion_valor: 0.05   # como mucho esta parte de su valor por punto (los baratos)
     valor_max: 20000000        # por encima no se nota (medido con pocos jugadores)
     jornadas_previas: 3        # jornadas "ficticias" de un jugador medio al calcular lo esperado
@@ -281,9 +327,12 @@ copias:                        # copias de seguridad de la BD (core/copias.py): 
 recalibracion:                 # cada semana, con el informe semanal (core/recalibracion.py): solo propone
   dias_nuevos_valor: 14        # M3: días nuevos (con su resultado a 7 días) para plantearse recalibrar
   ofertas_nuevas: 100          # M5: ofertas del mercado nuevas
-  jornadas_externas_m12: 2     # M1-M2: jornadas con alineaciones de futbolfantasy para revisarlos
+  jornadas_nuevas_puntos: 3    # M1-M2: jornadas acabadas desde la última calibración
+  dias_simulacion: 35          # «¿y si lo hubiera comprado?» (core/simulacion.py): ofertas de estos días en el informe semanal
+  mejora_minima_puntos: 0.005  # M1-M2: lo que tiene que bajar el error cuadrático (casi todo es azar que nadie predice)
   mejora_minima: 0.05          # el error tiene que bajar al menos esto (fracción) en los datos nuevos
-  cambio_brusco: 3.0           # un parámetro que se multiplica o divide por más que esto: a revisar
+  cambio_brusco: 3.0           # M5: un parámetro que se multiplica o divide por más que esto: a revisar
+  cambio_prediccion: 0.5       # M3: si las predicciones cambian de media más de esta fracción: a revisar
 
 horarios:                      # hora de Madrid; los usan `servicio` y `pendientes` (core/scheduler.py)
   mercados: ["05:00", "17:00"]        # dos mercados al día
