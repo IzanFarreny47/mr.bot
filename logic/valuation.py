@@ -280,16 +280,15 @@ def jornadas_que_cuentan(features, config: dict) -> range | None:
     return None
 
 
-def jornadas_de_puja(features, cierre: datetime | None, config: dict) -> range | None:
+def jornadas_de_puja(features, cierre: datetime | None, config: dict) -> range:
     """Las que cuentan para un fichaje del mercado: si su oferta se resuelve con la
     jornada ya empezada, a esa no llega (tras el último mercado se pujaba contando
     puntos que nunca serían míos)."""
-    ks, horizonte = jornadas_que_cuentan(features, config), config["horizonte_jornadas"]
+    ks = jornadas_que_cuentan(features, config) or range(config["horizonte_jornadas"])
     inicio = getattr(features, "siguiente_inicio", None)
     if cierre is None or inicio is None or cierre < inicio:
         return ks
-    primera = (ks[0] if ks is not None else 0) + 1
-    return range(primera, horizonte) if primera < horizonte else ks
+    return ks[1:] or ks
 
 
 def ep_horizonte(

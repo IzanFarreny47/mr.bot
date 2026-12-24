@@ -328,8 +328,10 @@ def _filas_venta(
             f"{_nombre(d['nombre'])} ➜ {que}{' hoy 🔻' if cae else ''} "
             f"<i>(~{corto(r.importe)})</i>"
         )
-        ojo = f". Se espera que baje un {pct(-d['cambio_7d'])}" if cae else ""
-        _porque(porques, d["nombre"], (_motivo(r) or "") + ojo)
+        motivo = _motivo(r) or ""
+        if cae and "que baje" not in motivo:
+            motivo += f". Se espera que baje un {pct(-d['cambio_7d'])}"
+        _porque(porques, d["nombre"], motivo)
     return filas
 
 
@@ -354,13 +356,8 @@ def _ventas(
         if r.accion == "cubrir_saldo" and not r.detalle.get("urgente"):
             plan = r.detalle["plan"]
             falta = corto(-r.detalle["saldo_proyectado"])
-            quienes = [_nombre(nombres[j]["nombre"]) for j in plan["jugadores"]]
-            remedio = (
-                "vende " + ", ".join(f"<b>{n}</b>" for n in quienes)
-                if quienes
-                else "no hay ventas que lo cubran"
-            )
-            filas.append(f"Si ganas todas tus pujas te faltan {falta} ➜ {remedio}")
+            vende = ", ".join(_quien(resultado, j) for j in plan["jugadores"])
+            filas.append(f"Si ganas todas tus pujas te faltan {falta} ➜ vende {vende}")
         if r.accion == "reponer_reserva":
             filas.append(
                 f"Reserva ➜ quedarías en {corto(r.detalle['saldo_proyectado'])}"
@@ -909,7 +906,7 @@ def recordatorio(
 
 
 def _once_con_bajas(m: dict) -> bool:
-    return m["ep"] is not None and not m.get("huecos") and not m["completo"]
+    return not m["huecos"] and not m["completo"]
 
 
 def radar(resultado: ResultadoMotor) -> str:
@@ -929,7 +926,7 @@ def radar(resultado: ResultadoMotor) -> str:
         esperado = "sin jugadores"
         if m["ep"] is not None:
             esperado = f"{coma(m['ep'])} esperados"
-            if m.get("huecos"):
+            if m["huecos"]:
                 esperado += " con huecos"
         fila = f"{n}. {nombre} {m['puntos'] or 0} · {esperado}"
         if _once_con_bajas(m):
@@ -949,7 +946,7 @@ def radar(resultado: ResultadoMotor) -> str:
                 "",
                 f"🏆 El líder te saca {distancia} pts: con estos onces "
                 f"{que} {coma(abs(cambio))}"
-                + (" (hoy no puede llenar el suyo)" if lider.get("huecos") else ""),
+                + (" (hoy no puede llenar el suyo)" if lider["huecos"] else ""),
             ]
     if r["linea_floja"]:
         nombres = {"POR": "portería", "DEF": "defensa", "MED": "medio", "DEL": "ataque"}

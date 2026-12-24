@@ -17,7 +17,7 @@ from itertools import pairwise
 
 from core.database import BaseDatos
 from core.tiempo import dia_madrid
-from logic.vueltas import partidos_de_sancion
+from logic.vueltas import jornada_de_sancion, partidos_de_sancion
 
 _MINUTOS_PARTIDO = 90  # un partido completo; los "por 90" y el % de minutos lo usan
 DIAS_HISTORIAL = 365  # historial de valor que se mira (el nombre de valor_max_365)
@@ -171,9 +171,9 @@ class Features:
 
 
 # Con la fuente de lesiones caída más días que estos, vale más lo que diga Mister.
+_DIAS_FUENTE_VIEJA = 2
 # La lista de sancionados de hasta estos días antes de una jornada es la de esa jornada.
 _DIAS_LISTA_VIGENTE = 3
-_DIAS_FUENTE_VIEJA = 2
 
 
 def _estados(bd: BaseDatos, fecha_corte: datetime) -> list[dict]:
@@ -663,10 +663,16 @@ def _externos(estado: dict | None, alineacion: dict | None) -> dict[str, object]
     return resultado
 
 
-def _sancion_despues(estado: dict, empezada_el: date | None) -> int:
-    """Los partidos que se pierde después del próximo. Con la jornada en curso
-    (`empezada_el`), la fuente ya da las sanciones de la siguiente: es de esas si no
-    salía en la lista de justo antes de empezar."""
+def _sancion_despues(
+    estado: dict, empezada_el: date | None, proxima: int | None = None
+) -> int:
+    """Los partidos que se pierde después del próximo (`proxima`, su número). Con la
+    jornada en curso (`empezada_el`), la fuente ya da las sanciones de la siguiente: por
+    tarjetas lo dice ella; en las demás, si no salía en la lista de justo antes de
+    empezar."""
+    jornada = jornada_de_sancion(estado.get("detalle"))
+    if jornada is not None and proxima is not None:
+        return int(jornada > proxima)
     partidos = partidos_de_sancion(estado.get("detalle"))
     visto, sin_ella = estado.get("visto_desde"), estado.get("sin_ella")
     if empezada_el is None or visto is None or sin_ella is None:
@@ -715,8 +721,8 @@ def _proximos(
     calendario: list[dict],
     futuras: dict[int, dict],
     horizonte: int,
-    adelantados: set[tuple[int, int]] = frozenset(),
-    efectivas: dict[int, tuple[datetime | None, datetime | None]] | None = None,
+    adelantados: set[tuple[int, int]],
+    efectivas: dict[int, tuple[datetime | None, datetime | None]],
 ) -> dict[int, tuple[PartidoFuturo, ...]]:
     """Los próximos partidos de cada equipo, uno por jornada. El que ya se jugó se
     deja en su sitio, marcado: si se quitara, los siguientes pasarían a la jornada
@@ -736,7 +742,7 @@ def _proximos(
         jornada = futuras.get(c["jornada_id"])
         if jornada is not None:
             jugado = (c["jornada_id"], c["equipo_id"]) in adelantados
-            inicio, efectivo = c["inicio"], (efectivas or {}).get(c["jornada_id"])
+            inicio, efectivo = c["inicio"], efectivas.get(c["jornada_id"])
             if not jugado and inicio and efectivo and efectivo[0]:
                 inicio = max(inicio, efectivo[0])
             por_equipo[c["equipo_id"]].append(
@@ -830,7 +836,9 @@ def calcular_features(
         variables |= _valor(series.get(jid, []), cfg["dias_volatilidad"])
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))
         if variables.get("estado_externo") == "sancion":
-            variables["sancion_despues"] = _sancion_despues(estado_de[jid], empezada_el)
+            variables["sancion_despues"] = _sancion_despues(
+                estado_de[jid], empezada_el, proxima["numero"] if proxima else None
+            )
         lesiones = [f["jornada_id"] for f in filas if f["lesionado"]]
         if lesiones:
             variables["jornadas_lesionado"] = len(lesiones)
@@ -872,9 +880,7 @@ def calcular_features(
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
         jornada_en_curso=en_curso,
-        siguiente_inicio=inicio
-        if not en_curso
-        else min(
+        siguiente_inicio=min(
             (i for i, _ in efectivas.values() if i is not None and i > fecha_corte),
             default=None,
         ),

@@ -217,17 +217,23 @@ class Entorno:
         return self._cliente
 
 
+def estado_recogida(resumen: ResumenRecogida, tardo: timedelta) -> str:
+    """El de su fila en `ejecuciones`. Una cortada no vale como buena: mezcla datos de
+    dos ratos."""
+    if tardo > _RECOGIDA_CORTADA:
+        return "cortada"
+    return "ok" if resumen.completo else "incompleta"
+
+
 def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogida:
-    """`recoger` con su fila en `ejecuciones` (ok, incompleta o error)."""
+    """`recoger` con su fila en `ejecuciones` (ok, incompleta, cortada o error)."""
     cliente = e.cliente()
     empezo = e.ahora()
     inicio = e.bd.iniciar_ejecucion(tipo, empezo)
     estado, error = "error", None
     try:
         resumen = recoger(cliente, e.bd, e.config, ligero=ligero)
-        estado = "ok" if resumen.completo else "incompleta"
-        if e.ahora() - empezo > _RECOGIDA_CORTADA:
-            estado = "cortada"  # no vale como buena: mezcla datos de dos ratos
+        estado = estado_recogida(resumen, e.ahora() - empezo)
         ilegibles = resumen.rivales_ilegibles
         texto = (
             f"No se puede leer la plantilla de {ilegibles} rivales: se usa la última "
@@ -247,28 +253,38 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
         epocas.avisar_epoca(e.notifier, e.bd, e.ahora(), e.config)
 
 
-# Si la recogida de esta misma tarea acabó bien hace menos de esto, no se repite: lo que
-# falló fue lo de después (Telegram).
+# Si ya hay una recogida buena de después de la hora de la tarea y de hace menos de
+# esto, no se repite: era para otra o lo que falló fue lo de después (Telegram).
 _RECOGIDA_VALE = timedelta(hours=1)
 # Una recogida son unos 5 minutos: si tarda esto, el equipo se ha dormido a medias (pasó
 # el 28-nov, dos días) y mezcla datos de antes y de después.
 _RECOGIDA_CORTADA = timedelta(minutes=30)
 
 
+_COMPLETAS = ("informe", "manual", "recoger")
+_LIGERAS = ("vigilar", "prejornada", "prejornada_cambios")
+
+
 def _ya_recogido(tarea: Tarea, e: Entorno) -> bool:
     if tarea.clave.startswith("manual:"):
         return False  # quien la pide quiere los datos de ahora
-    fin = e.bd.ultima_recogida_buena(tarea.tipo)
+    # Una ligera leería lo mismo que otra, y menos que una completa.
+    sirven = _COMPLETAS + (_LIGERAS if tarea.tipo in _LIGERAS else ())
+    fin = e.bd.ultima_recogida_buena(sirven)
     return fin is not None and fin >= max(tarea.momento, e.ahora() - _RECOGIDA_VALE)
+
+
+def _cortada(e: Entorno) -> bool:
+    ultima = e.bd.ultima_ejecucion()
+    return ultima is not None and ultima["estado"] == "cortada"
 
 
 def _recoger_para(tarea: Tarea, e: Entorno, *, ligero: bool) -> None:
     if _ya_recogido(tarea, e):
         log.info("%s: ya recogido hace un rato", tarea.clave)
         return
-    inicio = e.ahora()
     recoger_registrado(e, tarea.tipo, ligero=ligero)
-    if e.ahora() - inicio > _RECOGIDA_CORTADA:
+    if _cortada(e):
         log.warning("%s: la recogida se cortó a medias, se repite", tarea.clave)
         if e.ahora() < tarea.caduca:
             recoger_registrado(e, tarea.tipo, ligero=ligero)
@@ -307,6 +323,8 @@ def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
         except MisterError as ex:
             log.warning("Recogida a mano: %s: %s", type(ex).__name__, ex)
             return f"⚠️ Mister no ha contestado bien ({type(ex).__name__}): prueba luego"
+    if _cortada(e):
+        return "⚠️ La recogida se ha cortado a medias: vuelve a pedirla en un rato"
     pendientes = resumen.fichas_pendientes + resumen.estadisticas_pendientes
     texto = (
         f"✅ Datos al día: {resumen.mercado} ofertas en el mercado, "
@@ -332,6 +350,10 @@ def firma_prejornada(resultado: ResultadoMotor) -> dict:
     }
 
 
+def _aviso_prejornada(jornada_id: int, resultado: ResultadoMotor) -> Aviso:
+    return Aviso(f"prejornada:{jornada_id}", firma=firma_prejornada(resultado))
+
+
 def _informe(tarea: Tarea, e: Entorno) -> str:
     horarios = e.config["horarios"]
     espera = timedelta(minutes=horarios["informe_reintento_min"])
@@ -349,10 +371,12 @@ def _informe(tarea: Tarea, e: Entorno) -> str:
     # es lo último que se ha dicho.
     jornada = scheduler.en_prejornada(e.ahora(), jornadas_conocidas(e.bd), e.config)
     if jornada is not None:
-        clave = f"prejornada:{jornada}"
-        if clave not in e.bd.tareas_hechas(e.ahora() - scheduler.VENTANA_PENDIENTES):
+        aviso = _aviso_prejornada(jornada, resultado)
+        if aviso.clave not in e.bd.tareas_hechas(
+            e.ahora() - scheduler.VENTANA_PENDIENTES
+        ):
             titulo = "⏱️ PREJORNADA"
-        e.notifier.anotar(e.bd, Aviso(clave, firma=firma_prejornada(resultado)))
+        e.notifier.anotar(e.bd, aviso)
     enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo=titulo)
     return "enviado"
 
@@ -406,7 +430,7 @@ def _prejornada(tarea: Tarea, e: Entorno) -> str:
     resultado = recomendar(e.config, e.bd, e.ahora())
     # La firma antes de mandar: si Telegram la corta a medias, el repaso ya compara
     # con esta (si falla entera, la prejornada se reintenta y la vuelve a anotar).
-    aviso = Aviso(f"prejornada:{tarea.jornada_id}", firma=firma_prejornada(resultado))
+    aviso = _aviso_prejornada(tarea.jornada_id, resultado)
     e.notifier.anotar(e.bd, aviso)
     enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo="⏱️ PREJORNADA")
     return "enviado"
@@ -415,7 +439,7 @@ def _prejornada(tarea: Tarea, e: Entorno) -> str:
 def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
     _recoger_para(tarea, e, ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora(), guardar=False)
-    aviso = Aviso(f"prejornada:{tarea.jornada_id}", firma=firma_prejornada(resultado))
+    aviso = _aviso_prejornada(tarea.jornada_id, resultado)
     if not e.notifier.es_nuevo(e.bd, aviso):
         return "sin_cambios"
     antes = anterior(e.bd, aviso.clave)

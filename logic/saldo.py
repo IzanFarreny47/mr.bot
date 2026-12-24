@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from core.tiempo import MADRID, dia_madrid
 from logic.features import Features, Situacion
 from logic.formato import euros
+from logic.rules import saldo_proyectado
 from logic.tipos import Factor, Recomendacion
 from logic.valuation import PerfilJugador, PrecioPunto
 from logic.ventas import PlanVenta, plan_financiacion, vender_para
@@ -158,9 +159,9 @@ def gestionar_saldo(
         # Si solo falta por pujas que a lo mejor no se ganan, hay ventas que lo cubren y
         # quedan mercados para hacerlas, no es una alarma (sonaba a diario). Las que ya
         # están puestas en Mister son lo que va del saldo al saldo futuro.
-        puestas = max(0, (situacion.saldo or 0) - (situacion.saldo_futuro or 0))
-        if situacion.saldo is None or situacion.saldo_futuro is None:
-            puestas = 0
+        puestas = 0
+        if situacion.saldo is not None:
+            puestas = max(0, situacion.saldo - saldo_proyectado(situacion))
         urgente = (
             mercados is None
             or mercados <= config["saldo"]["mercados_alarma"]

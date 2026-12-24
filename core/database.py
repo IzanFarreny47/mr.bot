@@ -2112,13 +2112,16 @@ class BaseDatos:
             )
         return eventos
 
-    def ultima_recogida_buena(self, tipo: str | None = None) -> datetime | None:
-        """Cuándo acabó la última recogida que fue bien (leyó el feed entero), de ese
-        `tipo` si se dice."""
+    def ultima_recogida_buena(
+        self, tipos: tuple[str, ...] | None = None
+    ) -> datetime | None:
+        """Cuándo acabó la última recogida que fue bien (leyó el feed entero), de uno de
+        esos `tipos` si se dicen."""
+        de_tipo = f"AND tipo IN ({', '.join('?' * len(tipos))})" if tipos else ""
         f = self._con.execute(
             "SELECT MAX(fin) AS fin FROM ejecuciones "
-            "WHERE estado IN ('ok', 'incompleta') AND (? IS NULL OR tipo = ?)",
-            (tipo, tipo),
+            f"WHERE estado IN ('ok', 'incompleta') {de_tipo}",
+            tipos or (),
         ).fetchone()
         return datetime.fromisoformat(f["fin"]) if f["fin"] else None
 

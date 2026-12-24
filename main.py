@@ -56,6 +56,7 @@ from core.tareas import (
     cargar_reintentos,
     ejecutar,
     enviar_telegram,
+    estado_recogida,
     guardar_reintentos,
     hacer_pendientes,
     jornadas_conocidas,
@@ -1018,12 +1019,13 @@ def main(argv: list[str] | None = None) -> int:
         ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))
         estado, error, codigo = "error", None, 1
         try:
-            resumen = (
-                backfill(cliente, bd)
-                if args.comando == "backfill"
-                else recoger(cliente, bd, config)
-            )
-            estado = "ok" if resumen.completo else "incompleta"
+            if args.comando == "backfill":  # el primero tarda más de media hora
+                resumen = backfill(cliente, bd)
+                estado = "ok" if resumen.completo else "incompleta"
+            else:
+                empezo = datetime.now(UTC)
+                resumen = recoger(cliente, bd, config)
+                estado = estado_recogida(resumen, datetime.now(UTC) - empezo)
             codigo = 0
         except TokenCaducado:
             error, codigo = MENSAJE_TOKEN_CADUCADO, 2

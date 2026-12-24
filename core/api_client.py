@@ -298,7 +298,7 @@ class MisterClient:
     def get_todos_los_jugadores(self) -> list[JugadorCatalogo]:
         """Catálogo completo de LaLiga en Mister, paginando de 50 en 50."""
         jugadores: list[JugadorCatalogo] = []
-        malos: list[tuple[Any, Exception]] = []
+        malos: list[Exception] = []
         for pagina in range(MAX_PAGINAS_CATALOGO):
             datos = self._pedir_json(
                 "/ajax/sw/players", _filtros_listado(pagina * JUGADORES_POR_PAGINA)
@@ -718,7 +718,7 @@ def _parsear_jugador_catalogo(p: dict) -> JugadorCatalogo:
 
 
 def _parsear_catalogo(
-    datos: dict, malos: list[tuple[Any, Exception]] | None = None
+    datos: dict, malos: list[Exception] | None = None
 ) -> list[JugadorCatalogo]:
     """Una página del listado. Un jugador ilegible se omite y se apunta en `malos`: pasó
     el 13-dic, uno sin valor tumbaba toda la recogida."""
@@ -730,14 +730,14 @@ def _parsear_catalogo(
             jid = p.get("id") if isinstance(p, dict) else p
             log.warning("Jugador %s ilegible en el listado, se omite: %r", jid, e)
             if malos is not None:
-                malos.append((jid, e))
+                malos.append(e)
     return jugadores
 
 
-def _comprobar_ilegibles(malos: list[tuple[Any, Exception]], buenos: int) -> None:
+def _comprobar_ilegibles(malos: list[Exception], buenos: int) -> None:
     """Si son muchos del listado entero (no de una página), ha cambiado la respuesta."""
     if len(malos) > max(1, _MAXIMO_ILEGIBLES * (buenos + len(malos))):
-        e = malos[-1][1]
+        e = malos[-1]
         raise ContratoRoto(
             "listado de jugadores",
             f"{len(malos)} jugadores ilegibles: {type(e).__name__}: {e}",

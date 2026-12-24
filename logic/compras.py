@@ -303,7 +303,7 @@ def evaluar_oferta(
     cierra = cierre.isoformat() if cierre else None
     oferta = {**oferta, "posicion": j.posicion, "delta_pct_7d": j.delta_pct_7d}
     ks = jornadas_de_puja(features, cierre, config)
-    primera = ks[0] if ks is not None else 0
+    primera = ks[0]
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
     defensa = None
     preparada = rivals.preparar(oferta, modelo, config) if modelo is not None else None

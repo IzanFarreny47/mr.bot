@@ -22,8 +22,8 @@ from logic.capitanes import capitanes_que_faltan
 from logic.clausulas import (
     Ataque,
     Defensa,
-    bloqueos,
     candidatos_ataque,
+    clausulas_cerradas,
     elegir_ataques,
     preparar_defensa,
     recomendar_clausulas,
@@ -495,8 +495,7 @@ def _decisiones(
     minimo = e.config["mercado"].get("aviso_saldo_parado")
     if minimo and parado >= minimo:
         mas = " más" if compras.recomendaciones[0].accion == "pujar" else ""
-        corte = e.situacion.fecha_corte
-        cerradas = any(a <= corte for a, _ in bloqueos(e.situacion, corte, e.config))
+        cerradas = clausulas_cerradas(e.situacion, e.config)
         donde = "del mercado" if cerradas else "del mercado ni de las cláusulas"
         alertas.append(
             f"Te sobran {millones(parado)}: hoy nada{mas} {donde} los merece, pero "

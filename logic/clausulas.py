@@ -394,6 +394,12 @@ def jornada_en_curso(situacion: Situacion) -> bool:
     )
 
 
+def clausulas_cerradas(situacion: Situacion, config: dict) -> bool:
+    """Si ahora mismo no se puede clausular (`liga.clausulas_bloqueo_horas`)."""
+    corte = situacion.fecha_corte
+    return any(a <= corte for a, _ in bloqueos(situacion, corte, config))
+
+
 def jornadas_tras_la_actual(situacion: Situacion, config: dict) -> range | None:
     """Las jornadas del horizonte que cuentan para un jugador que cambia de dueño
     ahora: todas (None) o, con la jornada en curso, desde la siguiente."""
@@ -641,8 +647,7 @@ def candidatos_ataque(
     """`(candidatos, protegidos)`: los clausulables cuyo beneficio supera el umbral y,
     aparte, los que lo superarían pero siguen protegidos (con su fecha). Ninguno en las
     horas de bloqueo antes de la jornada."""
-    corte = situacion.fecha_corte
-    if any(a <= corte for a, _ in bloqueos(situacion, corte, config)):
+    if clausulas_cerradas(situacion, config):
         return [], []
     cfg = config["clausulas"]
     mi_plantilla = list(perfiles.values())

@@ -781,3 +781,11 @@ def test_las_plantillas_de_rivales_ilegibles_se_avisan_una_vez(mundo):
     ejecutar(vigilar(), mundo.e)
     (aviso,) = mundo.titulos()
     assert "plantilla de 6 rivales" in aviso
+
+
+def test_dos_tareas_ligeras_seguidas_comparten_recogida(mundo):
+    ejecutar(pre("prejornada"), mundo.e)
+    ejecutar(vigilar(), mundo.e)
+    assert mundo.recogidas == [True]
+    ejecutar(INFORME, mundo.e)  # esta lee más: necesita la suya
+    assert mundo.recogidas == [True, False]

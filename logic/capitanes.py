@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from logic.features import Features, Situacion
 from logic.optimizer import multiplicador_capitan
-from logic.valuation import PerfilJugador, ep_marginal, jornadas_que_cuentan, mejor_once
+from logic.valuation import PerfilJugador, ep_marginal, jornadas_de_puja, mejor_once
 
 
 def _extra(p: PerfilJugador, k: int, config: dict) -> float:
@@ -54,11 +54,11 @@ def capitanes_que_faltan(
     cfg = config.get("capitanes")
     if not cfg:
         return []
-    # Con la jornada empezada, un fichaje ya no puntúa en ella.
-    horizonte = jornadas_que_cuentan(features, config)
-    if horizonte is None:
-        horizonte = range(config["horizonte_jornadas"])
+    # Con la jornada empezada, un fichaje ya no puntúa en ella; y uno del mercado, solo
+    # si su oferta se resuelve antes.
+    horizonte = jornadas_de_puja(features, None, config)
     k = horizonte[0]
+    cierres = {o["jugador_id"]: o.get("fecha_cierre") for o in situacion.mercado}
     once = mejor_once(mios, k, config)
     if once is None or once.capitan_id is None:
         return []
@@ -77,6 +77,7 @@ def capitanes_que_faltan(
             or not p.eps
             or p.p_en(k) < minimo_p
             or multiplicador_capitan(p.valor_en(k), config) < maximo
+            or jornadas_de_puja(features, cierres.get(jid), config) != horizonte
         ):
             continue
         extra = _extra(p, k, config)

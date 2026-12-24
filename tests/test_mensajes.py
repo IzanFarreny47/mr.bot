@@ -427,6 +427,10 @@ def test_una_venta_de_quien_se_desploma_corre_prisa():
     texto = mensajes.ventas(r)
     assert "J13 ➜ véndelo ya hoy 🔻" in texto and "J14 ➜ véndelo ya <i>" in texto
     assert "Se espera que baje un 15 %" in texto
+    # Si el motivo ya lo dice, no se repite.
+    ya = Factor("Se espera que baje un 15,0 % esta semana", 1.0)
+    venta = dataclasses.replace(_venta(13, cambio_7d=-0.15), factores=(ya,))
+    assert mensajes.ventas(_con_recomendaciones(venta)).count("Se espera que") == 1
 
 
 def test_el_veredicto_de_quien_ya_esta_a_la_venta():

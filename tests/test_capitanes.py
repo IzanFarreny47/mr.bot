@@ -37,6 +37,21 @@ def _faltan(candidatos, config=CFG, mis=None, **cambios):
     )
 
 
+def test_un_capitan_que_no_llega_a_la_jornada_no_se_propone():
+    """D1 decía que la puja no llega y aquí salía como capitán."""
+    mis, barato = mi_plantilla(), perfil(50, "DEL", 6.0, 3_000_000)
+    feats = contexto_de([*mis, barato])
+    feats = dataclasses.replace(feats, siguiente_inicio=CORTE + timedelta(hours=5))
+
+    def salen(horas):
+        cierre = CORTE + timedelta(hours=horas)
+        oferta = {**oferta_mercado(50), "fecha_cierre": cierre}
+        sit = situacion(mis, mercado=(oferta,))
+        return capitanes_que_faltan(sit, mis, feats, {50: barato}.get, CFG)
+
+    assert len(salen(4)) == 1 and salen(6) == []
+
+
 def test_un_barato_que_puntua_mucho_mejora_al_capitan():
     # Mi capitán: 6 pts x2 (+6). El barato: 6 pts x3 (+12), y además entra en el once.
     (c,) = _faltan([perfil(50, "DEL", 6.0, 3_000_000)])

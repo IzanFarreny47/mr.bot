@@ -265,18 +265,21 @@ def predecir(
             f"Ahora es {quien} probable ({pp})", cfg["peso_titularidad"] * cambio
         )
 
+    reciente = 0.0
+    if _baja_reciente(j, contexto, cfg["baja_reciente"]):
+        # La caída por una lesión o una duda tarda unos días en verse en la inercia.
+        que = "Lesión" if j.estado_externo == "lesion" else "Duda"
+        reciente = sumar(f"{que} de hace pocos días", -cfg["baja_reciente"]["peso"])
+    # El primer día, las dos: con una sola el error a 7 días era mayor (14,7 frente a
+    # 13,7 puntos en 22 casos de oct-dic).
     if j.estado_externo in _ESTADOS_BAJA and estado_ayer not in _ESTADOS_BAJA:
         nombre = "Nueva lesión" if j.estado_externo == "lesion" else "Nueva sanción"
         puntual += sumar(nombre, -cfg["peso_lesion"])
 
-    # La caída por una lesión o una duda tarda unos días en verse en la inercia.
-    reciente = 0.0
-    if _baja_reciente(j, contexto, cfg["baja_reciente"]):
-        que = "Lesión" if j.estado_externo == "lesion" else "Duda"
-        reciente = sumar(f"{que} de hace pocos días", -cfg["baja_reciente"]["peso"])
-
     tope = cfg["max_pct_dia"]
-    pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_1d + puntual + reciente / 7))
+    pct_1d = max(
+        -tope, min(tope, inercia_1d + sorpresa_1d + puntual + reciente / _DIAS_SEMANA)
+    )
     tope_7d = cfg["max_pct_7d"]
     pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sorpresa_7d + puntual + reciente))
     # Mister no baja a nadie de su valor mínimo: tampoco la predicción.

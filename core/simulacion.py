@@ -191,7 +191,7 @@ def _puntos_que_suma(
     con_el = [*m.perfiles, perfil]
     esperados = reales = pendientes = 0.0
     n = 0
-    for k in ks if ks is not None else range(config["horizonte_jornadas"]):
+    for k in ks:
         if k >= len(proximos) or k >= len(perfil.eps):
             break
         if proximos[k].jugado:

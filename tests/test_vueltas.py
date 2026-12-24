@@ -12,10 +12,10 @@ from logic.features import PartidoFuturo, _proximos, _sancion_despues, cargar_da
 from logic.risk import _lesion
 from logic.valuation import ep_marginal
 from logic.vueltas import (
-    fecha_vuelta,
     jornada_de_baja,
+    jornada_de_sancion,
     partidos_de_sancion,
-    vuelta_vencida,
+    plazo_vuelta,
 )
 from tests.builders import (
     CONFIG_MODELOS,
@@ -53,7 +53,7 @@ CFG = {
     ],
 )
 def test_fecha_de_vuelta(texto, esperada):
-    assert fecha_vuelta(texto, HOY) == esperada
+    assert (plazo_vuelta(texto, HOY) or [None])[0] == esperada
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,7 @@ def test_fecha_de_vuelta(texto, esperada):
     ],
 )
 def test_la_vuelta_se_cuenta_desde_que_se_lesiono(texto, desde, esperada):
-    assert fecha_vuelta(texto, HOY, desde) == esperada
+    assert (plazo_vuelta(texto, HOY, desde) or [None])[0] == esperada
 
 
 @pytest.mark.parametrize(
@@ -231,7 +231,8 @@ def test_una_sancion_no_es_un_riesgo_de_lesion():
     ],
 )
 def test_cuando_ya_tenia_que_haber_vuelto(texto, hoy, vencida):
-    assert vuelta_vencida(texto, hoy, "Desde 15/12 (9 días)") is vencida
+    plazo = plazo_vuelta(texto, hoy, "Desde 15/12 (9 días)")
+    assert (plazo is not None and hoy > plazo[1]) is vencida
 
 
 def test_el_dos_de_enero_hasta_enero_no_es_un_retraso():
@@ -244,3 +245,17 @@ def test_el_dos_de_enero_hasta_enero_no_es_un_retraso():
     assert _parte_de_sano(j, partido, date(2027, 1, 2), CFG) == 1.0
     partido = PartidoFuturo(1, 23, 2, None, datetime(2027, 2, 7, 19, tzinfo=UTC))
     assert _parte_de_sano(j, partido, date(2027, 2, 2), CFG) == 0.4
+
+
+def test_la_jornada_de_una_sancion_por_tarjetas_la_dice_la_fuente():
+    detalle = "Acumulación de tarjetas 1r ciclo J17 J13 J10 J8 J2"
+    assert jornada_de_sancion(detalle) == 18
+    assert jornada_de_sancion("Roja directa") is None
+    # Vista tras días sin leer la fuente, que antes no se sabía de cuál era.
+    estado = {
+        "detalle": detalle,
+        "visto_desde": date(2026, 12, 20),
+        "sin_ella": date(2026, 12, 8),
+    }
+    assert _sancion_despues(estado, date(2026, 12, 19), 17) == 1
+    assert _sancion_despues(estado, date(2027, 1, 2), 18) == 0
