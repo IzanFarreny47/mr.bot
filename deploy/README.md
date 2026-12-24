@@ -6,7 +6,7 @@ El bot tiene dos modos de ejecución, elige **uno**:
 |---|---|---|
 | `python main.py pendientes` | Ejecuta lo que toque ahora mismo y termina. Se llama cada 15 min desde el planificador del sistema. Es seguro lanzarlo a la vez (usa un archivo de bloqueo). | **Recomendado** en Windows, Linux, macOS y Raspberry Pi: el sistema lo reinicia y recupera lo perdido tras apagados. |
 | `python main.py servicio` | Proceso permanente que duerme y ejecuta cada tarea a su hora; al arrancar recupera las perdidas. | Cuando no hay planificador (Android/Termux) o prefieres un solo proceso. |
-| `python main.py escuchar` | Proceso permanente: el menú de Telegram (`/menu` y botones). Solo enseña lo que ya ha recogido el bot; no pide nada a Mister. | Siempre, junto al timer o al servicio. |
+| `python main.py escuchar` | Proceso permanente: el menú de Telegram (`/menu` y botones). Enseña lo que ya ha recogido el bot; solo 🔄 Recoger ahora pide datos a Mister. | Siempre, junto al timer o al servicio. |
 
 ## Qué archivo usar
 
@@ -36,6 +36,20 @@ en 15 minutos.
   su `.env`). Así una migración a medias no toca el histórico, que no se puede recuperar.
 
 Es un clon y no un `git worktree` porque git no deja tener `main` abierta en dos a la vez.
+
+## Copia de seguridad fuera del equipo
+
+La copia diaria se queda en `data/copias`. Para que además suba a tu Google Drive, cifrada:
+
+1. Instala [rclone](https://rclone.org) (`pacman -S rclone`, `apt install rclone`,
+   `pkg install rclone`).
+2. `rclone config` → un remoto de tipo `drive` (p. ej. `gdrive`; abre el navegador para dar
+   permiso) y otro de tipo **`crypt`** encima (p. ej. `copias-mister`, sobre
+   `gdrive:mister-bot`). **Guarda su contraseña fuera del equipo:** sin ella, las copias no se
+   pueden abrir.
+3. En `config.yaml`: `copias: {remoto: "copias-mister:"}`, y prueba con `python main.py copia`.
+
+El bot no sube nada a un remoto sin cifrar, porque la BD lleva los nombres de los managers.
 
 ## Que te avise si se para
 
