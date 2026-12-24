@@ -54,8 +54,8 @@ El bot no sube nada a un remoto sin cifrar, porque la BD lleva los nombres de lo
 ## Que te avise si se para
 
 Un equipo apagado no puede avisar. Crea un *check* gratis en <https://healthchecks.io>
-(periodo 15 minutos, margen 1-2 horas; con `servicio`, que duerme entre tareas, periodo de
-12 horas), copia su dirección de *ping* en `LATIDO_URL` del
+(periodo 15 minutos, margen 1-2 horas; también con `servicio`, que se despierta como mucho cada
+15), copia su dirección de *ping* en `LATIDO_URL` del
 `.env` y elige cómo te avisa (correo, Telegram...). El bot la llama en cada vuelta de
 `pendientes` o de `servicio`; no manda ningún dato.
 

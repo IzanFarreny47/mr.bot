@@ -429,7 +429,8 @@ def _repartir_dinero(
         return compras
 
     def total(c: ResultadoCompras, a: list[Ataque]) -> float:
-        return sum(r.score for r in c.pujas) + sum(x.beneficio for x in a)
+        pujas = sum(r.score for r in c.pujas) - c.coste_venta
+        return pujas + sum(x.beneficio for x in a)
 
     despues = elegir_ataques(candidatos, plan.con(compras.recomendaciones))
     if {a.jugador_id for a in despues} == {a.jugador_id for a in ataque}:

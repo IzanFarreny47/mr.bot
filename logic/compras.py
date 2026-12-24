@@ -86,6 +86,7 @@ class ResultadoCompras:
     alertas: tuple[str, ...]
     inputs: dict
     financiado: int = 0  # euros de las pujas que se pagan vendiendo (D6 lo cubre)
+    coste_venta: float = 0.0  # lo que se pierde con esas ventas
 
 
 def rejilla_pujas(precio_salida: int, puja_maxima: int, paso: int) -> list[int]:
@@ -828,4 +829,5 @@ def recomendar_compras(
         tuple(alertas),
         inputs,
         financiado,
+        inputs_financiacion["coste_venta"] if financiado else 0.0,
     )
