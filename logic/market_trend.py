@@ -204,6 +204,12 @@ def predecir(
     pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_dias[0] + puntual))
     tope_7d = cfg["max_pct_7d"]
     pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sum(sorpresa_dias) + puntual))
+    # Mister no baja a nadie de su valor mínimo: tampoco la predicción.
+    minimo = cfg.get("valor_minimo", 0)
+    if j.valor > 0 and minimo:
+        suelo_pct = minimo / j.valor - 1
+        pct_1d = max(pct_1d, min(0.0, suelo_pct))
+        pct_7d = max(pct_7d, min(0.0, suelo_pct))
 
     techo = (
         j.dist_max is not None

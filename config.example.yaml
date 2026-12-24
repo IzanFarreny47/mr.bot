@@ -185,13 +185,14 @@ disponibilidad:                # M1 (logic/availability.py)
 
 puntos_esperados:              # M2 (logic/expected_points.py)
   prior_partidos: 5            # partidos "ficticios" con la media de la posición
-  peso_forma: 0.5              # cuánto mueve la forma reciente (EWMA / media) la media
+  peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma
   forma_max: 1.4
   puntos_minimos: -3           # suelo de la distribución de puntos de una jornada
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
+  valor_minimo: 160000         # el valor más bajo que da Mister: ninguna predicción baja de aquí (auditoría 2026-11-19, M3-3: se predecían bajadas imposibles del 25-40 %)
   # Inercia: modelo lineal con pesos a 1 y a 7 días (logic/market_trend.py, VARIABLES).
   # Calibrados el 2026-11-06 con `python main.py calibrar` (valores del 3-nov-2025 al
   # 5-nov-2026, validación mes a mes sin mezclar pasado y futuro). Frente al M3 anterior
