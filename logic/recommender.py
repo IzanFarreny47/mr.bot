@@ -37,6 +37,7 @@ from logic.optimizer import (
     multiplicador_capitan,
     valor_inicio_estimado,
 )
+from logic.perfil import estilo
 from logic.plan import PlanDia, plan_inicial
 from logic.risk import PrediccionRiesgo
 from logic.rivals import ModeloRivales, construir_modelo, resumen_modelo
@@ -485,6 +486,9 @@ def _ejecutar_motor(
     mercado, rivales_perfiles = _perfiles_ajenos(situacion, perfil)
     rivales = construir_modelo(datos, situacion, config, fecha_corte)
     inputs["rivales"] = resumen_modelo(rivales)
+    # Con qué estilo se recomendó: lo que se espera de cada puja depende de él, y al
+    # calibrar los umbrales hay que medir contra la base (sin estilo).
+    inputs["estilo"] = estilo(config)
     # M4: el riesgo de cláusula de mis jugadores sale de la parte de defensa de D4,
     # que usa a cada rival (M5) como posible ladrón.
     defensa = preparar_defensa(situacion, perfiles, hoy, precio, config, rivales)

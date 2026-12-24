@@ -17,8 +17,8 @@ import yaml
 
 from core.config import combinar_config
 from core.paths import RAIZ
+from logic.perfil import ESTILOS
 
-PERFILES = ("ganar_liga", "equilibrado", "conservador", "especulador")
 PATRON_TOKEN_TELEGRAM = re.compile(r"\d+:[\w-]{30,}")
 PATRON_FORMACION = re.compile(r"\d(-\d){2,3}")
 PATRON_HORA = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
@@ -131,7 +131,7 @@ def entero_no_negativo(texto: str) -> int:
 
 def a_perfil(texto: str) -> str:
     t = texto.strip().lower()
-    if t not in PERFILES:
+    if t not in ESTILOS:
         raise ValueError("perfil desconocido")
     return t
 
@@ -374,7 +374,7 @@ def asistente(
             config["perfil"] = _preguntar(
                 entrada,
                 salida,
-                f"Perfil ({' | '.join(PERFILES)})",
+                f"Estilo de juego ({' | '.join(ESTILOS)})",
                 config["perfil"],
                 a_perfil,
             )

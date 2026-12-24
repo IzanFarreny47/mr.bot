@@ -1,7 +1,15 @@
 # Plantilla de configuración del bot (parámetros del plan, sección C.9).
 # Cópiala como config.yaml y ajústala a tu liga. config.yaml no se sube a git.
 
-perfil: ganar_liga             # ganar_liga | equilibrado | conservador | especulador
+perfil: ganar_liga             # estilo de juego: ganar_liga | equilibrado | conservador | especulador (logic/perfil.py; también en ⚙️ Ajustes)
+perfiles:                      # cuánto multiplica cada estilo: umbrales de compra (más = solo pujas más claras), precio entero de un punto (más = pesan más los puntos) y peso de las subidas y bajadas esperadas del valor (por separado)
+  ganar_liga:  {umbrales: 1.0, puntos: 1.0, subidas: 1.0, bajadas: 1.0}   # la base: los parámetros se pensaron para ganar la liga
+  equilibrado: {umbrales: 1.0, puntos: 0.8, subidas: 1.0, bajadas: 1.0}
+  conservador: {umbrales: 2.0, puntos: 0.9, subidas: 0.7, bajadas: 1.3}   # se fía menos de las subidas y teme más las bajadas
+  especulador: {umbrales: 0.8, puntos: 0.6, subidas: 1.5, bajadas: 1.0}
+valoracion:
+  peso_subidas: 1.0            # cuánto pesa la subida esperada del valor (el estilo lo multiplica)
+  peso_bajadas: 1.0            # y la bajada esperada
 
 api:                           # ritmo con Mister (B, Fase 2)
   base_url: "https://mister.mundodeportivo.com"

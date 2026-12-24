@@ -41,7 +41,10 @@ def cargar_config() -> dict:
             "%s: manda lo cambiado desde el menú (ajustes.yaml), no config.yaml",
             ".".join(claves),
         )
-    return combinar_config(config, del_menu)
+    from logic.perfil import aplicar_perfil
+
+    # El estilo de juego, encima de todo (no se guarda: se aplica al cargar).
+    return aplicar_perfil(combinar_config(config, del_menu))
 
 
 def _pisadas(

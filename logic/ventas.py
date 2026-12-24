@@ -24,6 +24,7 @@ from logic.tipos import Factor, Recomendacion
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
+    cambio_esperado,
     ep_marginal,
     mejor_once,
     perdida_ep,
@@ -135,7 +136,9 @@ def _detectar(
             texto = f"Se espera que baje un {pct(-sen.pct_7d, 1)} esta semana"
         else:
             texto = "Está en su techo de valor: es probable que deje de subir"
-        evitado = max(0, -perfil.delta_7d) * precio.valor_dinero
+        evitado = (
+            max(0, -cambio_esperado(perfil.delta_7d, config)) * precio.valor_dinero
+        )
         señales.append(("bajada", Factor(texto, evitado)))
 
     if sen.p_disponible <= 0:
@@ -476,7 +479,10 @@ def vender_para(
             if problemas_plantilla(resto, config, exigir_completo, antes=mis):
                 continue
             perdida = perdida_ep(mis, ids, config)
-            futuro = round(sum(p.delta_7d for p in combo) * precio.valor_dinero)
+            futuro = round(
+                sum(cambio_esperado(p.delta_7d, config) for p in combo)
+                * precio.valor_dinero
+            )
             orden = tuple(sorted(ids))
             plan = PlanVenta(
                 orden,

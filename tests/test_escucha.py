@@ -16,8 +16,10 @@ def cargar_config_prueba():
     """La config de los tests con lo guardado en ajustes.yaml encima."""
     from core import ajustes
     from core.config import combinar_config
+    from logic.perfil import aplicar_perfil
 
-    return combinar_config(CONFIG, ajustes.leer())
+    perfiles = {"perfiles": {"conservador": {"umbrales": 2.0}}}
+    return aplicar_perfil(combinar_config({**CONFIG, **perfiles}, ajustes.leer()))
 
 
 class TelegramFalso:
@@ -424,3 +426,20 @@ def test_un_ajuste_desconocido_vuelve_a_ajustes():
     e, _ = _escucha()
     e.atender(_boton("v:nada:1"))
     assert "AJUSTES" in e.notifier.textos()[-1]
+
+
+def test_elegir_el_estilo_de_juego():
+    e, _ = _escucha()
+    e.atender(_boton("n:juego"))
+    assert "Ganar la liga" in e.notifier.textos()[-1]
+    e.atender(_boton("o:estilo"))
+    datos = [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
+    assert "v:estilo:conservador" in datos
+    e.atender(_boton("v:estilo:conservador"))
+    assert "✅ Estilo de juego: 🛡️ Conservador" in e.notifier.textos()[-1]
+    assert e.config["perfil"] == "conservador"
+    # Y llega al motor: los umbrales de compra, el doble.
+    base = CONFIG["mercado"]["umbral_compra_clara"]
+    assert e.config["mercado"]["umbral_compra_clara"] == 2 * base
+    e.atender(_boton("v:estilo:kamikaze"))  # uno que no existe: no se guarda
+    assert e.config["perfil"] == "conservador"

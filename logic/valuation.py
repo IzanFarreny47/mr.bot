@@ -85,7 +85,10 @@ def precio_punto(
         final = cfg["valor_dinero_final"]
         valor_dinero = 1 - (1 - final) * (rampa - restantes) / rampa
 
-    base = liga["dinero_por_punto"] + cfg["valor_competitivo"]
+    # El estilo de juego (logic/perfil.py) multiplica el precio entero del punto.
+    base = (liga["dinero_por_punto"] + cfg["valor_competitivo"]) * cfg.get(
+        "factor_estilo", 1.0
+    )
     cerca = (
         distancia_lider is not None and distancia_lider <= cfg["distancia_cerca_lider"]
     )
@@ -240,6 +243,15 @@ def ep_marginal(
     return perdida_ep([*sin, jugador], [jugador.jugador_id], config, ks)
 
 
+def cambio_esperado(delta_7d: float, config: dict) -> int:
+    """La subida o bajada esperada en 7 días con el peso del estilo de juego
+    (`valoracion.peso_subidas` y `peso_bajadas`, de `logic/perfil.py`). La usan todas
+    las decisiones que valoran ese cambio (compras y ventas): así lo miden igual."""
+    pesos = config.get("valoracion", {})
+    clave = "peso_subidas" if delta_7d >= 0 else "peso_bajadas"
+    return round(delta_7d * pesos.get(clave, 1.0))
+
+
 def valor_para_mi(
     jugador: PerfilJugador,
     mi_plantilla: list[PerfilJugador],
@@ -247,14 +259,16 @@ def valor_para_mi(
     config: dict,
     ks: Sequence[int] | None = None,
 ) -> Valoracion:
-    """`valor_justo = valor_dinero × (valor + ΔV_7d) + EP_marginal × €/punto`, con los
+    """`valor_justo = valor_dinero × (valor + peso × ΔV_7d) + EP_marginal × €/punto`
+    (`peso`: `valoracion.peso_subidas` o `peso_bajadas`, del estilo de juego), con los
     puntos de las jornadas `ks` (por defecto, todo el horizonte).
 
     El valor de mercado también se multiplica por `valor_dinero`: tras el reinicio se
     pierde la plantilla, así que revenderla deja de valer."""
     marginal = ep_marginal(jugador, mi_plantilla, config, ks)
     jornadas = config["horizonte_jornadas"] if ks is None else len(ks)
-    financiero = round(precio.valor_dinero * (jugador.valor + jugador.delta_7d))
+    delta = cambio_esperado(jugador.delta_7d, config)
+    financiero = round(precio.valor_dinero * (jugador.valor + delta))
     valor_puntos = round(marginal * precio.euros_por_punto)
 
     factores = [
@@ -270,11 +284,20 @@ def valor_para_mi(
             jugador.delta_7d * precio.valor_dinero,
         ),
     ]
+    if delta != jugador.delta_7d:
+        factores.append(
+            Factor(
+                "Tu estilo de juego pesa "
+                + ("más" if abs(delta) > abs(jugador.delta_7d) else "menos")
+                + (" las subidas" if jugador.delta_7d >= 0 else " las bajadas"),
+                (delta - jugador.delta_7d) * precio.valor_dinero,
+            )
+        )
     if precio.valor_dinero < 1:
         factores.append(
             Factor(
                 "El dinero pierde valor: la reventa vale menos",
-                financiero - (jugador.valor + jugador.delta_7d),
+                financiero - (jugador.valor + delta),
             )
         )
     return Valoracion(
