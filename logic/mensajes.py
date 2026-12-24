@@ -25,6 +25,7 @@ from logic.simulacion import CompraSimulada, ResumenSimulacion
 from logic.tipos import Recomendacion
 
 _BAJAS = {"lesion": "lesionado", "sancion": "sancionado"}
+_CAIDA_FUERTE = 0.10  # del valor en 7 días
 _DIAS = ("LUN", "MAR", "MIÉ", "JUE", "VIE", "SÁB", "DOM")
 _EUROS = re.compile(r"-?\d{1,3}(?:\.\d{3})+ €")
 
@@ -150,7 +151,11 @@ def _saldo(resultado: ResultadoMotor) -> list[str]:
         return [f"💶 Tienes {corto(actual)}"]
     return [
         f"💶 Tienes {corto(actual)} · tras los fichajes, {corto(proyectado)} "
-        "<i>(sin contar ventas)</i>"
+        + (
+            "<i>(con la oferta que aceptas, sin más ventas)</i>"
+            if saldo.get("ofertas_aceptadas")
+            else "<i>(sin contar ventas)</i>"
+        )
     ]
 
 
@@ -317,8 +322,14 @@ def _filas_venta(
         if d["ya_en_mercado"] or r.jugador_id not in solo:
             continue  # ya está hecho (o no toca aquí)
         que = "véndelo ya" if r.accion == "vender" else "a la venta"
-        filas.append(f"{_nombre(d['nombre'])} ➜ {que} <i>(~{corto(r.importe)})</i>")
-        _porque(porques, d["nombre"], _motivo(r))
+        # Cada día que pasa vale menos: esperar cuesta dinero.
+        cae = d.get("cambio_7d", 0.0) <= -_CAIDA_FUERTE
+        filas.append(
+            f"{_nombre(d['nombre'])} ➜ {que}{' hoy 🔻' if cae else ''} "
+            f"<i>(~{corto(r.importe)})</i>"
+        )
+        ojo = f". Se espera que baje un {pct(-d['cambio_7d'])}" if cae else ""
+        _porque(porques, d["nombre"], (_motivo(r) or "") + ojo)
     return filas
 
 
@@ -355,7 +366,14 @@ def _ventas(
                 f"Reserva ➜ quedarías en {corto(r.detalle['saldo_proyectado'])}"
             )
             porques.append(f"<b>Reserva</b>: {e(acortar(_motivo(r) or ''))}")
-    visibles = {r.jugador_id for r in _de_tipo(resultado, "venta")} - set(ocultas)
+    # Los del plan de las pujas ya están dichos arriba.
+    del_plan = {
+        j
+        for r in _de_tipo(resultado, "saldo")
+        for j in (r.detalle.get("plan") or {}).get("jugadores", ())
+    }
+    visibles = {r.jugador_id for r in _de_tipo(resultado, "venta")}
+    visibles -= set(ocultas) | del_plan
     filas += _filas_venta(resultado, porques, visibles)
     for r in _de_tipo(resultado, "oferta_recibida"):
         verbo = "acepta" if r.accion == "aceptar" else "rechaza"
@@ -395,7 +413,8 @@ def _capitanes(resultado: ResultadoMotor) -> list[str]:
         else:
             como = "sin dueño: puja cuando salga al mercado"
         filas.append(
-            f"<b>{_nombre(c['nombre'])}</b> <i>{c['posicion']} {corto(c['valor'])}</i> "
+            f"<b>{_nombre(c['nombre'])}</b> <i>{c['posicion']} {corto(c['valor'])}"
+            f"{' (bajará de 5M)' if c.get('bajara') else ''}</i> "
             f"{coma(c['mejora'], signo=True)} pts/jornada · {como}"
         )
     return filas
@@ -421,6 +440,9 @@ def _once_completo(resultado: ResultadoMotor) -> list[str]:
 def _avisos_informe(resultado: ResultadoMotor) -> list[str]:
     """Bajas de mi plantilla y avisos del motor que no son ya una acción."""
     lineas = [_linea_baja(j) for _, j in sorted(_bajas(resultado).items())]
+    jugadores = resultado.inputs.get("jugadores", {})
+    dudas = (j for _, j in sorted(jugadores.items()) if j.get("estado") == "duda")
+    lineas += [_linea_duda(j) for j in dudas]
     lineas += [
         e(acortar(a))
         for a in resultado.alertas
@@ -437,6 +459,10 @@ def _bajas(resultado: ResultadoMotor) -> dict[int, dict]:
 def _linea_baja(j: dict) -> str:
     vuelta = f" · {e(j['vuelta'])}" if j.get("vuelta") else ""
     return f"<b>{_nombre(j['nombre'])}</b> {_BAJAS[j['estado']]}{vuelta}"
+
+
+def _linea_duda(j: dict) -> str:
+    return f"<b>{_nombre(j['nombre'])}</b> en duda · juega al {pct(j['p_juega'])}"
 
 
 # --- Avisos sin repetir -----------------------------------------------------------
@@ -882,6 +908,10 @@ def recordatorio(
     )
 
 
+def _once_con_bajas(m: dict) -> bool:
+    return m["ep"] is not None and not m.get("huecos") and not m["completo"]
+
+
 def radar(resultado: ResultadoMotor) -> str:
     """📡 Cómo está cada rival para la próxima jornada y qué línea me falta."""
     r = resultado.inputs.get("radar")
@@ -896,14 +926,18 @@ def radar(resultado: ResultadoMotor) -> str:
     for n, m in enumerate(r["managers"], start=1):
         nombre = e(resultado.managers.get(m["manager_id"], "?"))
         nombre = f"<b>{nombre}</b>" if m["es_yo"] else nombre
-        esperado = "sin once" if m["ep"] is None else f"{coma(m['ep'])} esperados"
+        esperado = "sin jugadores"
+        if m["ep"] is not None:
+            esperado = f"{coma(m['ep'])} esperados"
+            if m.get("huecos"):
+                esperado += " con huecos"
         fila = f"{n}. {nombre} {m['puntos'] or 0} · {esperado}"
-        if m["ep"] is not None and not m["completo"]:
+        if _once_con_bajas(m):
             fila += " ⚠️"
         if m["jugadores"] < 14:
             fila += f" <i>(plantilla de {m['jugadores']})</i>"
         lineas.append(fila)
-    if any(m["ep"] is not None and not m["completo"] for m in r["managers"]):
+    if any(map(_once_con_bajas, r["managers"])):
         lineas.append("<i>⚠️ su once incluye a alguien que seguramente no juega</i>")
     lider = r["managers"][0]
     if mio is not None and mio is not lider:
@@ -914,7 +948,8 @@ def radar(resultado: ResultadoMotor) -> str:
             lineas += [
                 "",
                 f"🏆 El líder te saca {distancia} pts: con estos onces "
-                f"{que} {coma(abs(cambio))}",
+                f"{que} {coma(abs(cambio))}"
+                + (" (hoy no puede llenar el suyo)" if lider.get("huecos") else ""),
             ]
     if r["linea_floja"]:
         nombres = {"POR": "portería", "DEF": "defensa", "MED": "medio", "DEL": "ataque"}
@@ -961,6 +996,10 @@ def veredicto(resultado: ResultadoMotor, jugador_id: int) -> str | None:
     venta = next((r for r in suyas if r.tipo == "venta"), None)
     if venta is not None:
         motivo = _motivo(venta)
+        if venta.detalle["ya_en_mercado"]:
+            return "🏷️ Bien puesto a la venta" + (
+                f". {e(acortar(motivo))}" if motivo else ""
+            )
         return "🏷️ Ponlo a la venta" + (f". {e(acortar(motivo))}" if motivo else "")
     valorada = _valoradas(resultado).get(jugador_id)
     if valorada is not None:
@@ -1082,7 +1121,8 @@ def ficha_jugador(
             f"🛒 En el mercado: sale por {corto(f['mercado']['precio_salida'])}"
         )
     if f["puntos"]:
-        racha = " · ".join(f"J{j} {p}" for j, p in f["puntos"])
+        # – no jugó; ? aún no se ha leído.
+        racha = " · ".join(f"J{j} {'–' if p is None else p}" for j, p in f["puntos"])
         lineas.append(f"📊 {racha}")
     if perfil is not None:
         fila = (
@@ -1092,6 +1132,8 @@ def ficha_jugador(
         lineas.append(fila)
         if perfil.get("estado") in _BAJAS:
             lineas.append(_linea_baja(perfil))
+        elif perfil.get("estado") == "duda" and perfil.get("vuelta"):
+            lineas.append(f"🤕 {e(perfil['vuelta'])}")
     return "\n".join(lineas)
 
 

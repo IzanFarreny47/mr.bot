@@ -161,12 +161,13 @@ def test_el_resumen_por_tipo():
         "puja": {
             "total": 3,
             "jugadores": 1,
-            "con_valor_7d": 2,
+            # El mismo jugador tres días es uno, no tres.
+            "con_valor_7d": 1,
             "delta_7d_medio": 200,
             "seguidas": 1,
-            "sabidas_si_seguidas": 2,
+            "sabidas_si_seguidas": 1,
             "ganarian": 1,
-            "pujas_resueltas": 2,
+            "pujas_resueltas": 1,
         }
     }
 

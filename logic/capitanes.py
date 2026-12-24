@@ -96,6 +96,8 @@ def capitanes_que_faltan(
                 "nombre": features.jugadores[p.jugador_id].nombre,
                 "posicion": p.posicion,
                 "valor": p.valor,
+                # Hoy aún no es x3: lo será si su valor sigue cayendo hasta la jornada.
+                "bajara": multiplicador_capitan(p.valor, config) < maximo,
                 "mejora": round(mejora, 1),
                 "dueno_id": dueno,
                 **como,

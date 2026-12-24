@@ -70,6 +70,7 @@ class Venta:
     confianza: float
     factores: tuple[Factor, ...]
     motivo: str  # el porqué, sobre todo para las "mantener"
+    cambio_7d: float = 0.0  # fracción prevista (M3)
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,6 +262,7 @@ def _evaluar(
         confianza=perfil.confianza,
         factores=tuple(f for _, f in _por_importancia(señales, clasificacion)),
         motivo=motivo,
+        cambio_7d=sen.pct_7d,
     )
 
 
@@ -342,6 +344,7 @@ def _recomendacion(v: Venta) -> Recomendacion:
             "senales": list(v.senales),
             "ya_en_mercado": v.ya_en_mercado,
             "cuando": v.cuando,
+            "cambio_7d": v.cambio_7d,
         },
     )
 

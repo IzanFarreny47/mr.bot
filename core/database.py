@@ -1363,14 +1363,25 @@ class BaseDatos:
         filas = self._con.execute(sql + " ORDER BY fecha", params).fetchall()
         return [(date.fromisoformat(f["fecha"]), f["valor"]) for f in filas]
 
-    def puntos_ultimas(self, jugador_id: int, n: int) -> list[tuple[int, int]]:
+    def puntos_ultimas(
+        self, jugador_id: int, n: int, ahora: datetime | None = None
+    ) -> list[tuple[int, int | str | None]]:
+        """(jornada, puntos) de las `n` últimas por fecha: None si no jugó y, de las ya
+        acabadas (con `ahora`), «?» si han acabado después de leer su ficha. Solo con
+        las que jugó, cinco suplencias seguidas no se veían."""
         filas = self._con.execute(
-            "SELECT jornada, puntos FROM puntos_jornada "
-            "WHERE jugador_id = ? AND puntos IS NOT NULL "
-            "ORDER BY jornada_id DESC LIMIT ?",
-            (jugador_id, n),
+            "SELECT j.numero, p.puntos, p.leido_en, j.inicio "
+            "FROM jornadas j CROSS JOIN jugadores g LEFT JOIN puntos_jornada p "
+            "ON p.jornada_id = j.jornada_id AND p.jugador_id = g.id "
+            "WHERE g.id = ? AND (p.puntos IS NOT NULL OR (j.fin <= ? AND "
+            "(p.leido_en IS NOT NULL OR j.fin > COALESCE(g.ficha_leida_en, '')))) "
+            "ORDER BY j.inicio IS NULL, j.inicio DESC, j.jornada_id DESC LIMIT ?",
+            (jugador_id, _iso(ahora) if ahora else "", n),
         ).fetchall()
-        return [(f["jornada"], f["puntos"]) for f in reversed(filas)]
+        return [
+            (f["numero"], f["puntos"] if f["leido_en"] else "?")
+            for f in reversed(filas)
+        ]
 
     def ultima_fecha_evento(self) -> datetime | None:
         maxima = self._con.execute("SELECT MAX(fecha) FROM eventos_liga").fetchone()[0]
@@ -2369,7 +2380,7 @@ class BaseDatos:
             "posicion": f["posicion"],
             "equipo": f["equipo"],
             "valores": self.historico_valor(jugador_id, 15, dia_madrid(ahora)),
-            "puntos": self.puntos_ultimas(jugador_id, 5),
+            "puntos": self.puntos_ultimas(jugador_id, 5, ahora),
             "dueno": dueno,
             "mercado": mercado,
         }

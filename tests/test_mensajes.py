@@ -17,6 +17,7 @@ from tests.builders import (
     mini_liga,
     motor,
     oferta_fichable,
+    rec,
     situacion_motor,
 )
 
@@ -372,3 +373,65 @@ def test_la_venta_urgente_sale_en_ventas_y_no_en_clausulas():
     r = motor(sit=sit)
     assert "no empieces en negativo" in mensajes.ventas(r)
     assert "Saldo" not in mensajes.clausulas(r, CONFIG)
+
+
+def test_las_dudas_se_dicen_sin_que_suenen():
+    r = motor()
+    r.inputs["jugadores"][13] |= {"estado": "duda", "p_juega": 0.65}
+    texto = mensajes.informe(r, CONFIG_MOTOR)
+    assert "en duda · juega al 65 %" in texto
+    assert next(a for a in mensajes.avisos(r) if a.clave == "bajas").firma is None
+
+
+def _con_recomendaciones(*recomendaciones, **inputs):
+    r = motor()
+    return dataclasses.replace(
+        r, recomendaciones=recomendaciones, inputs={**r.inputs, **inputs}
+    )
+
+
+def _venta(jid, **detalle):
+    base = {"nombre": f"J{jid}", "ya_en_mercado": False}
+    return dataclasses.replace(
+        rec("venta", "vender", 1_000_000, jid), detalle={**base, **detalle}
+    )
+
+
+def test_quien_paga_las_pujas_no_sale_dos_veces_en_ventas():
+    plan = {"jugadores": [13], "ingreso": 1_000_000}
+    pagar = dataclasses.replace(
+        rec("saldo", "vender_para_pujar", 1_000_000, None),
+        detalle={"urgente": False, "plan": plan},
+    )
+    texto = mensajes.ventas(_con_recomendaciones(pagar, _venta(13), _venta(14)))
+    assert "a la venta para pagar las pujas" in texto
+    assert "J13 ➜" not in texto and "J14 ➜ véndelo ya <i>" in texto
+
+
+def test_si_te_faltaria_dinero_por_las_pujas_se_dice_sin_alarma():
+    plan = {"jugadores": [13], "ingreso": 3_000_000}
+    falta = dataclasses.replace(
+        rec("saldo", "cubrir_saldo", -2_500_000, None),
+        detalle={"urgente": False, "plan": plan, "saldo_proyectado": -2_500_000},
+    )
+    r = _con_recomendaciones(falta)
+    texto = mensajes.informe(r, CONFIG_MOTOR)
+    assert "Si ganas todas tus pujas te faltan 2,5M ➜ vende <b>" in texto
+    assert "URGENTE" not in texto
+    assert next(a for a in mensajes.avisos(r) if a.clave == "saldo").firma is None
+    assert mensajes.veredicto(r, 13).startswith("🏷️ Véndelo si ganas")
+
+
+def test_una_venta_de_quien_se_desploma_corre_prisa():
+    r = _con_recomendaciones(_venta(13, cambio_7d=-0.15), _venta(14, cambio_7d=-0.05))
+    texto = mensajes.ventas(r)
+    assert "J13 ➜ véndelo ya hoy 🔻" in texto and "J14 ➜ véndelo ya <i>" in texto
+    assert "Se espera que baje un 15 %" in texto
+
+
+def test_el_veredicto_de_quien_ya_esta_a_la_venta():
+    puesto = dataclasses.replace(
+        _venta(13, ya_en_mercado=True), accion="poner_en_mercado"
+    )
+    r = _con_recomendaciones(puesto)
+    assert mensajes.veredicto(r, 13).startswith("🏷️ Bien puesto a la venta")

@@ -118,7 +118,8 @@ def test_migracion_2_conserva_los_datos_y_pide_otra_vez_las_fichas(
 
     with BaseDatos(ruta) as bd:
         assert bd.version == len(MIGRACIONES)
-        assert bd.puntos_ultimas(59415, 5) == [(9, 14)]
+        fila = bd._con.execute("SELECT jornada, puntos FROM puntos_jornada").fetchone()
+        assert tuple(fila) == (9, 14)
         leida = bd._con.execute("SELECT ficha_leida_en FROM jugadores").fetchone()[0]
         assert leida is None  # el próximo backfill la vuelve a bajar
     assert (tmp_path / "mister.db.v1.bak").is_file()
@@ -357,6 +358,35 @@ def test_puntos_ultimas_devuelve_las_n_ultimas_en_orden(bd):
     jornadas = tuple(PuntosJornada(4000 + i, i, i * 2) for i in range(1, 6))
     bd.guardar_ficha(dataclasses.replace(ficha, puntos_jornadas=jornadas), T0)
     assert bd.puntos_ultimas(ficha.jugador_id, 3) == [(3, 6), (4, 8), (5, 10)]
+
+
+def test_la_racha_dice_cuando_no_jugo_y_que_falta_por_leer(bd):
+    from core.models import PuntosJornada
+
+    ficha = _parsear_jugador(datos("ficha_jugador.json"))
+    otra = dataclasses.replace(ficha, jugador_id=1)
+    dia = timedelta(days=1)
+
+    def jornada(n, puntos, cuando, jugo=True):
+        # La 23 se adelantó: va por su fecha, no por su número.
+        return PuntosJornada(
+            4000 + n,
+            n,
+            puntos,
+            equipo_jugo=jugo,
+            inicio=T0 + cuando * dia,
+            fin=T0 + (cuando + 1) * dia,
+        )
+
+    suyas = (jornada(8, 6, -20), jornada(23, 4, -15), jornada(9, None, -10))
+    bd.guardar_ficha(dataclasses.replace(ficha, puntos_jornadas=suyas), T0 - 6 * dia)
+    # Con la ficha del otro se sabe que ya ha acabado la 10; la 7 es de antes de que
+    # llegara a la liga.
+    futura = jornada(11, None, 5, jugo=False)
+    todas = (jornada(7, 2, -30), *suyas, jornada(10, 3, -5), futura)
+    bd.guardar_ficha(dataclasses.replace(otra, puntos_jornadas=todas), T0)
+    racha = bd.puntos_ultimas(ficha.jugador_id, 5, T0)
+    assert racha == [(8, 6), (23, 4), (9, None), (10, "?")]
 
 
 def test_fichas_pendientes(bd):

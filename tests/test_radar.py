@@ -65,7 +65,9 @@ def test_un_rival_sin_once_o_sin_jugadores_no_rompe_el_radar():
     corta = _rival()[:6]
     r = _radar({5: corta, 6: []}, {99: 50, 5: 80, 6: 20})
     por_id = {m["manager_id"]: m for m in r["managers"]}
-    assert por_id[5]["ep"] is None and por_id[6]["jugadores"] == 0
+    # Al 5 le falta gente, pero lo que tiene puntúa.
+    assert por_id[5]["huecos"] and 0 < por_id[5]["ep"] < por_id[99]["ep"]
+    assert por_id[6]["ep"] is None and por_id[6]["jugadores"] == 0
     assert r["linea_floja"] is None  # nadie con quien compararse
 
 
@@ -76,9 +78,10 @@ def test_sin_rivales_no_hay_radar():
 def test_el_mensaje_del_radar():
     r = motor(liga_con_fichable(), con_clausulas(), CONFIG_CLAUSULAS)
     texto = mensajes.radar(r)
-    assert "1. Rival 300 · sin once" in texto
+    assert "1. Rival 300 · " in texto and " esperados con huecos" in texto
     assert "<b>Yo</b> 100 · " in texto
     assert "🏆 El líder te saca 200 pts: con estos onces le recortarías " in texto
+    assert "(hoy no puede llenar el suyo)" in texto
     assert "Rival" not in json.dumps(r.inputs, default=str)  # los nombres no se guardan
     assert mensajes.radar(motor()) == "📡 Aún no hay datos de los rivales"
 

@@ -22,6 +22,7 @@ from logic.capitanes import capitanes_que_faltan
 from logic.clausulas import (
     Ataque,
     Defensa,
+    bloqueos,
     candidatos_ataque,
     elegir_ataques,
     preparar_defensa,
@@ -492,9 +493,13 @@ def _decisiones(
     parado = plan.disponible_jornada(usa_reserva=False)
     minimo = e.config["mercado"].get("aviso_saldo_parado")
     if minimo and parado >= minimo:
+        mas = " más" if compras.recomendaciones[0].accion == "pujar" else ""
+        corte = e.situacion.fecha_corte
+        cerradas = any(a <= corte for a, _ in bloqueos(e.situacion, corte, e.config))
+        donde = "del mercado" if cerradas else "del mercado ni de las cláusulas"
         alertas.append(
-            f"Te sobran {millones(parado)}: hoy nada del mercado ni de las cláusulas "
-            "los merece, pero parados no suman puntos"
+            f"Te sobran {millones(parado)}: hoy nada{mas} {donde} los merece, pero "
+            "parados no suman puntos"
         )
 
     alertas += [f"Plan del día incoherente: {p}" for p in validar_plan(plan, e.config)]

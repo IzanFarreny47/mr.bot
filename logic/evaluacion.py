@@ -205,19 +205,30 @@ def clave_grupo(tipo: str, accion: str) -> str:
     return f"{tipo}:{accion}" if f"{tipo}:{accion}" in NOMBRES else tipo
 
 
+def _por_jugador(grupo: list[dict], campo: str) -> list[list]:
+    """Los valores sabidos de `campo` de cada jugador del grupo que tiene alguno."""
+    sabidos: dict[int, list] = {}
+    for f in grupo:
+        if f[campo] is not None:
+            sabidos.setdefault(f["jugador_id"], []).append(f[campo])
+    return list(sabidos.values())
+
+
 def resumen(filas: list[dict]) -> dict[str, dict]:
-    """Por grupo de `NOMBRES`: cuántas hay, cuántas ya tienen resultado, cuántas se
-    siguieron, la media del cambio de valor a 7 días y, en las pujas, cuántas
-    habrían ganado. `filas` como las da `BaseDatos.resultados_desde`."""
+    """Por grupo de `NOMBRES`: cuántos avisos hay y, contando jugadores, cuántos ya
+    tienen resultado, cuántos se siguieron, la media del cambio de valor a 7 días y, en
+    las pujas, cuántas habrían ganado. `filas` como las da
+    `BaseDatos.resultados_desde`."""
     por_tipo: dict[str, list[dict]] = {}
     for f in filas:
         if f["jugador_id"] is not None and f["tipo"] in TIPOS:
             por_tipo.setdefault(clave_grupo(f["tipo"], f["accion"]), []).append(f)
     salida = {}
     for tipo, grupo in sorted(por_tipo.items()):
-        seguidas = [f["seguida"] for f in grupo if f["seguida"] is not None]
-        deltas = [f["delta_valor_7d"] for f in grupo if f["delta_valor_7d"] is not None]
-        ganan = [f["ganaria"] for f in grupo if f["ganaria"] is not None]
+        # Por jugador: el mismo consejo repetido una semana es uno, no siete.
+        seguidas = [any(v) for v in _por_jugador(grupo, "seguida")]
+        deltas = [sum(v) / len(v) for v in _por_jugador(grupo, "delta_valor_7d")]
+        ganan = [any(v) for v in _por_jugador(grupo, "ganaria")]
         salida[tipo] = {
             "total": len(grupo),
             "jugadores": len({f["jugador_id"] for f in grupo}),
