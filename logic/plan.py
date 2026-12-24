@@ -90,6 +90,15 @@ class PlanDia:
         reserva = 0 if usa_reserva else self.reserva
         return max(0, saldo - self.ofertas_rivales - reserva)
 
+    def apartar(self, euros: int, plazas: int) -> PlanDia:
+        """El plan con ese dinero y esas plazas guardados para otra cosa."""
+        return replace(
+            self,
+            saldo_hoy=None if self.saldo_hoy is None else self.saldo_hoy - euros,
+            saldo_jornada=self.saldo_jornada - euros,
+            plazas=self.plazas - plazas,
+        )
+
     def disponible_jornada(self, usa_reserva: bool) -> int:
         """Euros que se pueden comprometer sin dejar el saldo de la jornada bajo cero
         (o bajo la reserva, salvo con `usa_reserva`), descontadas las ofertas a

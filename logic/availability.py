@@ -11,11 +11,13 @@ from __future__ import annotations
 import dataclasses
 import math
 from dataclasses import dataclass
+from datetime import date
 
 from core.tiempo import dia_madrid
-from logic.features import Features, FeaturesJugador
+from logic.features import Features, FeaturesJugador, PartidoFuturo
 from logic.formato import pct
 from logic.tipos import Factor, principales
+from logic.vueltas import fecha_vuelta, jornada_de_baja
 
 _ESTADOS_BAJA = {"lesion", "sancion"}
 _P_MINIMA = 0.02  # para el logit: ni 0 ni 1 rotundos
@@ -38,6 +40,8 @@ class PrediccionDisponibilidad:
     # Antes la de la próxima valía para las 4 del horizonte (auditoría 2026-11-19,
     # M2-4). None = la misma que `p_juega`.
     p_juega_despues: float | None = None
+    # De un lesionado con fecha de vuelta, P(juega) en cada jornada del horizonte.
+    p_juega_jornadas: tuple[float, ...] = ()
 
 
 def _p_disponible(j: FeaturesJugador, cfg: dict) -> float:
@@ -50,6 +54,26 @@ def _p_disponible(j: FeaturesJugador, cfg: dict) -> float:
     if j.estado_externo == "duda":
         return cfg["factor_duda"]
     return 1.0
+
+
+def _parte_de_sano(
+    j: FeaturesJugador, partido: PartidoFuturo, hoy: date, cfg: dict
+) -> float:
+    """Qué parte de lo que jugaría sano se espera de un lesionado en ese partido, según
+    cuándo dice la fuente que vuelve. 0 si no lo dice (como hasta ahora)."""
+    v = cfg["vuelta_lesion"]
+    vuelta = fecha_vuelta(j.vuelta_externa, hoy)
+    if vuelta is not None and partido.inicio is not None:
+        dias = (dia_madrid(partido.inicio) - vuelta).days
+        if dias >= 0:
+            return 1.0
+        return v["cerca"] if dias >= -v["dias_cerca"] else v["lejos"]
+    baja = jornada_de_baja(j.vuelta_externa)
+    if baja is not None and partido.numero is not None:
+        if partido.numero <= baja:
+            return 0.0
+        return v["jornada_siguiente"] if partido.numero == baja + 1 else 1.0
+    return 0.0
 
 
 def _suavizar(
@@ -202,6 +226,15 @@ def predecir(
         p_disp_despues * (tit_despues + (1 - tit_despues) * p_banquillo), j, cfg, False
     )
 
+    por_jornada: tuple[float, ...] = ()
+    if j.estado_externo == "lesion" and j.vuelta_externa and "vuelta_lesion" in cfg:
+        sano = corregir(tit_despues + (1 - tit_despues) * p_banquillo, j, cfg, False)
+        hoy = dia_madrid(contexto.fecha_corte)
+        por_jornada = (
+            p_juega,
+            *(sano * _parte_de_sano(j, p, hoy, cfg) for p in j.proximos[1:]),
+        )
+
     factores.append(Factor(f"Probabilidad de jugar {pct(p_juega)}", p_juega))
     return PrediccionDisponibilidad(
         jugador_id=j.jugador_id,
@@ -212,6 +245,7 @@ def predecir(
         confianza=confianza,
         factores=principales(factores),
         p_juega_despues=p_juega_despues,
+        p_juega_jornadas=por_jornada,
     )
 
 

@@ -396,6 +396,16 @@ def jornadas_tras_la_actual(situacion: Situacion, config: dict) -> range | None:
     return None
 
 
+def jornadas_de_ataque(situacion: Situacion, config: dict) -> range:
+    """Las que cuentan al pagar una cláusula: más que en una puja
+    (`clausulas.horizonte_ataque`), porque la prima se paga una vez y el jugador se
+    queda."""
+    horizonte = max(
+        config["horizonte_jornadas"], config["clausulas"].get("horizonte_ataque", 0)
+    )
+    return range(int(jornada_en_curso(situacion) and horizonte > 1), horizonte)
+
+
 def _dias_expuesto(
     escudo: bool,
     protegido_hasta: datetime | None,
@@ -608,7 +618,7 @@ def candidatos_ataque(
     cfg = config["clausulas"]
     mi_plantilla = list(perfiles.values())
     en_curso = jornada_en_curso(situacion)
-    ks = jornadas_tras_la_actual(situacion, config)
+    ks = jornadas_de_ataque(situacion, config)
     candidatos: list[Ataque] = []
     protegidos: list[dict] = []
     for manager_id, jugadores in situacion.liga.jugadores_rivales.items():
@@ -672,6 +682,32 @@ def candidatos_ataque(
                 )
             )
     return candidatos, protegidos
+
+
+def mejor_ataque(
+    situacion: Situacion,
+    ctx: ContextoClausulas,
+    perfiles: dict[int, PerfilJugador],
+    perfiles_rivales: dict[int, PerfilJugador],
+    features: Features,
+    precio: PrecioPunto,
+    modelo: ModeloRivales,
+    plan: PlanDia,
+    config: dict,
+) -> list[Ataque]:
+    """Los clausulazos que más compensan con el dinero y las plazas del `plan` (ninguno
+    en las horas de bloqueo antes de la jornada)."""
+    corte = situacion.fecha_corte
+    if any(a <= corte for a, _ in bloqueos(situacion, corte, config)):
+        return []
+    candidatos, _ = candidatos_ataque(
+        situacion, ctx, perfiles, perfiles_rivales, features, precio, modelo, config
+    )
+    return mejor_combinacion(
+        [c for c in candidatos if c.jugador_id not in plan.entran],
+        min(plan.clausulazos_restantes, plan.plazas_libres),
+        plan.presupuesto("clausula", "clausular"),
+    )
 
 
 def mejor_combinacion(
@@ -780,11 +816,15 @@ def _recomendacion_clausular(
             f"{millones(a.clausula)}: {millones(a.valor_justo - a.clausula)} de margen",
             float(a.valor_justo - a.clausula),
         ),
-        Factor(
-            f"Habría que blindarlo después (~{millones(a.blindaje)}) para no perderlo",
-            -float(a.blindaje),
-        ),
     ]
+    if a.blindaje:
+        factores.append(
+            Factor(
+                f"Habría que blindarlo después (~{millones(a.blindaje)}) para no "
+                "perderlo",
+                -float(a.blindaje),
+            )
+        )
     if a.directo:
         factores.append(
             Factor(

@@ -94,6 +94,9 @@ def informe(
         plegables.append(_plegable("🧩 Once completo", _once_completo(resultado)))
     if porques:
         plegables.append(_plegable("🔎 Por qué", porques))
+    capitanes = _capitanes(resultado)
+    if capitanes:
+        plegables.append(_plegable("👑 Capitanes x3 que te faltan", capitanes))
     avisos_informe = _avisos_informe(resultado)
     if avisos_informe:
         titulo = f"⚠️ Avisos ({len(avisos_informe)})"
@@ -310,6 +313,29 @@ def _once(resultado: ResultadoMotor) -> list[str]:
         f"Capitán <b>{_nombre(capitan)}</b> ({mult(once.multiplicador)}) · "
         f"{coma(once.ep_total)} pts esperados",
     ]
+
+
+def _capitanes(resultado: ResultadoMotor) -> list[str]:
+    """Los que mejorarían a mi capitán: lo que sumarían y cómo se consiguen."""
+    filas = []
+    for c in resultado.inputs.get("capitanes") or []:
+        if c["dueno"]:
+            como = f"de {e(c['dueno'])}"
+            if c.get("clausula"):
+                como += f", cláusula {corto(c['clausula'])}"
+            if c.get("protegido"):
+                como += ", protegido"
+        elif c.get("precio_salida"):
+            cierre = cierre_corto(c.get("cierra"), resultado.fecha_corte)
+            como = f"en el mercado por {corto(c['precio_salida'])}"
+            como += f", hasta {cierre}" if cierre else ""
+        else:
+            como = "sin dueño: puja cuando salga al mercado"
+        filas.append(
+            f"<b>{_nombre(c['nombre'])}</b> <i>{c['posicion']} {corto(c['valor'])}</i> "
+            f"{coma(c['mejora'], signo=True)} pts/jornada · {como}"
+        )
+    return filas
 
 
 def _once_completo(resultado: ResultadoMotor) -> list[str]:
@@ -602,6 +628,8 @@ _NOMBRE_MODELO = {
     "M1-M2": "Si juega y cuántos puntos",
     "M3": "Cómo cambia el valor",
     "M5": "Si pujan los rivales",
+    "Sesgos": "Si falla siempre hacia el mismo lado",
+    "Datos": "Si llegan los datos para medir",
 }
 
 

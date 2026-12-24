@@ -12,14 +12,14 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
 
 from core import backtest_puntos, backtest_rivales, backtest_valor
 from core.tiempo import dia_madrid
-from logic.features import cargar_datos, cargar_situacion
+from logic.features import cargar_datos, cargar_situacion, fechas_efectivas
 from logic.formato import coma, millones, pct
 from logic.rivals import ModeloRivales, construir_modelo
 from logic.simulacion import ResumenSimulacion
@@ -30,6 +30,9 @@ class Revision:
     modelo: str  # "M3", "M5", "M1-M2"
     estado: str  # al_dia | faltan_datos | propuesta | revisar
     texto: str
+
+
+_POSICIONES = ("POR", "DEF", "MED", "DEL")
 
 
 def _fecha(texto) -> date | None:
@@ -202,6 +205,61 @@ def revisar_puntos(casos: list[backtest_puntos.Caso], config: dict) -> Revision:
     )
 
 
+_FRANJAS_SESGO = (("< 2M", 0, 2e6), ("2-5M", 2e6, 5e6), ("5-12M", 5e6, 12e6),
+                  ("> 12M", 12e6, math.inf))  # fmt: skip
+_MIN_CASOS_SESGO = 30
+_MIN_SESGO = 0.5  # puntos por jornada
+_ERRORES_SESGO = 3  # errores típicos: se miran 8 grupos, con 2 saltaría uno por azar
+_JORNADAS_SESGO = 8
+_SEMANAS_SIN_JORNADAS = 3
+
+
+def revisar_sesgos(casos: list[backtest_puntos.Caso], config: dict) -> Revision:
+    """Si el bot se equivoca siempre hacia el mismo lado con un grupo (precio o
+    posición) en las últimas jornadas. El error medio no lo ve: a las estrellas les quitaba casi 3
+    puntos y, siendo pocas, el total casi no cambiaba."""
+    ultimas = sorted({c.jornada for c in casos})[-_JORNADAS_SESGO:]
+    recientes = [c for c in casos if c.jornada in ultimas and c.jugador.valor]
+    grupos = {
+        nombre: [c for c in recientes if desde <= c.jugador.valor < hasta]
+        for nombre, desde, hasta in _FRANJAS_SESGO
+    } | {p: [c for c in recientes if c.jugador.posicion == p] for p in _POSICIONES}
+    malos, medidos = [], 0
+    for nombre, grupo in grupos.items():
+        if len(grupo) < _MIN_CASOS_SESGO:
+            continue
+        medidos += 1
+        errores = np.array([c.puntos - c.ep for c in grupo], dtype=float)
+        sesgo = float(errores.mean())
+        error = float(errores.std(ddof=1)) / math.sqrt(len(errores))
+        if abs(sesgo) >= _MIN_SESGO and abs(sesgo) > _ERRORES_SESGO * error:
+            signo = "menos" if sesgo > 0 else "más"
+            malos.append(f"{nombre}: predice {coma(abs(sesgo), 1)} pts de {signo}")
+    if not medidos:
+        return Revision("Sesgos", "faltan_datos", "pocos casos por grupo")
+    if malos:
+        return Revision("Sesgos", "revisar", "; ".join(malos))
+    return Revision("Sesgos", "al_dia", f"sin fallos hacia un lado en {medidos} grupos")
+
+
+def revisar_datos(
+    casos: list[backtest_puntos.Caso], acabadas: list[datetime], ahora: datetime
+) -> Revision | None:
+    """Avisa si hace semanas que ninguna jornada acabada se puede usar para medir (las
+    fichas no se terminan de leer): sin esto, los modelos parecerían "sin datos nuevos"
+    para siempre. None si todo va bien."""
+    ultima = max((c.fin for c in casos), default=None)
+    pendientes = [f for f in acabadas if ultima is None or f > ultima]
+    limite = ahora - timedelta(weeks=_SEMANAS_SIN_JORNADAS)
+    if not pendientes or min(pendientes) > limite:
+        return None
+    return Revision(
+        "Datos",
+        "revisar",
+        f"{len(pendientes)} jornadas acabadas sin medir: faltan fichas por leer",
+    )
+
+
 def proponer_puntos(casos: list[backtest_puntos.Caso]) -> dict[str, dict]:
     """Los parámetros nuevos de M1 y M2, con todas las jornadas."""
     nuevos = backtest_puntos.ajustar(casos)
@@ -325,6 +383,7 @@ class _Datos:
     resueltas: list[dict]
     modelo: ModeloRivales
     casos: list[backtest_puntos.Caso]
+    acabadas: list[datetime]  # el fin efectivo de cada jornada acabada
 
 
 def _leer(bd, config: dict, ahora: datetime) -> _Datos:
@@ -335,17 +394,25 @@ def _leer(bd, config: dict, ahora: datetime) -> _Datos:
             cargar_datos(bd, ahora), cargar_situacion(bd, ahora), config, ahora
         ),
         backtest_puntos.recorrer(lambda c: cargar_datos(bd, c), config, ahora),
+        [
+            fin
+            for _, fin in fechas_efectivas(bd.jornadas_todas()).values()
+            if fin is not None and fin <= ahora
+        ],
     )
 
 
 def _revisar(datos: _Datos, config: dict, ahora: datetime) -> list[Revision]:
+    datos_viejos = revisar_datos(datos.casos, datos.acabadas, ahora)
     return [
         revisar_valor(datos.valores, config, dia_madrid(ahora)),
         revisar_rivales(datos.resueltas, datos.modelo, config),
         revisar_puntos(datos.casos, config),
+        revisar_sesgos(datos.casos, config),
+        *([datos_viejos] if datos_viejos is not None else []),
     ]
 
 
 def revisar(bd, config: dict, ahora: datetime) -> list[Revision]:
-    """Las tres revisiones con lo que hay en la BD (sin red)."""
+    """Todas las revisiones con lo que hay en la BD (sin red)."""
     return _revisar(_leer(bd, config, ahora), config, ahora)

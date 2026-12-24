@@ -437,6 +437,19 @@ ALTER TABLE puntos_jornada ADD COLUMN inferido INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE estadisticas_jornada ADD COLUMN visto_en TEXT
 """
 
+# El catálogo de Mister, solo cuando algo cambia: los puntos totales de un jugador el
+# lunes menos los del viernes son los de su partido (sin esperar a releer su ficha ni a
+# que acabe la jornada), y su estado es la reserva si falla la fuente de lesiones.
+_MIGRACION_14 = """
+CREATE TABLE catalogo_cambios (
+    jugador_id INTEGER NOT NULL,
+    leido_en TEXT NOT NULL,
+    puntos INTEGER NOT NULL,
+    estado TEXT,
+    PRIMARY KEY (jugador_id, leido_en)
+) WITHOUT ROWID
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -451,7 +464,23 @@ MIGRACIONES: list[str] = [
     _MIGRACION_11,
     _MIGRACION_12,
     _MIGRACION_13,
+    _MIGRACION_14,
 ]
+
+# De los estados del catálogo de Mister solo se ha visto "injury"; los demás son los
+# nombres probables. Uno desconocido se guarda igual, pero no dice nada al motor.
+_ESTADOS_MISTER = {
+    "injury": "lesion",
+    "suspended": "sancion",
+    "suspension": "sancion",
+    "doubt": "duda",
+}
+_ULTIMO_CATALOGO = """
+SELECT c.jugador_id, c.puntos, c.estado FROM catalogo_cambios c
+JOIN (SELECT jugador_id, MAX(leido_en) AS leido_en FROM catalogo_cambios
+      WHERE leido_en <= ? GROUP BY jugador_id) u
+ON u.jugador_id = c.jugador_id AND u.leido_en = c.leido_en
+"""
 
 # Con un partido aplazado, Mister da como "jugado con 0 puntos" el once que se había
 # anunciado (jornada 8 de 2026: 22 titulares de un partido que se jugó dos meses
@@ -646,6 +675,44 @@ class BaseDatos:
                 "UPDATE jugadores SET activo = 0 WHERE id = ?",
                 [(i,) for i in todos - vigentes],
             )
+
+    def guardar_cambios_catalogo(
+        self, catalogo: Iterable[JugadorCatalogo], leido_en: datetime
+    ) -> int:
+        """Los puntos totales y el estado (lesión, sanción) de cada jugador, solo si
+        han cambiado desde la última vez. Devuelve cuántos."""
+        ultimos = {
+            f["jugador_id"]: (f["puntos"], f["estado"])
+            for f in self._con.execute(_ULTIMO_CATALOGO, ("9999",))
+        }
+        ts = _iso(leido_en)
+        nuevas = [
+            (j.jugador_id, ts, j.puntos, j.estado)
+            for j in catalogo
+            if ultimos.get(j.jugador_id) != (j.puntos, j.estado)
+        ]
+        with self._con:
+            self._con.executemany(
+                "INSERT OR REPLACE INTO catalogo_cambios VALUES (?, ?, ?, ?)", nuevas
+            )
+        return len(nuevas)
+
+    def estados_catalogo_en(self, fecha_corte: datetime) -> list[dict]:
+        """Los que Mister daba por lesionados, sancionados o en duda, con la forma de
+        `estados_externos_en`: la reserva cuando falla la fuente de lesiones."""
+        dia = dia_madrid(fecha_corte)
+        return [
+            {
+                "jugador_id": f["jugador_id"],
+                "fuente": "mister",
+                "fecha": dia,
+                "estado": _ESTADOS_MISTER[f["estado"]],
+                "probabilidad": None,
+                "vuelta": None,
+            }
+            for f in self._con.execute(_ULTIMO_CATALOGO, (_iso(fecha_corte),))
+            if f["estado"] in _ESTADOS_MISTER
+        ]
 
     def guardar_valores_catalogo(
         self, catalogo: Iterable[JugadorCatalogo], leido_en: datetime

@@ -78,6 +78,7 @@ def _guardar_catalogo(
     momento = ahora()
     bd.guardar_jugadores(catalogo, momento)
     bd.guardar_valores_catalogo(catalogo, momento)
+    bd.guardar_cambios_catalogo(catalogo, momento)
     return catalogo
 
 

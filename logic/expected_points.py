@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
-from logic.features import Features, FeaturesJugador, fin_de_ciclo
+from logic.features import Features, FeaturesJugador, fin_de_ciclo, horizonte_maximo
 from logic.formato import coma
 from logic.tipos import Factor, principales
 
@@ -105,6 +105,7 @@ def predecir(
     cfg = config["puntos_esperados"]
     gamma = config["descuento_jornadas"]
     horizonte = config["horizonte_jornadas"]
+    lejos = horizonte_maximo(config)
     k = cfg["prior_partidos"]
 
     pos = contexto.medias_posicion.get(j.posicion)
@@ -163,7 +164,7 @@ def predecir(
     # (auditoría 2026-11-19, U4).
     numero = contexto.proxima_numero or (j.proximos[0].numero if j.proximos else None)
     fin = fin_de_ciclo(config, numero) if numero is not None else None
-    for i, p in enumerate(j.proximos[:horizonte]):
+    for i, p in enumerate(j.proximos[:lejos]):
         if fin is not None and p.numero is not None and p.numero > fin:
             break
         f_pos = contexto.factor_local.get(j.posicion, 1.0)
@@ -177,6 +178,8 @@ def predecir(
             p_k = 0.0
         elif i == 0 or disp.p_juega_despues is None:
             p_k = disp.p_juega
+        elif i < len(disp.p_juega_jornadas):
+            p_k = disp.p_juega_jornadas[i]
         else:
             p_k = disp.p_juega_despues
         jornadas.append(
@@ -203,7 +206,7 @@ def predecir(
                 )
 
     ep_proxima = jornadas[0].ep if jornadas else 0.0
-    ep_horizonte = sum(gamma**i * e.ep for i, e in enumerate(jornadas))
+    ep_horizonte = sum(gamma**i * e.ep for i, e in enumerate(jornadas[:horizonte]))
     proxima_jugada = bool(jornadas) and jornadas[0].jugado
     if proxima_jugada:
         factores.append(Factor("Su partido de la próxima jornada ya se jugó", -mu))

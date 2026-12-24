@@ -18,13 +18,21 @@ from datetime import datetime, timedelta
 from core.tiempo import dia_madrid
 from logic import availability, expected_points, market_trend, risk
 from logic.availability import PrediccionDisponibilidad
+from logic.capitanes import capitanes_que_faltan
 from logic.clausulas import (
+    Ataque,
     Defensa,
+    mejor_ataque,
     preparar_defensa,
     recomendar_clausulas,
     riesgos_clausula,
 )
-from logic.compras import Compra, evaluar_oferta, recomendar_compras
+from logic.compras import (
+    Compra,
+    ResultadoCompras,
+    evaluar_oferta,
+    recomendar_compras,
+)
 from logic.expected_points import PrediccionPuntos
 from logic.features import DatosMotor, Features, Situacion, calcular_features
 from logic.formato import coma, millones, mult
@@ -393,6 +401,43 @@ def _elegir_once(
     return validos, alertas
 
 
+def _repartir_dinero(
+    e: _Entrada, plan: PlanDia, mi_plantilla: list[PerfilJugador]
+) -> ResultadoCompras:
+    """Las pujas, dejando dinero para un clausulazo si los dos juntos ganan más. Antes
+    las pujas elegían primero y una mediana podía dejar sin dinero a un clausulazo mucho
+    mejor."""
+
+    def compras_con(p: PlanDia) -> ResultadoCompras:
+        return recomendar_compras(
+            e.situacion, e.mercado, mi_plantilla, e.features, e.precio, e.config, p,
+            e.modelo, e.riesgos,
+        )  # fmt: skip
+
+    def ataque_con(p: PlanDia) -> list[Ataque]:
+        return mejor_ataque(
+            e.situacion, e.defensa.contexto, e.perfiles, e.rivales, e.features,
+            e.precio, e.modelo, p, e.config,
+        )  # fmt: skip
+
+    compras = compras_con(plan)
+    ataque = ataque_con(plan)
+    if not ataque or not compras.pujas:
+        return compras
+
+    def total(c: ResultadoCompras, a: list[Ataque]) -> float:
+        return sum(r.score for r in c.pujas) + sum(x.beneficio for x in a)
+
+    despues = ataque_con(plan.con(compras.recomendaciones))
+    if {a.jugador_id for a in despues} == {a.jugador_id for a in ataque}:
+        return compras  # caben los dos
+    con_reserva = compras_con(
+        plan.apartar(sum(a.clausula for a in ataque), len(ataque))
+    )
+    gana = total(con_reserva, ataque) > total(compras, despues)
+    return con_reserva if gana else compras
+
+
 def _decisiones(
     e: _Entrada, inputs: dict, alertas: list[str]
 ) -> tuple[tuple[Recomendacion, ...], PlanDia]:
@@ -403,10 +448,7 @@ def _decisiones(
     plan = plan_inicial(e.situacion, e.config)
     mi_plantilla = list(e.perfiles.values())
 
-    compras = recomendar_compras(
-        e.situacion, e.mercado, mi_plantilla, e.features, e.precio, e.config, plan,
-        e.modelo, e.riesgos,
-    )  # fmt: skip
+    compras = _repartir_dinero(e, plan, mi_plantilla)
     plan = replace(plan.con(compras.recomendaciones), financiado=compras.financiado)
     alertas += compras.alertas
     inputs["mercado"] = compras.inputs
@@ -422,7 +464,8 @@ def _decisiones(
         e.situacion, e.perfiles, e.rivales, e.features, e.precio, e.modelo, plan,
         e.config,
     )  # fmt: skip
-    plan = plan.con(ofertas.recomendaciones)
+    recibidas = [r for r in ofertas.recomendaciones if r.tipo == "oferta_recibida"]
+    plan = plan.con(recibidas)
     inputs["ofertas"] = ofertas.inputs
 
     clausulas = recomendar_clausulas(
@@ -432,17 +475,36 @@ def _decisiones(
     plan = plan.con(clausulas.recomendaciones)
     inputs["clausulas"] = clausulas.inputs
 
+    # Las ofertas a rivales, con lo que quede: casi ninguna se acepta, y antes su dinero
+    # dejaba sin presupuesto a los clausulazos, que son seguros.
+    sugeridas: list[Recomendacion] = []
+    for r in ofertas.recomendaciones:
+        if r.tipo != "oferta_rival" or r.jugador_id in plan.entran:
+            continue
+        if plan.plazas_libres > 0 and r.importe <= plan.disponible_jornada(False):
+            sugeridas.append(r)
+            plan = plan.con([r])
+
     saldo = gestionar_saldo(
         e.situacion, e.perfiles, e.features, e.precio, e.config, plan
     )
     plan = plan.con(saldo.recomendaciones)
     inputs["saldo"] = saldo.inputs
 
+    parado = plan.disponible_jornada(usa_reserva=False)
+    minimo = e.config["mercado"].get("aviso_saldo_parado")
+    if minimo and parado >= minimo:
+        alertas.append(
+            f"Te sobran {millones(parado)}: hoy nada del mercado ni de las cláusulas "
+            "los merece, pero parados no suman puntos"
+        )
+
     alertas += [f"Plan del día incoherente: {p}" for p in validar_plan(plan, e.config)]
     recomendaciones = (
         *saldo.recomendaciones,
         *ventas.recomendaciones,
-        *ofertas.recomendaciones,
+        *recibidas,
+        *sugeridas,
         *clausulas.recomendaciones,
         *compras.recomendaciones,
     )
@@ -584,6 +646,9 @@ def _ejecutar_motor(
         inputs,
         alertas,
     )  # fmt: skip
+    inputs["capitanes"] = capitanes_que_faltan(
+        situacion, list(perfiles.values()), hoy, perfil, config
+    )
     planes: tuple[PlanVenta, ...] = ()
     if objetivo_venta is not None:
         planes = tuple(

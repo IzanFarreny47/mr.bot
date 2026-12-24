@@ -164,6 +164,20 @@ class Features:
 # --- Carga ---------------------------------------------------------------------
 
 
+# Con la fuente de lesiones caída más días que estos, vale más lo que diga Mister.
+_DIAS_FUENTE_VIEJA = 2
+
+
+def _estados(bd: BaseDatos, fecha_corte: datetime) -> list[dict]:
+    externos = bd.estados_externos_en(fecha_corte)
+    ultimo = max((e["fecha"] for e in externos), default=None)
+    if ultimo is not None and (
+        (dia_madrid(fecha_corte) - ultimo).days <= _DIAS_FUENTE_VIEJA
+    ):
+        return externos
+    return bd.estados_catalogo_en(fecha_corte) or externos
+
+
 def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
     """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
     jornadas = bd.jornadas_todas()
@@ -176,7 +190,7 @@ def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
         valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
-        estados=bd.estados_externos_en(fecha_corte),
+        estados=_estados(bd, fecha_corte),
         # Solo las de la jornada para la que se decide (auditoría 2026-11-19, M1-7).
         alineaciones=bd.alineaciones_externas_en(
             fecha_corte, proxima["numero"] if proxima is not None else None
@@ -758,7 +772,7 @@ def calcular_features(
     proximos = _proximos(
         completar_locales(datos.calendario, estadisticas),
         futuras,
-        config["horizonte_jornadas"],
+        horizonte_maximo(config),
         datos.adelantados,
     )
 
@@ -798,7 +812,10 @@ def calcular_features(
             **variables,
         )
 
-    fechas_externas = [f["fecha"] for f in estados + alineaciones]
+    # El estado de Mister es una reserva: no tapa que la fuente lleve días sin datos.
+    fechas_externas = [
+        f["fecha"] for f in estados + alineaciones if f["fuente"] != "mister"
+    ]
     # Por la fecha efectiva: el partido aplazado de la 8 se jugó dos días después de
     # acabar la 15. No por el número: la 1 de una temporada va después de la 38.
     efectivas = fechas_efectivas(datos.jornadas)
@@ -827,6 +844,13 @@ def calcular_features(
         else None,
         ultima_jornada_id=ultima["jornada_id"] if ultima is not None else None,
     )
+
+
+def horizonte_maximo(config: dict) -> int:
+    """Hasta qué jornada se predicen los puntos: la más lejana que mira alguna decisión
+    (la prima de una cláusula se amortiza en más jornadas que una puja)."""
+    ataque = config.get("clausulas", {}).get("horizonte_ataque", 0)
+    return max(config["horizonte_jornadas"], ataque)
 
 
 def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:
