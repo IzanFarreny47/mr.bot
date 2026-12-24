@@ -71,7 +71,13 @@ def variables_valor(
         "d3": d3 or 0.0,
         "d7": d7 or 0.0,
         "d1_sube": max(d1, 0.0),
-        "racha": max(-_RACHA_MAX, min(_RACHA_MAX, racha or 0)) / _RACHA_MAX,
+        # Escalada por lo que suele moverse al día (su volatilidad): sin escala, a un
+        # jugador de 25M que sube un 0,05 % al día le atribuía lo mismo que a uno de
+        # 300k que sube un 10 % (±3 %/semana fantasma en los caros; auditoría
+        # 2026-11-19, M3-1).
+        "racha": max(-_RACHA_MAX, min(_RACHA_MAX, racha or 0))
+        / _RACHA_MAX
+        * (volatilidad or 0.0),
         "volatilidad": volatilidad or 0.0,
         "dist_max": dist_max or 0.0,
         "dist_min": valor / valor_min - 1 if valor and valor_min else 0.0,
@@ -204,6 +210,12 @@ def predecir(
     pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_dias[0] + puntual))
     tope_7d = cfg["max_pct_7d"]
     pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sum(sorpresa_dias) + puntual))
+    # Mister no baja a nadie de su valor mínimo: tampoco la predicción.
+    minimo = cfg.get("valor_minimo", 0)
+    if j.valor > 0 and minimo:
+        suelo_pct = minimo / j.valor - 1
+        pct_1d = max(pct_1d, min(0.0, suelo_pct))
+        pct_7d = max(pct_7d, min(0.0, suelo_pct))
 
     techo = (
         j.dist_max is not None

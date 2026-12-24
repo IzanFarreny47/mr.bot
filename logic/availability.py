@@ -8,6 +8,7 @@ Sin factor europeo ni de cambio de entrenador: no hay datos todavía.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 
 from core.tiempo import dia_madrid
@@ -27,16 +28,34 @@ class PrediccionDisponibilidad:
     minutos_esperados: float  # 0-90
     confianza: float  # 0-1
     factores: tuple[Factor, ...]  # aportes en probabilidad
+    # P(juega) en las jornadas siguientes a la próxima: sin lo puntual de esta semana
+    # (una duda, una sanción, la alineación probable), solo una lesión se arrastra.
+    # Antes la de la próxima valía para las 4 del horizonte (auditoría 2026-11-19,
+    # M2-4). None = la misma que `p_juega`.
+    p_juega_despues: float | None = None
 
 
 def _p_disponible(j: FeaturesJugador, cfg: dict) -> float:
-    if j.prob_disponible_externa is not None:
-        return j.prob_disponible_externa
+    """Según el estado de la fuente. Su porcentaje no se usa aquí: es la probabilidad
+    de ser titular (coincide con la de la alineación probable, que ya entra en
+    `p_titular`); usarlo también como "disponible" lo contaba dos veces y una
+    "duda 0 %" no podía ni salir del banquillo (auditoría 2026-11-19, M1-5)."""
     if j.estado_externo in _ESTADOS_BAJA:
         return 0.0
     if j.estado_externo == "duda":
         return cfg["factor_duda"]
     return 1.0
+
+
+def _suavizar(
+    frecuencia: float | None, n: int, previa: float, k: float
+) -> float | None:
+    """Una frecuencia de las últimas `n` jornadas, con `k` jornadas ficticias de
+    `previa`: 5 de 5 no es un 100 % seguro ni 0 de 5 un 0 % (con 0/1 rotundos, los de
+    p=0 jugaban el 18 % y los de p=1 el 84 %: auditoría 2026-11-19, M1-3)."""
+    if frecuencia is None:
+        return None
+    return (frecuencia * n + previa * k) / (n + k)
 
 
 def _p_titular_base(
@@ -45,10 +64,12 @@ def _p_titular_base(
     """Media ponderada de las señales que existan. Devuelve la probabilidad y la
     lista (nombre, peso normalizado, valor) de las señales usadas."""
     pesos = cfg["pesos"]
+    n = min(j.jornadas_equipo, cfg["ventana_frecuencias"])
+    previa, k = cfg["p_titular_sin_datos"], cfg["jornadas_previas"]
     candidatas = [
         ("alineacion", j.prob_titular_externa),
-        ("titularidades", j.pct_titular_ult),
-        ("minutos", j.pct_minutos_ult),
+        ("titularidades", _suavizar(j.pct_titular_ult, n, previa, k)),
+        ("minutos", _suavizar(j.pct_minutos_ult, n, previa, k)),
     ]
     señales = [(n, pesos[n], v) for n, v in candidatas if v is not None]
     total = sum(p for _, p, _ in señales)
@@ -62,6 +83,8 @@ def _p_entra_banquillo(j: FeaturesJugador, cfg: dict) -> float:
     if j.pct_jugo_ult is None or j.pct_titular_ult is None or j.pct_titular_ult >= 1:
         return cfg["p_entra_banquillo_defecto"]
     p = (j.pct_jugo_ult - j.pct_titular_ult) / (1 - j.pct_titular_ult)
+    n = min(j.jornadas_equipo, cfg["ventana_frecuencias"])
+    p = _suavizar(p, n, cfg["p_entra_banquillo_defecto"], cfg["jornadas_previas"])
     return min(1.0, max(0.0, p))
 
 
@@ -130,6 +153,18 @@ def predecir(
         )
     confianza = max(cfg["confianza_minima"], confianza)
 
+    # Las jornadas siguientes: sin la duda o la sanción de esta semana ni su
+    # alineación probable (solo una lesión sigue).
+    # Una sanción con fecha de vuelta (de varios partidos) también se arrastra.
+    arrastra = j.estado_externo == "lesion" or (
+        j.estado_externo == "sancion" and bool(j.vuelta_externa)
+    )
+    p_disp_despues = p_disp if arrastra else 1.0
+    tit_despues, _ = _p_titular_base(
+        dataclasses.replace(j, prob_titular_externa=None), cfg
+    )
+    p_juega_despues = p_disp_despues * (tit_despues + (1 - tit_despues) * p_banquillo)
+
     factores.append(Factor(f"Probabilidad de jugar {pct(p_juega)}", p_juega))
     return PrediccionDisponibilidad(
         jugador_id=j.jugador_id,
@@ -139,6 +174,7 @@ def predecir(
         minutos_esperados=minutos,
         confianza=confianza,
         factores=principales(factores),
+        p_juega_despues=p_juega_despues,
     )
 
 

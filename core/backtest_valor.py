@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from logic.features import DIAS_HUECO_MAX
 from logic.market_trend import VARIABLES, inercia, variables_valor
 
 HORIZONTES = (1, 7)
@@ -53,7 +54,18 @@ def _variables(jid: int, serie: pd.Series, dias_volatilidad: int) -> pd.DataFram
     días antes (si falta, nulo), la racha se corta si falta un día o no cambia."""
     v = serie.astype(float)
     df = pd.DataFrame({"jugador_id": jid, "fecha": v.index, "valor": v.values})
-    deltas = {k: (v / v.shift(k) - 1).values for k in (1, 3, 7)}
+    deltas = {k: (v / v.shift(k) - 1).to_numpy(copy=True) for k in (1, 3, 7)}
+    # Como `features._valor`: sin el día exacto, los de 1 y 3 días con el ritmo
+    # diario desde el último día con dato de la semana.
+    posiciones = np.arange(len(v), dtype=float)
+    ultimo = pd.Series(np.where(v.notna(), posiciones, np.nan)).ffill().shift(1).values
+    for k in (1, 3):
+        for i in np.where(np.isnan(deltas[k]) & v.notna().values)[0]:
+            j = ultimo[i]
+            if np.isnan(j) or i - j > DIAS_HUECO_MAX or not v.iloc[int(j)] > 0:
+                continue
+            ritmo = (v.iloc[i] / v.iloc[int(j)]) ** (1 / (i - j)) - 1
+            deltas[k][i] = (1 + ritmo) ** k - 1
     diaria = v / v.shift(1) - 1
     volatilidad = diaria.rolling(dias_volatilidad, min_periods=2).std().values
     maximo = v.rolling(DIAS_AÑO, min_periods=1).max().values

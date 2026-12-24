@@ -19,13 +19,14 @@ from logic.plan import PlanDia
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
 from logic.rules import saldo_proyectado, tope_exposicion, validar_pujas
-from logic.saldo import mercados_antes_de_jornada
+from logic.saldo import inicio_que_importa, mercados_antes_de_jornada
 from logic.tipos import Factor, Recomendacion, principales
 from logic.valuation import (
     PerfilJugador,
     PrecioPunto,
     Valoracion,
     ep_horizonte,
+    jornadas_que_cuentan,
     mejor_once,
     valor_para_mi,
 )
@@ -241,16 +242,17 @@ def _factores_rivales(
 ) -> tuple[Factor, ...]:
     """Factores de M5: sobrepago típico, rivales que probablemente pujan y defensiva."""
     factores: list[Factor] = []
-    referencia = oferta.get("valor") or oferta["precio_salida"]
+    referencia = oferta["precio_salida"] or oferta.get("valor")
     sobrepago = rivals.sobrepago_tipico(oferta, modelo, config)
     if sobrepago is not None:
-        factores.append(
-            Factor(
-                f"Los rivales suelen pagar un {sobrepago * 100:+.0f} % sobre el valor "
-                "por jugadores así",
-                -sobrepago * referencia,
+        if sobrepago < 0.005:
+            texto = "Los rivales suelen pagar el precio de salida (o unos euros más)"
+        else:
+            texto = (
+                f"Los rivales suelen pagar un {sobrepago * 100:+.0f} % sobre el "
+                "precio de salida por jugadores así"
             )
-        )
+        factores.append(Factor(texto, -sobrepago * referencia))
     n = round(rivals.rivales_esperados(oferta, modelo, config, preparada))
     if n >= 1:
         texto = (
@@ -290,13 +292,14 @@ def evaluar_oferta(
     `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
     oferta = {**oferta, "posicion": j.posicion}
-    valoracion = valor_para_mi(perfil, mi_plantilla, precio, config)
+    ks = jornadas_que_cuentan(features, config)
+    valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
     defensa = None
     preparada = rivals.preparar(oferta, modelo, config) if modelo is not None else None
     if modelo is not None:
         defensa = rivals.valor_defensivo(
             oferta,
-            ep_horizonte(perfil, config),
+            ep_horizonte(perfil, config, ks),
             precio.euros_por_punto,
             modelo,
             config,
@@ -479,6 +482,13 @@ def _no_pujar(motivo: str, confianza: float) -> Recomendacion:
 
 
 def _contexto(compra: Compra) -> dict:
+    """Una compra evaluada que no se recomienda, con el porqué de verdad: o no llega
+    al umbral, o llega pero no entra en el conjunto (dinero, plazas u otra mejor). Antes
+    todas decían "no llega al umbral" (auditoría 2026-11-19, D-7)."""
+    if compra.clasificacion == NO:
+        motivo = "Su beneficio esperado no llega al umbral de interés"
+    else:
+        motivo = "Compensa, pero no cabe con las elegidas (dinero, plazas u otra mejor)"
     return {
         "jugador_id": compra.jugador_id,
         "nombre": compra.nombre,
@@ -487,7 +497,7 @@ def _contexto(compra: Compra) -> dict:
         "valor_justo": compra.valor_justo,
         "puja_maxima": compra.puja_maxima,
         "beneficio": round(compra.beneficio),
-        "motivo": "Su beneficio esperado no llega al umbral de interés",
+        "motivo": motivo,
     }
 
 
@@ -588,9 +598,10 @@ def _financiar(
     saldo = saldo_proyectado(situacion)
     if not cfg["activo"] or saldo is None or saldo < 0:
         return None
-    if jornada is None or jornada.inicio is None:
+    inicio = inicio_que_importa(situacion)
+    if jornada is None or inicio is None:
         return None
-    if mercados_antes_de_jornada(situacion.fecha_corte, jornada.inicio, config) < 1:
+    if mercados_antes_de_jornada(situacion.fecha_corte, inicio, config) < 1:
         return None
     perfiles = {p.jugador_id: p for p in mi_plantilla}
     precios = sorted(

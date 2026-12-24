@@ -154,9 +154,18 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   # el 2026-11-06 con `python main.py calibrar` (198 ofertas, 27-oct a 4-nov): en esta liga
   # casi nadie puja por los baratos (compran el 4 % de los de < 1M, el 18 % de 1-5M y el
   # 34 % de 5-15M; el 0,35 anterior predecía el 85 %). Sin ofertas ≥ 15M aún: la de 5-15M.
-  q_base: [0.008, 0.043, 0.093, 0.093]
-  calibrado_hasta: "2026-11-04"  # último día de las ofertas con que se calibró q_base
+  # Recalibrado el 2026-12-24 con la calibración arreglada (auditoría 2026-11-19, M5-5:
+  # solo ofertas de Mister y cortada en el feed leído): 481 ofertas hasta el 23-dic. En
+  # diciembre se compra menos: < 1M 1,4 % (el modelo decía 3,5 %), 1-5M 9,6 % (17,7 %),
+  # 5-15M 25,4 % (35,7 %). Sin ofertas ≥ 15M aún: la de 5-15M.
+  q_base: [0.003, 0.023, 0.063, 0.063]
+  calibrado_hasta: "2026-12-23"  # último día de las ofertas con que se calibró q_base
   q_max: 0.9
+  # Puja de un rival = mezcla (auditoría 2026-11-19, M5-1): en esta liga más de la mitad
+  # de las compras van al precio de salida exacto o con unos euros más (salida + 3/5/10/20 €).
+  umbral_masa: 0.005           # una compra a menos de esto sobre la salida cuenta como "a la salida"
+  masa_previa: 0.5             # parte "a la salida" que se supone sin datos
+  margen_masa: 1000            # para ganar a quien puja la salida hay que poner al menos esto más (el paso de 10.000 € ya lo cumple)
   peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
   distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
   factor_defensivo: 0.3        # cuánto vale para mí un punto que le quito a un rival directo
@@ -170,12 +179,14 @@ tendencia_umbrales_pct_dia:    # para clasificar subidas/bajadas
 disponibilidad:                # M1 (logic/availability.py)
   umbral_alinear: 0.6          # P(juega) mínima para recomendar alinearlo
   factor_duda: 0.5             # P(disponible) si la fuente dice "duda" y no da porcentaje
-  factor_vuelta_lesion: 0.6    # multiplica P(titular) en las primeras jornadas tras una lesión
+  factor_vuelta_lesion: 1.0    # multiplica P(titular) en las primeras jornadas tras una lesión. A 1 desde la auditoría del 2026-11-19 (M1-4): las ventanas ya cuentan como 0 las jornadas lesionado, así que el 0,6 lo penalizaba dos veces (P 0,24 frente al 0,49 que jugaron)
   jornadas_vuelta_lesion: 2    # cuántas jornadas dura ese efecto
   factor_europa: 0.85          # sin datos de partidos europeos todavía: no se usa
   pesos: {alineacion: 0.5, titularidades: 0.3, minutos: 0.2}  # P(titular); se renormalizan si falta alguna señal
   p_titular_sin_datos: 0.3     # jugador sin historial ni alineación probable
   p_entra_banquillo_defecto: 0.3  # P(juega | no es titular) si no se puede estimar
+  jornadas_previas: 1.5        # jornadas "ficticias" con la probabilidad por defecto que suavizan las frecuencias (sin esto, 5 de 5 = 100 % seguro; auditoría 2026-11-19, M1-3)
+  ventana_frecuencias: 5       # jornadas de las frecuencias de titular y de jugar (la ventana más larga de `features.ventanas`)
   minutos_titular: 82          # minutos esperados de un titular
   minutos_suplente: 22         # minutos esperados de quien entra desde el banquillo
   confianza_sin_fuente: 0.7    # multiplica la confianza sin datos externos recientes
@@ -185,40 +196,47 @@ disponibilidad:                # M1 (logic/availability.py)
 
 puntos_esperados:              # M2 (logic/expected_points.py)
   prior_partidos: 5            # partidos "ficticios" con la media de la posición
-  peso_forma: 0.5              # cuánto mueve la forma reciente (EWMA / media) la media
+  media_sin_datos: 4.0         # puntos por partido que se suponen cuando aún no hay medias por posición (primeras jornadas de la temporada)
+  peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma
   forma_max: 1.4
   puntos_minimos: -3           # suelo de la distribución de puntos de una jornada
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
+  valor_minimo: 160000         # el valor más bajo que da Mister: ninguna predicción baja de aquí (auditoría 2026-11-19, M3-3: se predecían bajadas imposibles del 25-40 %)
   # Inercia: modelo lineal con pesos a 1 y a 7 días (logic/market_trend.py, VARIABLES).
   # Calibrados el 2026-11-06 con `python main.py calibrar` (valores del 3-nov-2025 al
   # 5-nov-2026, validación mes a mes sin mezclar pasado y futuro). Frente al M3 anterior
   # (a = -0,26 por el salto de ayer, que esperaba un rebote): a 7 días acierta la dirección
   # el 82,4 % (antes 78,6 %), error medio 10,4 pp (antes 14,9), R² 0,47 (antes 0,14).
   # La inercia es fuerte y mayor al bajar (d1 + d1_sube); los volátiles tienden a bajar.
-  calibrado_hasta: "2026-11-05"  # último día de los datos con que se calibraron los pesos
+  # Recalibrados el 2026-12-24 (valores hasta el 23-dic) tras la auditoría del 2026-11-19:
+  # la racha va escalada por la volatilidad (M3-1: a los caros les atribuía ±3 %/semana
+  # fantasma) y sin el día exacto los cambios de 1 y 3 días se estiman (M3-2). Fuera de
+  # muestra (ajuste < 1-sep, prueba sep-dic), error a 7 días en €: > 20M 610k → 91k ("no
+  # cambia" 129k), 10-20M 382k → 236k, total 256k → 235k. Mes a mes: 10,55 → 10,36 pp.
+  calibrado_hasta: "2026-12-23"  # último día de los datos con que se calibraron los pesos
   pesos_1d:
-    d1: 0.3766
-    d3: 0.1864
-    d7: 0.0453
-    d1_sube: -0.5634
-    racha: 0.0035
-    volatilidad: -0.6017
-    dist_max: 0.0185
-    dist_min: 0.0
-    constante: 0.0038
+    d1: 0.2259
+    d3: 0.1663
+    d7: 0.0213
+    d1_sube: -0.3733
+    racha: 0.7757
+    volatilidad: -0.7197
+    dist_max: 0.0131
+    dist_min: 0.0001
+    constante: 0.0042
   pesos_7d:
-    d1: 0.8147
-    d3: 0.6183
-    d7: 0.2391
-    d1_sube: -0.6833
-    racha: 0.0458
-    volatilidad: -1.7230
-    dist_max: 0.0689
-    dist_min: -0.0001
-    constante: -0.0043
+    d1: 0.6377
+    d3: 0.6173
+    d7: 0.287
+    d1_sube: -0.3999
+    racha: 1.1829
+    volatilidad: -2.0539
+    dist_max: 0.0509
+    dist_min: 0.0002
+    constante: -0.0012
   # Sorpresa de la jornada: a 0 desde el 2026-11-06. Se calibró junto al M3 anterior (que
   # esperaba un rebote); con la inercia nueva, que ya recoge la subida de después de la
   # jornada, sumarla la contaría dos veces. Pendiente: calibrarla junto a la inercia.

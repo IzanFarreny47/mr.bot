@@ -91,7 +91,10 @@ def predecir(
         sds = [s for s in sds if s is not None]
         sd_pos = sum(sds) / len(sds) if sds else None
     else:
-        media_pos, sd_pos = 0.0, None
+        # Al empezar la temporada aún no hay medias por posición: sin esto todo se
+        # acercaba a 0 (en la J3, 0,65 pts de media frente a 4,1 reales: auditoría
+        # 2026-11-19, M2-7). Se usa una media de liga por defecto.
+        media_pos, sd_pos = cfg["media_sin_datos"], None
 
     factores: list[Factor] = []
     if j.partidos and j.media_partido is not None:
@@ -136,10 +139,14 @@ def predecir(
         f_loc = 1.0 if p.local is None else (f_pos if p.local else 2 - f_pos)
         f_rival = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         mu_k = mu * f_rival * f_loc
+        # La duda o la sanción de esta semana solo cuenta para la próxima (k = 0).
+        p_k = (
+            disp.p_juega
+            if i == 0 or disp.p_juega_despues is None
+            else disp.p_juega_despues
+        )
         jornadas.append(
-            EPJornada(
-                p.jornada_id, p.numero, p.rival_id, p.local, mu_k, disp.p_juega * mu_k
-            )
+            EPJornada(p.jornada_id, p.numero, p.rival_id, p.local, mu_k, p_k * mu_k)
         )
         if i == 0:
             mu_proxima = mu_k

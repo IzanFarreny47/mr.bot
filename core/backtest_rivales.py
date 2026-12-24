@@ -142,11 +142,31 @@ def _nombres_franjas(limites: list[int]) -> list[str]:
     return [*nombres, f"≥ {m(limites[-1])}"]
 
 
-def desde_bd(bd, config: dict, ahora: datetime, modelo: ModeloRivales):
-    """Las ofertas resueltas hasta `ahora` y su calibración."""
-    ofertas = bd.ofertas_cerradas(ahora - timedelta(hours=HORAS_MARGEN))
+def resueltas_desde_bd(bd, ahora: datetime) -> list:
+    """Las ofertas resueltas hasta `ahora` que sirven para calibrar (auditoría
+    2026-11-19, M5-5):
+
+    - Solo las de Mister (`vendedor_id` nulo): las que ponen los managers acaban
+      vendidas a Mister y ningún rival las ha comprado nunca; contarlas como "no
+      compradas" bajaba la probabilidad de puja un 18-27 %.
+    - Hasta la última recogida que fue bien (leyó el feed): con el feed atrasado
+      (equipo apagado, recogida a medias), las ofertas recientes contarían como no
+      compradas. No vale la fecha del último evento: en días sin compras
+      descartaría justo las ofertas que nadie compró."""
+    ultima = bd.ultima_recogida_buena()
+    hasta = min(ahora, ultima) if ultima is not None else ahora
+    ofertas = [
+        o
+        for o in bd.ofertas_cerradas(hasta - timedelta(hours=HORAS_MARGEN))
+        if o["vendedor_id"] is None
+    ]
     compras = bd.compras_desde(
-        min((o["fecha_cierre"] for o in ofertas), default=ahora)
+        min((o["fecha_cierre"] for o in ofertas), default=hasta)
         - timedelta(hours=HORAS_OFERTA)
     )
-    return calibrar(ofertas_resueltas(ofertas, compras, bd.mi_id()), modelo, config)
+    return ofertas_resueltas(ofertas, compras, bd.mi_id())
+
+
+def desde_bd(bd, config: dict, ahora: datetime, modelo: ModeloRivales):
+    """Las ofertas resueltas hasta `ahora` y su calibración."""
+    return calibrar(resueltas_desde_bd(bd, ahora), modelo, config)

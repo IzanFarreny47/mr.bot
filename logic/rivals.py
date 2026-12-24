@@ -25,6 +25,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from statistics import NormalDist
 
 from core.tiempo import dia_madrid
 from logic.features import DatosLiga, DatosMotor, Situacion
@@ -50,13 +51,16 @@ class Subasta:
 
 @dataclass(frozen=True, slots=True)
 class PerfilRival:
-    """Ficha de un rival. `mediana_ratio` y `sigma_log` describen cuánto sobrepaga
-    (lognormal de `precio / valor`) ya suavizados hacia la liga; `necesidades` va de
-    0 (nada especial) a 1; `saldo_flujo` es relativo (ver `_saldo_flujo`)."""
+    """Ficha de un rival. Su puja, si puja, es una mezcla (auditoría 2026-11-19,
+    M5-1): con probabilidad `masa` el precio de salida o unos euros más (en esta liga,
+    más de la mitad de las compras); si no, una lognormal de `precio / salida` de
+    mediana `mediana_ratio` y σ `sigma_log`. Todo suavizado hacia la liga.
+    `necesidades` va de 0 (nada especial) a 1; `saldo_flujo` es relativo (ver
+    `_saldo_flujo`)."""
 
     manager_id: int
     n_compras: int  # subastas observadas con valor (las que informan del sobrepago)
-    mediana_ratio: float
+    mediana_ratio: float  # de la cola (las que no van a la salida)
     sigma_log: float
     compras_por_semana: float
     necesidades: dict[str, float]
@@ -64,6 +68,7 @@ class PerfilRival:
     distancia_puntos: int | None  # sus puntos − los míos; positivo = va por delante
     confianza: float
     factores: tuple[str, ...] = ()
+    masa: float = 0.0  # probabilidad de pujar la salida (o unos euros más)
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +83,7 @@ class ModeloRivales:
     # Desvío (en log) del sobrepago de cada franja de valor respecto al de la liga;
     # vacío si no hay franjas. Posición i = franja i de `rivales.franjas_valor`.
     ajustes_franja: tuple[float, ...] = ()
+    liga_masa: float = 0.0  # parte de las compras de la liga a la salida
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +114,10 @@ def subastas_observadas(
     liga: DatosLiga, valores: list[dict], mi_id: int | None, fecha_corte: datetime
 ) -> list[Subasta]:
     """Compras al mercado de otros managers hasta el corte, con `ratio = precio /
-    valor`, siendo `valor` el del día (Madrid) anterior al del evento o, si falta, el
-    más reciente anterior. Sin valor anterior, la compra se descarta."""
+    salida`: el precio de salida de la oferta vista (los rivales pujan contra él) o,
+    si no se vio, el valor del día (Madrid) anterior al del evento (o el más reciente
+    anterior), que suele coincidir. Sin ninguno, la compra se descarta. `valor` es el
+    del día anterior (elige la franja)."""
     series = _series_valor(valores)
     subastas = []
     for e in liga.eventos:
@@ -124,7 +132,9 @@ def subastas_observadas(
             continue
         fechas, precios = series.get(e["jugador_id"], ([], []))
         i = bisect_right(fechas, dia_madrid(e["fecha"]) - timedelta(days=1)) - 1
-        if i < 0 or precios[i] <= 0:
+        valor = precios[i] if i >= 0 else None
+        salida = e.get("precio_salida") or valor
+        if not salida or salida <= 0:
             continue
         subastas.append(
             Subasta(
@@ -132,8 +142,8 @@ def subastas_observadas(
                 e["jugador_id"],
                 e["fecha"],
                 e["precio"],
-                precios[i],
-                math.log(e["precio"] / precios[i]),
+                valor or salida,
+                math.log(e["precio"] / salida),
             )
         )
     return subastas
@@ -226,14 +236,20 @@ def construir_modelo(
 
     mu_defecto = math.log(1 + config["mercado"]["sobrepago_rival_por_defecto"])
     sigma_defecto = config["mercado"]["dispersion_pujas_rivales"]
-    logs_liga = [s.log_ratio for s in subastas]
+    # Las que van a la salida (o unos euros más) forman la masa; el resto, la cola.
+    en_masa = math.log(1 + cfg["umbral_masa"])
+    cola = [s for s in subastas if s.log_ratio >= en_masa]
+    masa_liga = _proporcion(
+        len(subastas) - len(cola), len(subastas), cfg["masa_previa"], k
+    )
+    logs_liga = [s.log_ratio for s in cola]
     mu_liga, sigma_liga = _suavizar(logs_liga, mu_defecto, sigma_defecto, k)
 
     limites = sorted(cfg["franjas_valor"])
     ajustes: tuple[float, ...] = ()
     if limites:
         franjas: dict[int, list[float]] = defaultdict(list)
-        for s in subastas:
+        for s in cola:
             franjas[bisect_right(limites, s.valor)].append(s.log_ratio)
         ajustes = tuple(
             _suavizar(franjas[i], mu_liga, sigma_liga, k)[0] - mu_liga
@@ -256,12 +272,15 @@ def construir_modelo(
     perfiles = {}
     for m in rivales:
         rid = m["id"]
-        propias = [s.log_ratio for s in subastas if s.comprador_id == rid]
+        suyas = [s.log_ratio for s in subastas if s.comprador_id == rid]
+        propias = [x for x in suyas if x >= en_masa]
         mu, sigma = _suavizar(propias, mu_liga, sigma_liga, k)
+        masa = _proporcion(len(suyas) - len(propias), len(suyas), masa_liga, k)
         puntos = liga.puntos.get(rid)
         perfiles[rid] = PerfilRival(
             manager_id=rid,
-            n_compras=len(propias),
+            n_compras=len(suyas),
+            masa=masa,
             mediana_ratio=math.exp(mu),
             sigma_log=sigma,
             compras_por_semana=actividad[rid],
@@ -270,9 +289,9 @@ def construir_modelo(
             distancia_puntos=puntos - mis_puntos
             if puntos is not None and mis_puntos is not None
             else None,
-            confianza=_confianza(len(propias), k),
+            confianza=_confianza(len(suyas), k),
             factores=_factores_perfil(
-                len(propias), mu - mu_liga, rid in liga.plantillas_rivales
+                len(suyas), mu - mu_liga, rid in liga.plantillas_rivales
             ),
         )
     n = len(subastas)
@@ -285,7 +304,13 @@ def construir_modelo(
         nombres={m["id"]: m["nombre"] for m in rivales},
         actividad_media=actividad_media,
         ajustes_franja=ajustes,
+        liga_masa=masa_liga,
     )
+
+
+def _proporcion(aciertos: int, n: int, previa: float, k: float) -> float:
+    """Proporción suavizada con `k` observaciones ficticias de `previa`."""
+    return (aciertos + k * previa) / (n + k) if n + k > 0 else previa
 
 
 def _factores_perfil(
@@ -306,14 +331,23 @@ def _factores_perfil(
 
 
 def _referencia(oferta: dict) -> float:
-    return oferta.get("valor") or oferta["precio_salida"]
+    """Los rivales pujan contra el precio de salida (antes se usaba el valor de hoy,
+    que en un tercio de las ofertas difiere de la salida: auditoría 2026-11-19,
+    M5-2). La franja de `q_base` sigue eligiéndose con el valor."""
+    return oferta["precio_salida"] or oferta.get("valor")
 
 
 def _ajuste_franja(oferta: dict, modelo: ModeloRivales, config: dict) -> float:
     if not modelo.ajustes_franja:
         return 0.0
     limites = sorted(config["rivales"]["franjas_valor"])
-    return modelo.ajustes_franja[bisect_right(limites, _referencia(oferta))]
+    return modelo.ajustes_franja[bisect_right(limites, _valor_franja(oferta))]
+
+
+def _valor_franja(oferta: dict) -> float:
+    """Con qué se elige la franja de `q_base` y del sobrepago: el valor (como al
+    calibrarlas), o la salida si no se sabe."""
+    return oferta.get("valor") or oferta["precio_salida"]
 
 
 def q_base(config: dict, referencia: float | None) -> float:
@@ -360,7 +394,7 @@ def probabilidades_puja(
     dict). Quien vende el jugador no puja por él."""
     posicion = oferta.get("posicion")
     vendedor = oferta.get("vendedor_id")
-    referencia = _referencia(oferta)
+    referencia = _valor_franja(oferta)
     return {
         rid: probabilidad_puja(perfil, posicion, modelo, config, referencia)
         for rid, perfil in modelo.perfiles.items()
@@ -368,28 +402,57 @@ def probabilidades_puja(
     }
 
 
-def _cdf(x: float, referencia: float, mu: float, sigma: float) -> float:
-    """P(puja ≤ x) para una puja lognormal de mediana `referencia × exp(mu)`."""
-    if x <= 0:
+def _cdf(
+    x: float,
+    salida: float,
+    mu: float,
+    sigma: float,
+    masa: float,
+    margen: float,
+    umbral: float = 0.0,
+) -> float:
+    """P(la puja del rival queda por debajo de `x`, que gana). Mezcla: con `masa`, la
+    salida o unos euros más (se le gana con `x ≥ salida + margen`; un empate a la
+    salida se da por perdido, no se conoce la regla de Mister); si no, una lognormal
+    de `x / salida` de mediana `exp(mu)` truncada en `umbral` (la cola se estima solo
+    con las compras por encima de la salida + `umbral`: nadie de ella pujó menos)."""
+    if x <= salida:
         return 0.0
-    z = math.log(x / referencia) - mu
+    gana_masa = masa if x >= salida + margen else 0.0
+    return gana_masa + (1 - masa) * _cola(math.log(x / salida), mu, sigma, umbral)
+
+
+def _cola(log_ratio: float, mu: float, sigma: float, umbral: float) -> float:
+    """P(cola ≤ ratio) para una lognormal truncada por debajo en `log(1 + umbral)`."""
+    corte = math.log(1 + umbral)
+    if log_ratio <= corte:
+        return 0.0
     if sigma <= 0:
-        return 1.0 if z >= 0 else 0.0
-    return 0.5 * (1 + math.erf(z / (sigma * math.sqrt(2))))
+        return 1.0 if log_ratio >= mu else 0.0
+    normal = NormalDist(mu, sigma)
+    base = normal.cdf(corte)
+    if base >= 1:
+        return 1.0
+    return (normal.cdf(log_ratio) - base) / (1 - base)
 
 
 def _rivales_de_puja(
     oferta: dict, modelo: ModeloRivales, config: dict
-) -> list[tuple[float, float, float]]:
-    """`(q, mu, sigma)` de cada rival que puede pujar (q > 0), con `mu` ya ajustado
-    por la franja de valor."""
+) -> list[tuple[float, float, float, float, float]]:
+    """`(q, mu, sigma, masa, margen)` de cada rival que puede pujar (q > 0), con `mu`
+    ya ajustado por la franja de valor."""
     ajuste = _ajuste_franja(oferta, modelo, config)
     qs = probabilidades_puja(oferta, modelo, config)
+    margen = config["rivales"]["margen_masa"]
+    umbral = config["rivales"]["umbral_masa"]
     return [
         (
             q,
             math.log(modelo.perfiles[rid].mediana_ratio) + ajuste,
             modelo.perfiles[rid].sigma_log,
+            modelo.perfiles[rid].masa,
+            margen,
+            umbral,
         )
         for rid, q in qs.items()
         if q > 0
@@ -398,8 +461,8 @@ def _rivales_de_puja(
 
 def _p_maximo_hasta(x: float, referencia: float, rivales: list) -> float:
     p = 1.0
-    for q, mu, sigma in rivales:
-        p *= 1 - q + q * _cdf(x, referencia, mu, sigma)
+    for q, mu, sigma, masa, margen, umbral in rivales:
+        p *= 1 - q + q * _cdf(x, referencia, mu, sigma, masa, margen, umbral)
     return p
 
 
@@ -427,9 +490,9 @@ def preparar(oferta: dict, modelo: ModeloRivales, config: dict) -> PujasOferta:
 
 def p_ganar(oferta: dict, x: int, modelo: ModeloRivales, config: dict) -> float:
     """`P(gano | puja = x) = Π_i (1 − q_i + q_i × F_i(x))`: cada rival puja con
-    probabilidad `q_i` y, si puja, lo hace según una lognormal de mediana
-    `valor × mediana_ratio_i` y σ `sigma_log_i`. Crece con `x` y queda entre
-    `Π(1 − q_i)` (nadie puja) y 1."""
+    probabilidad `q_i` y, si puja, lo hace según la mezcla de `_cdf` (masa en la
+    salida y cola lognormal). Crece con `x` y queda entre `Π(1 − q_i)` (nadie puja)
+    y 1."""
     return preparar(oferta, modelo, config).p_ganar(x)
 
 
@@ -443,11 +506,12 @@ def pujas_rivales_esperadas(
     distribución del máximo, por bisección. `(0, 0)` si nadie puede pujar."""
     preparada = preparada or preparar(oferta, modelo, config)
     referencia, rivales = preparada.referencia, preparada.rivales
-    nadie = math.prod(1 - q for q, _, _ in rivales)
+    nadie = math.prod(1 - r[0] for r in rivales)
     if not rivales or nadie >= 1:
         return 0, 0
     techo = max(
-        referencia * math.exp(mu + _SIGMAS_COLA * sigma) for _, mu, sigma in rivales
+        referencia * math.exp(mu + _SIGMAS_COLA * sigma)
+        for _, mu, sigma, _, _, _ in rivales
     )
 
     def cuantil(p: float) -> int:
@@ -490,12 +554,25 @@ def rivales_esperados(
 
 
 def sobrepago_tipico(oferta: dict, modelo: ModeloRivales, config: dict) -> float | None:
-    """Fracción sobre el valor que la liga suele pagar por jugadores de esa franja
-    (0,12 = +12 %). None si no hay ninguna subasta observada."""
+    """Lo que la liga suele pagar sobre el precio de salida por jugadores de esa
+    franja (0,12 = +12 %): la mediana de la mezcla. Con más de la mitad de las
+    compras a la salida, 0 (antes daba la media de la cola, un +10 % que no se
+    paga casi nunca: auditoría 2026-11-19). None si no hay ninguna subasta."""
     if modelo.n_subastas == 0:
         return None
+    masa = modelo.liga_masa
+    if masa >= 0.5:
+        return 0.0
     ajuste = _ajuste_franja(oferta, modelo, config)
-    return modelo.liga_mediana * math.exp(ajuste) - 1
+    mu = math.log(modelo.liga_mediana) + ajuste
+    sigma = modelo.liga_sigma
+    if sigma <= 0:
+        return math.exp(mu) - 1
+    # La mediana de la mezcla, con la cola truncada en el umbral de la masa.
+    normal = NormalDist(mu, sigma)
+    base = normal.cdf(math.log(1 + config["rivales"]["umbral_masa"]))
+    t = (0.5 - masa) / (1 - masa)
+    return math.exp(normal.inv_cdf(min(base + t * (1 - base), 1 - 1e-12))) - 1
 
 
 def valor_defensivo(
@@ -537,6 +614,7 @@ def resumen_modelo(modelo: ModeloRivales) -> dict:
         "liga": {
             "mediana_ratio": modelo.liga_mediana,
             "sigma_log": modelo.liga_sigma,
+            "masa": modelo.liga_masa,
             "n_subastas": modelo.n_subastas,
             "confianza": modelo.confianza,
         },
@@ -545,6 +623,7 @@ def resumen_modelo(modelo: ModeloRivales) -> dict:
                 "n_compras": p.n_compras,
                 "mediana_ratio": p.mediana_ratio,
                 "sigma_log": p.sigma_log,
+                "masa": p.masa,
                 "compras_por_semana": p.compras_por_semana,
                 "necesidades": p.necesidades,
                 "saldo_flujo": p.saldo_flujo,

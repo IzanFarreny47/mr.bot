@@ -26,6 +26,7 @@ from logic.valuation import (
     PrecioPunto,
     cambio_esperado,
     ep_marginal,
+    jornadas_que_cuentan,
     mejor_once,
     perdida_ep,
     valor_para_mi,
@@ -196,7 +197,9 @@ def _evaluar(
     config: dict,
 ) -> Venta:
     cfg = config["venta"]
-    val = valor_para_mi(perfil, mi_plantilla, precio, config)
+    val = valor_para_mi(
+        perfil, mi_plantilla, precio, config, jornadas_que_cuentan(features, config)
+    )
     venta = precio_venta_esperado(perfil, precio, config)
     ganancia = venta - val.valor_justo
     señales = _detectar(
@@ -476,7 +479,9 @@ def vender_para(
             resto = [p for p in mis if p.jugador_id not in ids]
             if problemas_plantilla(resto, config, exigir_completo, antes=mis):
                 continue
-            perdida = perdida_ep(mis, ids, config)
+            perdida = perdida_ep(
+                mis, ids, config, jornadas_que_cuentan(features, config)
+            )
             futuro = round(sum(cambio_esperado(p.delta_7d, config) for p in combo))
             orden = tuple(sorted(ids))
             plan = PlanVenta(

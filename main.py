@@ -370,9 +370,10 @@ def texto_rivales(modelo: ModeloRivales) -> str:
     """Una ficha por rival activo: lo que se sabe de cómo puja y cómo está."""
     lineas = [
         f"Rivales ({len(modelo.perfiles)}): {modelo.n_subastas} compras al mercado "
-        f"observadas en la liga · sobreprecio típico "
-        f"{(modelo.liga_mediana - 1) * 100:+.0f} % (± {modelo.liga_sigma * 100:.0f} %) "
-        f"· confianza {modelo.confianza * 100:.0f} %"
+        f"observadas en la liga · {modelo.liga_masa * 100:.0f} % a la salida; el "
+        f"resto, {(modelo.liga_mediana - 1) * 100:+.0f} % "
+        f"(± {modelo.liga_sigma * 100:.0f} %) · "
+        f"confianza {modelo.confianza * 100:.0f} %"
     ]
     for rid, p in sorted(modelo.perfiles.items()):
         nombre = modelo.nombres.get(rid, f"manager {rid}")
@@ -398,8 +399,9 @@ def texto_rivales(modelo: ModeloRivales) -> str:
         lineas += [
             "",
             f"{nombre} (confianza {p.confianza * 100:.0f} %)",
-            f"  Compras en el histórico: {p.n_compras} · sobreprecio típico "
-            f"{(p.mediana_ratio - 1) * 100:+.0f} % (± {p.sigma_log * 100:.0f} %) · "
+            f"  Compras en el histórico: {p.n_compras} · {p.masa * 100:.0f} % a la "
+            f"salida; el resto, {(p.mediana_ratio - 1) * 100:+.0f} % "
+            f"(± {p.sigma_log * 100:.0f} %) · "
             f"actividad {coma(p.compras_por_semana)} compras/semana",
             f"  Necesidades: {necesidades}",
             f"  Saldo por flujo: {saldo}",

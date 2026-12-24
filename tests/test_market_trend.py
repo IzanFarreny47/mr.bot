@@ -146,7 +146,7 @@ def test_variables_valor():
             "d3": -0.05,
             "d7": 0.0,
             "d1_sube": 0.0,
-            "racha": -1.0,  # acotada a 10 días
+            "racha": -1.0 * 0.03,  # acotada a 10 días y escalada por la volatilidad
             "volatilidad": 0.03,
             "dist_max": 0.2,
             "dist_min": 0.2,
@@ -279,3 +279,13 @@ def test_predecir_todos_sin_datos_externos_ayer_no_hay_cambios():
     ayer = contexto([_j()], ultima_jornada_fin=fin, fecha_externa=None)
     r = predecir_todos(hoy, ayer, {}, {1: _disp(0.9)}, {1: _disp(0.1)}, CONFIG)
     assert r[1].pct_1d == 0
+
+
+def test_ninguna_prediccion_baja_del_valor_minimo_de_mister():
+    config = deepcopy(CONFIG)
+    config["tendencia_valor"]["valor_minimo"] = 160_000
+    cae = dict(delta_pct_1d=-0.08, delta_pct_3d=-0.2, delta_pct_7d=-0.3, racha=-6)
+    en_el_minimo = _predecir(_j(valor=160_000, **cae), config=config)
+    assert en_el_minimo.pct_7d >= 0 and en_el_minimo.delta_7d >= 0
+    cerca = _predecir(_j(valor=170_000, **cae), config=config)
+    assert cerca.valor + cerca.delta_7d >= 160_000 - 1

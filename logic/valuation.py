@@ -232,6 +232,17 @@ def _ep_once_con_huecos(perfiles: list[PerfilJugador], k: int, config: dict) -> 
     return mejor
 
 
+def jornadas_que_cuentan(features, config: dict) -> range | None:
+    """Las jornadas del horizonte que cuentan para un jugador que cambia de dueño
+    ahora: todas (None) o, con la jornada en curso, desde la siguiente (antes compras,
+    ventas y ofertas contaban también la que se está jugando: auditoría 2026-11-19,
+    D-2)."""
+    horizonte = config["horizonte_jornadas"]
+    if getattr(features, "jornada_en_curso", False) and horizonte > 1:
+        return range(1, horizonte)
+    return None
+
+
 def ep_horizonte(
     perfil: PerfilJugador, config: dict, ks: Iterable[int] | None = None
 ) -> float:

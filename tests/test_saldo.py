@@ -316,3 +316,25 @@ def test_lo_financiado_sin_ventas_que_lo_cubran_es_urgente():
     (saldo,) = r.recomendaciones
     assert saldo.accion == "cubrir_saldo"
     assert saldo.detalle["urgente"] is True
+
+
+def test_el_saldo_y_la_financiacion_miran_la_misma_jornada():
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from logic.saldo import inicio_que_importa
+
+    ahora = datetime(2026, 12, 20, 12, tzinfo=UTC)
+    siguiente = ahora + timedelta(days=6)
+    en_juego = SimpleNamespace(
+        fecha_corte=ahora,
+        proxima_jornada=SimpleNamespace(inicio=ahora - timedelta(hours=5)),
+        inicios_jornadas=(siguiente,),
+    )
+    assert inicio_que_importa(en_juego) == siguiente
+    antes = SimpleNamespace(
+        fecha_corte=ahora,
+        proxima_jornada=SimpleNamespace(inicio=siguiente),
+        inicios_jornadas=(siguiente,),
+    )
+    assert inicio_que_importa(antes) == siguiente

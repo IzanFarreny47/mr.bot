@@ -406,14 +406,13 @@ def test_tras_una_jornada_se_releen_los_relevantes_aunque_no_cambien_de_puntos(b
     # Acabó una jornada: solo las de los relevantes (no la del tercero).
     pendientes = bd.fichas_pendientes(catalogo, relevantes, T0 + timedelta(hours=1))
     assert set(pendientes) == relevantes
-    # Las que cambiaron de puntos van antes.
+    # Los relevantes van antes que las demás desfasadas (con el tope de fichas por
+    # recogida, si no, se quedaban siempre sin leer).
     subido = dataclasses.replace(catalogo[2], puntos=catalogo[2].puntos + 1)
-    assert (
-        bd.fichas_pendientes(
-            [*catalogo[:2], subido], relevantes, T0 + timedelta(hours=1)
-        )[0]
-        == subido.jugador_id
+    orden = bd.fichas_pendientes(
+        [*catalogo[:2], subido], relevantes, T0 + timedelta(hours=1)
     )
+    assert set(orden[:2]) == relevantes and orden[2] == subido.jugador_id
 
 
 # --- Mercado, clasificación y plantillas --------------------------------------
@@ -631,6 +630,7 @@ def test_eventos_y_resultados_hasta_el_corte(bd):
         "comprador_id": 900001,
         "vendedor_id": None,
         "precio": 1_500_000,
+        "precio_salida": None,  # sin oferta vista con que emparejar
     }
     (res,) = bd.resultados_jornada_hasta(corte)
     assert (res["jornada_id"], res["manager_id"], res["cobro"]) == (1, 900001, 700_000)
