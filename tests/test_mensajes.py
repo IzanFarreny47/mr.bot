@@ -1,6 +1,8 @@
+import dataclasses
+import json
 from copy import deepcopy
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 from core.notifier import trocear
 from logic import mensajes
@@ -8,6 +10,7 @@ from logic.tipos import Factor, Recomendacion
 from tests.builders import (
     CONFIG_CLAUSULAS,
     CONFIG_MOTOR,
+    CORTE,
     con_clausulas,
     con_mercado,
     liga_con_fichable,
@@ -39,7 +42,8 @@ def _lesion(jid, vuelta=None):
 def test_informe_con_secciones_y_la_cifra_delante():
     r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
     texto = mensajes.informe(r, CONFIG)
-    assert texto.startswith("⚽ <b>MISTER · DOM 18/10 · JORNADA 8</b>\n💶 30M ➜ ")
+    assert texto.startswith("⚽ <b>MISTER · DOM 18/10 · JORNADA 8</b>\n💶 Tienes 30M")
+    assert " · tras los fichajes, " in texto
     assert TITULO.format("🛒", "FICHAJES") in texto
     assert "</b> ➜ Fichable <i>DEL</i>" in texto
     assert texto.index("FICHAJES") < texto.index("🧩 <b>ONCE ")
@@ -47,6 +51,65 @@ def test_informe_con_secciones_y_la_cifra_delante():
         texto
     )
     assert all(len(t) <= 4096 for t in trocear(texto))
+
+
+def test_cada_puja_dice_hasta_cuando_y_hasta_cuanto():
+    cierres = (CORTE + timedelta(hours=3), CORTE + timedelta(hours=15))
+    ofertas = [
+        {**oferta_fichable(), "fecha_cierre": cierre, "precio_salida": 1_000_000}
+        for cierre in cierres
+    ]
+    for oferta, texto_cierre in zip(
+        ofertas, ("hoy a las 17:00", "mañana a las 05:00"), strict=True
+    ):
+        r = motor(liga_con_fichable(), con_mercado(oferta))
+        texto = mensajes.informe(r, CONFIG)
+        assert f"⏰ <i>Hasta {texto_cierre}</i>" in texto
+        assert "(máx. " in texto
+        json.dumps(r.inputs)
+        (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+        assert puja.detalle["cierra"] == oferta["fecha_cierre"].isoformat()
+
+
+def test_las_pujas_que_cierran_antes_van_primero():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable()))
+    (puja,) = (x for x in r.recomendaciones if x.tipo == "puja")
+
+    def otra(nombre, horas):
+        cierra = (CORTE + timedelta(hours=horas)).isoformat()
+        detalle = {**puja.detalle, "nombre": nombre, "cierra": cierra}
+        return dataclasses.replace(puja, detalle=detalle)
+
+    varias = (otra("Tarde", 15), otra("Pronto", 3), otra("Pronto2", 3))
+    r = dataclasses.replace(r, recomendaciones=varias)
+    texto = mensajes.informe(r, CONFIG)
+    assert texto.count("⏰") == 2
+    orden = [texto.index(f"➜ {n} ") for n in ("Pronto", "Pronto2", "Tarde")]
+    assert orden == sorted(orden)
+
+
+def test_la_primera_linea_de_un_aviso_dice_que_es_nuevo():
+    r = motor()
+    nuevos = {"saldo": [8, 2], "blindar": [14], "bajas": [[13, "lesion"]]}
+    texto = mensajes.informe(r, CONFIG, "🔔 AVISO", mensajes.novedades(r, nuevos))
+    segunda = texto.split("\n")[1]
+    assert segunda == (
+        "🆕 empezarías en <b>negativo</b> · cláusula de <b>14</b> en riesgo"
+        " · <b>13</b> lesionado"
+    )
+    assert "🆕" not in mensajes.informe(r, CONFIG)
+
+
+def test_los_cambios_antes_de_la_jornada_se_dicen():
+    r = motor()
+    antes = {"once": [1, 2, 3], "capitan": 2, "avisos": {"blindar": [14, 13]}}
+    ahora = {"once": [1, 2, 4], "capitan": 2, "avisos": {"blindar": [13]}}
+    assert mensajes.cambios_prejornada(r, antes, ahora) == [
+        "entra <b>4</b>",
+        "sale <b>3</b>",
+    ]
+    resuelto = {**antes, "avisos": {}}
+    assert mensajes.cambios_prejornada(r, antes, resuelto) == []
 
 
 def test_informe_limita_las_pujas():

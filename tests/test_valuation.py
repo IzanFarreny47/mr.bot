@@ -269,7 +269,7 @@ def test_perdida_ep_es_lo_que_se_pierde_sin_ellos_y_ep_marginal_su_envoltorio():
 def test_la_confianza_del_perfil_es_la_menor_de_m1_y_m2():
     disp = replace(disponibilidad(1), confianza=0.8)
     pts = SimpleNamespace(
-        p20=3.0, ep_jornadas=(SimpleNamespace(ep=4.0),), confianza=0.5
+        p20=3.0, ep_jornadas=(SimpleNamespace(ep=4.0, jugado=False),), confianza=0.5
     )
     valor = SimpleNamespace(valor=5_000_000, delta_7d=0)
     args = (features_jugador(), disp, pts, valor, 5_000_000)

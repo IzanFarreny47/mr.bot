@@ -107,6 +107,7 @@ def _fuerza_calendario(
     rivales = [
         features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         for p in j.proximos[: config["horizonte_jornadas"]]
+        if not p.jugado
     ]
     if not rivales:
         return None

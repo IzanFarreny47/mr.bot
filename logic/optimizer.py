@@ -56,7 +56,10 @@ def valor_inicio_estimado(
 ) -> int:
     """Valor al empezar la jornada con el cambio que prevé M3 para los días que
     faltan (`market_trend.pct_en_dias`). 0 días = el valor actual."""
-    return round(valor * (1 + pct_en_dias(pred_valor, dias_hasta_inicio)))
+    cfg = config.get("tendencia_valor", {})
+    pct = pct_en_dias(pred_valor, dias_hasta_inicio, cfg.get("inercia_larga"))
+    # Nada baja del valor mínimo de Mister (salvo que ya esté por debajo).
+    return max(round(valor * (1 + pct)), min(valor, cfg.get("valor_minimo", 0)))
 
 
 def cambia_multiplicador(valor_hoy: int, valor_inicio: int, config: dict) -> bool:

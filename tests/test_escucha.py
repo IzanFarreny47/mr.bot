@@ -76,6 +76,9 @@ class BdFalsa:
     def ultima_ejecucion(self):
         return self.ejecucion
 
+    def ultima_recogida_buena(self):
+        return self.ejecucion["fin"] if self.ejecucion else None
+
     def liga(self):
         return {"id_community": 1}
 
@@ -357,6 +360,25 @@ def test_el_bucle_sigue_si_falla_telegram_o_un_mensaje(monkeypatch):
     vueltas = iter([False, True])
     e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
     assert "No he podido" in telegram.textos()[-1]
+
+
+def test_sin_red_al_arrancar_no_obedece_botones_viejos():
+    telegram = TelegramFalso([_mensaje("/menu")], pendientes=[_mensaje("viejo")])
+    originales, fallos = telegram.actualizaciones, [ErrorTelegram("sin red")]
+
+    def actualizaciones(desde, espera):
+        if fallos:
+            raise fallos.pop()
+        return originales(desde, espera)
+
+    telegram.actualizaciones = actualizaciones
+    e, _ = _escucha(telegram)
+    atendidos = []
+    e.atender = atendidos.append
+    vueltas = iter([False, False, True])
+    e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
+    assert telegram.pendientes == []  # el viejo, descartado
+    assert [n["message"]["text"] for n in atendidos] == ["/menu"]
 
 
 def test_ajustes_silenciar_y_quitar():

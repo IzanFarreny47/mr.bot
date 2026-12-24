@@ -55,9 +55,15 @@ def _nombre(nombre: str) -> str:
 # --- Informe diario ---------------------------------------------------------------
 
 
-def informe(resultado: ResultadoMotor, config: dict, titulo: str = "⚽ MISTER") -> str:
+def informe(
+    resultado: ResultadoMotor,
+    config: dict,
+    titulo: str = "⚽ MISTER",
+    nuevo: list[str] | None = None,
+) -> str:
     """⚽ El informe del día (HU-01, HU-04) en un solo mensaje. Los de las tareas
-    programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA..."""
+    programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA... `nuevo`: lo
+    que ha cambiado, para no tener que buscarlo en el informe entero."""
     ahora = resultado.fecha_corte.astimezone(MADRID)
     emoji, _, nombre = titulo.partition(" ")
     cabecera = f"{emoji} <b>{nombre} · {_DIAS[ahora.weekday()]} {ahora:%d/%m}"
@@ -65,6 +71,8 @@ def informe(resultado: ResultadoMotor, config: dict, titulo: str = "⚽ MISTER")
     if jornada is not None:
         cabecera += f" · JORNADA {jornada}"
     lineas = [cabecera + "</b>"]
+    if nuevo:
+        lineas.append(f"🆕 {' · '.join(nuevo)}")
     if resultado.precio is None:  # el motor no ha podido recomendar: solo el motivo
         return "\n".join(lineas + [f"• {e(a)}" for a in resultado.alertas])
     lineas += _saldo(resultado)
@@ -118,7 +126,13 @@ def _saldo(resultado: ResultadoMotor) -> list[str]:
         actual = saldo["saldo"]
     if actual is None:
         return []
-    return [f"💶 {corto(actual)} ➜ {corto(saldo['saldo_proyectado'])}"]
+    proyectado = saldo["saldo_proyectado"]
+    if corto(proyectado) == corto(actual):
+        return [f"💶 Tienes {corto(actual)}"]
+    return [
+        f"💶 Tienes {corto(actual)} · tras los fichajes, {corto(proyectado)} "
+        "<i>(sin contar ventas)</i>"
+    ]
 
 
 def _urgente(resultado: ResultadoMotor, config: dict, porques: list[str]) -> list[str]:
@@ -172,7 +186,18 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
     pujas = _de_tipo(resultado, "puja")
     filas = []
     umbral = config["mercado"]["umbral_revalorizacion"]
-    for r in pujas[:maximo]:
+    ahora = resultado.fecha_corte
+    cierres = [cierre_corto(r.detalle.get("cierra"), ahora) for r in pujas[:maximo]]
+    # Las que antes cierran, arriba; dentro de cada cierre, por lo buenas que son.
+    orden = sorted(
+        range(len(cierres)), key=lambda i: (pujas[i].detalle.get("cierra") or "", i)
+    )
+    ultimo = None
+    for i in orden:
+        r, cierre = pujas[i], cierres[i]
+        if cierre is not None and cierre != ultimo:
+            filas.append(f"⏰ <i>Hasta {cierre}</i>")
+            ultimo = cierre
         d = r.detalle
         opcional = " · opcional" if d["clasificacion"] != "clara" else ""
         # Comprar a uno que va a la baja puede tener sentido (puntos, quitárselo a
@@ -180,7 +205,7 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
         baja = d.get("cambio_7d", 0.0) <= -umbral
         filas.append(
             f"<b>{corto(r.importe, exacto=True)}</b> ➜ {_nombre(d['nombre'])} "
-            f"<i>{d['posicion']}</i>{opcional}{' 🔻' if baja else ''}"
+            f"<i>{d['posicion']}</i>{_maximo(r)}{opcional}{' 🔻' if baja else ''}"
         )
         motivo = _motivo(r)
         aviso = f". Ojo: se espera que baje un {pct(-d['cambio_7d'])}" if baja else ""
@@ -203,6 +228,26 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
     for r in _de_tipo(resultado, "mercado"):
         filas.append(f"Hoy no pujes: <i>{e(acortar(r.detalle['motivo']))}</i>")
     return filas
+
+
+def _maximo(r: Recomendacion) -> str:
+    """Hasta dónde merece la pena subir, si es más de lo que se propone."""
+    tope = r.detalle.get("puja_maxima")
+    if not tope or r.importe is None or corto(tope) == corto(r.importe):
+        return ""
+    return f" <i>(máx. {corto(tope)})</i>"
+
+
+def cierre_corto(cierra: str | datetime | None, ahora: datetime) -> str | None:
+    """«hoy a las 17:00», «mañana a las 05:00», «el sáb a las 17:00»."""
+    if cierra is None:
+        return None
+    if isinstance(cierra, str):
+        cierra = datetime.fromisoformat(cierra)
+    local = cierra.astimezone(MADRID)
+    dias = (local.date() - ahora.astimezone(MADRID).date()).days
+    dia = {0: "hoy", 1: "mañana"}.get(dias) or f"el {_DIAS[local.weekday()].lower()}"
+    return f"{dia} a las {local:%H:%M}"
 
 
 def _clausulazos(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
@@ -331,10 +376,68 @@ def avisos(resultado: ResultadoMotor) -> list[Aviso]:
             if saldo
             else None,
         ),
-        Aviso("blindar", firma=blindar or None),
-        Aviso("bajas", firma=bajas or None),
-        Aviso("clausulazos", firma=clausular or None, urgente=False),
+        Aviso("blindar", firma=blindar or None, por_elementos=True),
+        Aviso("bajas", firma=bajas or None, por_elementos=True),
+        Aviso(
+            "clausulazos", firma=clausular or None, urgente=False, por_elementos=True
+        ),
     ]
+
+
+def _quien(resultado: ResultadoMotor, jid: int) -> str:
+    j = resultado.inputs.get("jugadores", {}).get(jid)
+    return f"<b>{_nombre(j['nombre'])}</b>" if j else "un jugador"
+
+
+def novedades(resultado: ResultadoMotor, nuevos: dict[str, Any]) -> list[str]:
+    """Lo que ha hecho saltar un aviso, para su primera línea. `nuevos`: clave del aviso
+    → lo que no estaba la última vez."""
+    lineas = []
+    if nuevos.get("saldo"):
+        lineas.append("empezarías en <b>negativo</b>")
+    for jid in nuevos.get("blindar") or []:
+        lineas.append(f"cláusula de {_quien(resultado, jid)} en riesgo")
+    for jid, estado in nuevos.get("bajas") or []:
+        lineas.append(f"{_quien(resultado, jid)} {_BAJAS.get(estado, 'baja')}")
+    return lineas
+
+
+def cambios_prejornada(
+    resultado: ResultadoMotor, antes: dict, ahora: dict
+) -> list[str]:
+    """Qué ha cambiado desde la prejornada (`core.tareas.firma_prejornada`): quién entra
+    y sale del once, el capitán y lo urgente nuevo. Vacío si solo se resuelve algo."""
+    lineas = []
+    once_antes, once = set(antes.get("once") or []), set(ahora.get("once") or [])
+    entran, salen = sorted(once - once_antes), sorted(once_antes - once)
+    if entran:
+        lineas.append("entra " + ", ".join(_quien(resultado, j) for j in entran))
+    if salen:
+        lineas.append("sale " + ", ".join(_quien(resultado, j) for j in salen))
+    if ahora.get("capitan") and ahora["capitan"] != antes.get("capitan"):
+        lineas.append(f"capitán {_quien(resultado, ahora['capitan'])}")
+    avisos_antes, nuevos = antes.get("avisos") or {}, {}
+    for clave, firma in (ahora.get("avisos") or {}).items():
+        previos = avisos_antes.get(clave) or []
+        if clave == "saldo":
+            nuevos[clave] = firma != previos and firma
+        else:
+            nuevos[clave] = [x for x in firma if x not in previos]
+    return lineas + novedades(resultado, nuevos)
+
+
+def sin_datos(desde: datetime, ultima: datetime | None, error: str) -> str:
+    """Mister lleva horas sin contestar: con qué datos se está decidiendo."""
+    texto = f"Mister no contesta desde {_momento(desde)} ({error})."
+    if ultima is not None:
+        texto += f" Lo último que sé es de {_momento(ultima)}: mira la web antes de"
+        texto += " pujar."
+    return texto + " Sigo intentándolo."
+
+
+def _momento(m: datetime) -> str:
+    local = m.astimezone(MADRID)
+    return f"el {_DIAS[local.weekday()].lower()} {local:%d/%m} a las {local:%H:%M}"
 
 
 def error_bot(orden: str, texto: str, firma: Any = None) -> Aviso:
@@ -717,6 +820,7 @@ def estado_bot(
     liga_ok: bool | None,
     epoca: datetime | None,
     siguiente: datetime | None,
+    datos_de: datetime | None = None,
 ) -> str:
     """ℹ️ Cómo está el bot: última recogida, liga, época y próxima tarea."""
     lineas = ["ℹ️ <b>ESTADO DEL BOT</b>"]
@@ -729,6 +833,8 @@ def estado_bot(
             f"{icono} Última recogida: {e(ultima['tipo'])} del {fin:%d/%m %H:%M} "
             f"({e(ultima['estado'])})"
         )
+        if ultima["estado"] == "error" and datos_de is not None:
+            lineas.append(f"📅 Los datos que usa son del {_momento(datos_de)[3:]}")
     if liga_ok is not None:
         lineas.append(
             "✅ Liga: la de siempre" if liga_ok else "🚨 Liga: la sesión está en otra"

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -44,6 +45,9 @@ class Aviso:
     texto: str = ""
     firma: Any = None
     urgente: bool = True
+    # La firma es una lista de cosas (jugadores en riesgo, bajas): solo es nuevo si
+    # entra alguna; que salga una no hace sonar nada.
+    por_elementos: bool = False
 
 
 def _bloques(texto: str) -> list[str]:
@@ -124,15 +128,39 @@ def en_silencio(momento: datetime, ventana: list[str] | tuple[str, str]) -> bool
     return hora >= inicio or hora < fin
 
 
-def _hash(firma: Any) -> str:
-    texto = json.dumps(firma, sort_keys=True, ensure_ascii=False, default=str)
+def _escrita(firma: Any) -> str:
+    """La firma como se guarda: legible, para poder decir qué ha cambiado."""
+    return json.dumps(firma, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _hash(texto: str) -> str:
+    """Como se guardaban las firmas hasta diciembre de 2026."""
     return hashlib.sha256(texto.encode("utf-8")).hexdigest()
+
+
+def anterior(bd: BaseDatos, clave: str) -> Any:
+    """La firma del último aviso de esa clave, o None si no hay (o es de las antiguas,
+    que no se pueden leer)."""
+    texto = bd.firma_aviso(clave)
+    if texto is None or re.fullmatch(r"[0-9a-f]{64}", texto):
+        return None
+    try:
+        return json.loads(texto)
+    except ValueError:
+        return None
+
+
+def elementos_nuevos(bd: BaseDatos, aviso: Aviso) -> list:
+    """De un aviso `por_elementos`, los que no estaban la última vez."""
+    antes = anterior(bd, aviso.clave) or []
+    ahora = json.loads(_escrita(aviso.firma)) or []
+    return [x for x in ahora if x not in antes]
 
 
 def dar_por_avisado(bd: BaseDatos, aviso: Aviso, momento: datetime) -> None:
     """Anota `aviso` como enviado sin mandarlo (sin un Notifier: p. ej. desde una
     orden que no tiene Telegram)."""
-    bd.guardar_aviso(aviso.clave, _hash(aviso.firma), momento)
+    bd.guardar_aviso(aviso.clave, _escrita(aviso.firma), momento)
 
 
 class Notifier:
@@ -206,9 +234,12 @@ class Notifier:
     @staticmethod
     def es_nuevo(bd: BaseDatos, aviso: Aviso) -> bool:
         """Si la situación del aviso se da y no se ha avisado ya de ella."""
-        return aviso.firma is not None and bd.firma_aviso(aviso.clave) != _hash(
-            aviso.firma
-        )
+        if aviso.firma is None:
+            return False
+        guardada, ahora = bd.firma_aviso(aviso.clave), _escrita(aviso.firma)
+        if guardada in (ahora, _hash(ahora)):
+            return False
+        return not aviso.por_elementos or bool(elementos_nuevos(bd, aviso))
 
     def silenciado(self) -> bool:
         """Silenciado desde ⚙️ Ajustes: todo llega, pero sin sonido (también lo
@@ -222,7 +253,7 @@ class Notifier:
         if aviso.firma is None:
             bd.borrar_aviso(aviso.clave)
         else:
-            bd.guardar_aviso(aviso.clave, _hash(aviso.firma), self._ahora())
+            bd.guardar_aviso(aviso.clave, _escrita(aviso.firma), self._ahora())
 
     def _post(self, texto: str, sin_sonido: bool) -> None:
         self.llamar(

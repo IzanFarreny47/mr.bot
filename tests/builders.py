@@ -52,6 +52,7 @@ CONFIG = {
         "suavizado_rival": 20,
         "estadisticas": ["keyPass", "saves"],
     },
+    "disponibilidad": {"minutos_titular": 82, "minutos_suplente": 22},
 }
 
 # Jugador 1: jornada → (puntos, titular, lesionado); None = su equipo jugó y él no.
@@ -153,6 +154,8 @@ CONFIG_MODELOS = {
         "prejornada_tras_mercado_min": 15,
         "prejornada_horas_antes": 2,
         "reintento_error_min": 15,
+        "aviso_sin_datos_h": 6,
+        "aviso_sin_datos_cerca_h": 2,
         "reintento_contrato_min": 60,
         "reintento_liga_min": 15,
         "copia_diaria": "03:00",

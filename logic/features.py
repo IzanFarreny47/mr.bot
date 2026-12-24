@@ -36,6 +36,8 @@ class DatosMotor:
     - valores: jugador_id, fecha (date), valor
     - estados: jugador_id, fuente, fecha (date), estado, probabilidad, vuelta
     - alineaciones: jugador_id, fuente, fecha (date), rol, probabilidad
+    - adelantados: (jornada_id, equipo_id) que ya han jugado su partido de una jornada
+      sin acabar
     """
 
     jugadores: list[dict] = field(default_factory=list)
@@ -46,6 +48,7 @@ class DatosMotor:
     valores: list[dict] = field(default_factory=list)
     estados: list[dict] = field(default_factory=list)
     alineaciones: list[dict] = field(default_factory=list)
+    adelantados: set[tuple[int, int]] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,6 +58,7 @@ class PartidoFuturo:
     rival_id: int
     local: bool | None  # None si aún no se sabe quién juega en casa
     inicio: datetime | None
+    jugado: bool = False  # se adelantó y ya se jugó: no puede dar más puntos
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +168,7 @@ def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
     """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
+    efectivas = fechas_efectivas(jornadas)
     return DatosMotor(
         jugadores=bd.jugadores_activos(),
         jornadas=jornadas,
@@ -176,6 +181,15 @@ def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
         alineaciones=bd.alineaciones_externas_en(
             fecha_corte, proxima["numero"] if proxima is not None else None
         ),
+        # Los de la jornada en curso no: solo lo que se jugó antes de que empezara (la
+        # 23, adelantada a diciembre para cuatro equipos, es del 7 de febrero).
+        adelantados={
+            (jornada_id, equipo_id)
+            for (jornada_id, equipo_id), visto in bd.partidos_jugados_antes(
+                fecha_corte
+            ).items()
+            if (inicio := efectivas[jornada_id][0]) is not None and visto < inicio
+        },
     )
 
 
@@ -475,18 +489,28 @@ def _rendimiento(
     }
 
 
-def _minutos(filas: list[dict], stats: list[dict], ventana: int) -> dict[str, object]:
+def _minutos(
+    filas: list[dict], stats: list[dict], ventana: int, cfg: dict
+) -> dict[str, object]:
     """Minutos medios de las últimas jornadas del equipo: no jugar = 0; si jugó pero
-    no hay estadística (aún sin bajar), esa jornada se omite en vez de contar 0."""
+    no hay estadística (sin bajar), los típicos de un titular o de un suplente. Antes
+    esa jornada se omitía y quien jugaba siempre parecía jugar poco: solo quedaban los
+    ceros (2026-12-24). Sin ninguna estadística no se dice nada:
+    sería repetir las titularidades."""
     por_jornada = {e["jornada_id"]: e["minutos"] for e in stats}
+    ultimas = filas[-ventana:]
+    if not any(f["jornada_id"] in por_jornada for f in ultimas):
+        return {}
     minutos = []
-    for f in filas[-ventana:]:
+    for f in ultimas:
         if not f["jugo"]:
             minutos.append(0)
         elif f["jornada_id"] in por_jornada:
             minutos.append(por_jornada[f["jornada_id"]] or 0)
-    if not minutos:
-        return {}
+        else:
+            minutos.append(
+                cfg["minutos_titular"] if f["titular"] else cfg["minutos_suplente"]
+            )
     media = statistics.fmean(minutos)
     return {"minutos_media_ult": media, "pct_minutos_ult": media / _MINUTOS_PARTIDO}
 
@@ -611,11 +635,43 @@ def _primero_por_jugador(filas: list[dict]) -> dict[int, dict]:
     return elegidas
 
 
+def completar_locales(calendario: list[dict], estadisticas: list[dict]) -> list[dict]:
+    """El calendario con quién juega en casa en la segunda vuelta, que Mister aún no
+    dice: al revés que en la ida, si se sabe por el calendario o por las estadísticas de
+    alguien que la jugó."""
+    equipos = {(c["jornada_id"], c["rival_id"]): c["equipo_id"] for c in calendario}
+    en_casa: dict[tuple[int, int], tuple[int, bool]] = {}
+    for c in calendario:
+        if c["local"] is not None:
+            clave = (c["equipo_id"], c["rival_id"])
+            en_casa[clave] = (c["jornada_id"], bool(c["local"]))
+    for e in estadisticas:
+        equipo = equipos.get((e["jornada_id"], e["rival_id"]))
+        if equipo is not None and e.get("local") is not None:
+            clave = (equipo, e["rival_id"])
+            en_casa.setdefault(clave, (e["jornada_id"], bool(e["local"])))
+            contraria = (e["rival_id"], equipo)
+            en_casa.setdefault(contraria, (e["jornada_id"], not e["local"]))
+    completo = []
+    for c in calendario:
+        ida = en_casa.get((c["equipo_id"], c["rival_id"]))
+        if c["local"] is None and ida is not None:
+            # La misma jornada (la ida ya jugada, sin local en el calendario) o la otra.
+            local = ida[1] if ida[0] == c["jornada_id"] else not ida[1]
+            c = {**c, "local": local}
+        completo.append(c)
+    return completo
+
+
 def _proximos(
     calendario: list[dict],
     futuras: dict[int, dict],
     horizonte: int,
+    adelantados: set[tuple[int, int]] = frozenset(),
 ) -> dict[int, tuple[PartidoFuturo, ...]]:
+    """Los próximos partidos de cada equipo, uno por jornada. El que ya se jugó se
+    deja en su sitio, marcado: si se quitara, los siguientes pasarían a la jornada
+    anterior y se compararían con los de otra."""
     por_equipo: dict[int, list[PartidoFuturo]] = defaultdict(list)
     # Por número de jornada (el orden en que se juegan), no por id.
     ordenado = sorted(
@@ -636,6 +692,7 @@ def _proximos(
                     rival_id=c["rival_id"],
                     local=c["local"],
                     inicio=c["inicio"],
+                    jugado=(c["jornada_id"], c["equipo_id"]) in adelantados,
                 )
             )
     return {e: tuple(p[:horizonte]) for e, p in por_equipo.items()}
@@ -698,7 +755,12 @@ def calcular_features(
             for jid, j in futuras.items()
             if j["numero"] is None or j["numero"] >= proxima["numero"]
         }
-    proximos = _proximos(datos.calendario, futuras, config["horizonte_jornadas"])
+    proximos = _proximos(
+        completar_locales(datos.calendario, estadisticas),
+        futuras,
+        config["horizonte_jornadas"],
+        datos.adelantados,
+    )
 
     ultima_terminada = sorted(terminadas)
 
@@ -713,7 +775,7 @@ def calcular_features(
         serie = [(v["fecha"], v["valor"]) for v in valores_de.get(jid, [])]
         variables: dict[str, object] = {}
         variables |= _rendimiento(filas, config["ewma_alpha"], ventanas)
-        variables |= _minutos(filas, stats, ventana)
+        variables |= _minutos(filas, stats, ventana, config["disponibilidad"])
         variables |= _estadisticas(stats, cfg["estadisticas"], ventana)
         variables |= _valor(serie, cfg["dias_volatilidad"])
         variables |= _externos(estado_de.get(jid), alineacion_de.get(jid))

@@ -36,6 +36,7 @@ from typing import Any
 from dotenv import dotenv_values, load_dotenv
 
 from core.api_client import MisterClient, MisterError, TokenCaducado
+from core.candado import candado
 from core.config import cargar_config
 from core.database import BaseDatos
 from core.epocas import avisar_epoca, deshacer_epoca
@@ -52,7 +53,6 @@ from core.tareas import (
     ORDEN_LIGA,
     Entorno,
     Reintentar,
-    candado,
     cargar_reintentos,
     ejecutar,
     enviar_telegram,
@@ -62,7 +62,6 @@ from core.tareas import (
     recoger_a_mano,
     recomendar,
     servicio,
-    soltar_candado,
 )
 from core.tareas import avisar_error as _avisar_error
 from core.tiempo import MADRID, dia_madrid
@@ -885,14 +884,12 @@ def _escuchar() -> int:
         proponer=proponer,
     )
     logging.getLogger(__name__).info("Menú de Telegram: escuchando")
-    # systemd lo para con SIGTERM: como Ctrl+C, para poder soltar el candado.
+    # systemd lo para con SIGTERM: como Ctrl+C, para salir sin una traza.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         escucha.bucle()
     except KeyboardInterrupt:
         pass
-    finally:
-        soltar_candado(candado_ruta)
     return 0
 
 

@@ -186,7 +186,7 @@ class MisterClient:
                     timeout=self._timeout,
                     allow_redirects=False,
                 )
-            except (requests.Timeout, requests.ConnectionError) as e:
+            except requests.RequestException as e:  # también una respuesta cortada
                 fallo = type(e).__name__
             else:
                 codigo = r.status_code

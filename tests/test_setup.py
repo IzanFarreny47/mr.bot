@@ -1,3 +1,4 @@
+import os
 import shutil
 from pathlib import Path
 
@@ -60,6 +61,8 @@ def test_todo_enter_escribe_secretos_y_solo_diferencias(raiz):
     consola = Consola()
     assert ejecutar(raiz, consola, activos=5) == 0
     env = leer_env((raiz / ".env").read_text(encoding="utf-8"))
+    if os.name == "posix":  # lleva los tokens: solo para su dueño
+        assert (raiz / ".env").stat().st_mode & 0o777 == 0o600
     assert env["MISTER_REFRESH_TOKEN"] == TOKEN_MISTER
     assert env["TELEGRAM_BOT_TOKEN"] == TOKEN_TG
     assert env["TELEGRAM_CHAT_ID"] == "777"

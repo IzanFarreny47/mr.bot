@@ -402,17 +402,22 @@ def test_tras_una_jornada_se_releen_los_relevantes_aunque_no_cambien_de_puntos(b
         )
     relevantes = {catalogo[0].jugador_id, catalogo[1].jugador_id}
     # Sin jornada acabada después de leerlas, nada.
-    assert bd.fichas_pendientes(catalogo, relevantes, T0 - timedelta(hours=1)) == []
+    assert bd.fichas_pendientes(catalogo, [relevantes], T0 - timedelta(hours=1)) == []
     # Acabó una jornada: solo las de los relevantes (no la del tercero).
-    pendientes = bd.fichas_pendientes(catalogo, relevantes, T0 + timedelta(hours=1))
+    pendientes = bd.fichas_pendientes(catalogo, [relevantes], T0 + timedelta(hours=1))
     assert set(pendientes) == relevantes
     # Los relevantes van antes que las demás desfasadas (con el tope de fichas por
     # recogida, si no, se quedaban siempre sin leer).
     subido = dataclasses.replace(catalogo[2], puntos=catalogo[2].puntos + 1)
     orden = bd.fichas_pendientes(
-        [*catalogo[:2], subido], relevantes, T0 + timedelta(hours=1)
+        [*catalogo[:2], subido], [relevantes], T0 + timedelta(hours=1)
     )
     assert set(orden[:2]) == relevantes and orden[2] == subido.jugador_id
+    # Y entre ellos, primero el primer grupo (los míos), aunque se leyera después.
+    a, b = catalogo[1].jugador_id, catalogo[0].jugador_id
+    for grupos in ([{a}, {b}], [{a}, {a, b}]):
+        orden = bd.fichas_pendientes(catalogo, grupos, T0 + timedelta(hours=1))
+        assert orden[:2] == [a, b]
 
 
 # --- Mercado, clasificación y plantillas --------------------------------------

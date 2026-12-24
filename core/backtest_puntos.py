@@ -262,7 +262,10 @@ def _ajustar_previa(casos: list[Caso]) -> dict[str, float] | None:
         return None
     X = np.array(
         [
-            [math.log(c.jugador.valor / 1e6)]
+            [
+                math.log(c.jugador.valor / 1e6),
+                expected_points.millones_caros(c.jugador.valor / 1e6),
+            ]
             + [c.jugador.posicion == p for p in _POSICIONES]
             + [1.0]
             for c in casos
@@ -272,7 +275,8 @@ def _ajustar_previa(casos: list[Caso]) -> dict[str, float] | None:
     y = np.array([c.puntos for c in casos], dtype=float)
     freno = np.diag([_L2_PUNTOS] * (X.shape[1] - 1) + [1e-6])
     b = np.linalg.solve(X.T @ X + freno, X.T @ y)
-    return dict(zip(("log_valor", *_POSICIONES, "constante"), b.tolist(), strict=True))
+    claves = ("log_valor", "millon_caro", *_POSICIONES, "constante")
+    return dict(zip(claves, b.tolist(), strict=True))
 
 
 def ajustar(casos: list[Caso]) -> dict | None:

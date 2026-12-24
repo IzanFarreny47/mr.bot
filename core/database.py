@@ -1291,19 +1291,20 @@ class BaseDatos:
     def fichas_pendientes(
         self,
         catalogo: Iterable[JugadorCatalogo],
-        relevantes: Iterable[int] = (),
+        relevantes: Iterable[Iterable[int]] = (),
         jornada_acabada: datetime | None = None,
     ) -> list[int]:
         """Ids del catálogo cuya ficha falta (nunca leída) o está desfasada (su total
-        de puntos ha cambiado), y los `relevantes` (los míos, los de los rivales y los
-        del mercado) leídos antes del fin de la última jornada acabada
-        (`jornada_acabada`): quien no juega no cambia de puntos y su ficha no se
-        relee, así que no quedaría que su equipo jugó y él no.
+        de puntos ha cambiado), y los `relevantes` (grupos por orden de importancia: los
+        míos, los del mercado y los de los rivales) leídos antes del fin de la última
+        jornada acabada (`jornada_acabada`): quien no juega no cambia de puntos y su
+        ficha no se relee, así que no quedaría que su equipo jugó y él no.
 
         Orden: las nunca leídas, después las de los relevantes (desfasadas o tras la
-        jornada) y al final las demás desfasadas; dentro de cada grupo, las más
-        antiguas primero. Antes los relevantes iban al final y, con 40 fichas por
-        recogida, a un día de la jornada a 85 de 125 les faltaba la anterior
+        jornada), grupo a grupo, y al final las demás desfasadas; dentro de cada grupo,
+        las más antiguas primero. Con los tres grupos juntos, a una semana de la jornada
+        17 aún faltaban 8 de mis 18. Antes los relevantes iban al final y, con 40 fichas
+        por recogida, a un día de la jornada a 85 de 125 les faltaba la anterior
         (auditoría 2026-11-19, M1-2)."""
         guardadas = {
             f["id"]: (f["puntos_ficha"], f["ficha_leida_en"])
@@ -1311,22 +1312,25 @@ class BaseDatos:
                 "SELECT id, puntos_ficha, ficha_leida_en FROM jugadores"
             )
         }
-        relevantes = set(relevantes)
+        grupo_de: dict[int, int] = {}
+        for n, grupo in enumerate(relevantes):
+            for jid in grupo:
+                grupo_de.setdefault(jid, n)
         limite = _iso(jornada_acabada) if jornada_acabada is not None else None
         nunca, de_relevantes, desfasadas = [], [], []
         for j in catalogo:
             puntos, leida = guardadas.get(j.jugador_id, (None, None))
             if leida is None:
                 nunca.append(j.jugador_id)
-            elif j.jugador_id in relevantes and (
+            elif j.jugador_id in grupo_de and (
                 puntos != j.puntos or (limite is not None and leida < limite)
             ):
-                de_relevantes.append((leida, j.jugador_id))
+                de_relevantes.append((grupo_de[j.jugador_id], leida, j.jugador_id))
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
         return (
             nunca
-            + [i for _, i in sorted(de_relevantes)]
+            + [i for *_, i in sorted(de_relevantes)]
             + [i for _, i in sorted(desfasadas)]
         )
 
@@ -1570,6 +1574,34 @@ class BaseDatos:
             }
             for f in filas
         ]
+
+    def partidos_jugados_antes(
+        self, fecha_corte: datetime
+    ) -> dict[tuple[int, int], datetime]:
+        """(jornada_id, equipo_id) → cuándo se supo que había jugado su partido, de las
+        jornadas sin acabar a `fecha_corte`: alguien de uno de los dos equipos ya tiene
+        puntos en ella."""
+        ts = _iso(fecha_corte)
+        filas = self._con.execute(
+            "SELECT c.jornada_id, c.equipo_id, c.rival_id, "
+            # `leido_en` se pisa al releer la ficha; `visto_en` no, pero es posterior.
+            "MIN(MIN(p.leido_en, COALESCE(p.visto_en, p.leido_en))) AS visto "
+            "FROM calendario c "
+            "JOIN jornadas j ON j.jornada_id = c.jornada_id "
+            "JOIN puntos_jornada p ON p.jornada_id = c.jornada_id "
+            "AND p.rival_id = c.rival_id "
+            "WHERE j.fin > ? AND p.puntos <> 0 AND p.leido_en >= j.inicio "
+            "AND COALESCE(p.visto_en, p.leido_en) <= ? "
+            "GROUP BY c.jornada_id, c.equipo_id, c.rival_id",
+            (ts, ts),
+        )
+        jugados: dict[tuple[int, int], datetime] = {}
+        for f in filas:
+            visto = datetime.fromisoformat(f["visto"])
+            for equipo in (f["equipo_id"], f["rival_id"]):
+                clave = (f["jornada_id"], equipo)
+                jugados[clave] = min(visto, jugados.get(clave, visto))
+        return jugados
 
     def estadisticas_hasta(self, fecha_corte: datetime) -> list[dict]:
         """`estadisticas_jornada` de las jornadas terminadas, sin las marcadas como
@@ -1937,12 +1969,20 @@ class BaseDatos:
 
     def resultados_jornada_hasta(self, fecha_corte: datetime) -> list[dict]:
         """Resultado de cada manager en las jornadas terminadas (`fin` <= corte):
-        `cobro` es el dinero que recibió al acabar la jornada."""
+        `cobro` es el dinero que recibió al acabar la jornada. Una jornada con un
+        partido suelto se paga cuando se juega su primera parte, no semanas después:
+        cuenta desde unos días tras su inicio (los cobros de la 23, jugada
+        a medias en diciembre, no existían hasta febrero)."""
+        fin = (
+            "CASE WHEN julianday(j.fin) - julianday(j.inicio) > 6 "
+            "THEN strftime('%Y-%m-%dT%H:%M:%S+00:00', j.inicio, '+4 days') "
+            "ELSE j.fin END"
+        )
         filas = self._con.execute(
-            "SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, j.fin "
+            f"SELECT r.jornada_id, r.manager_id, r.puntos, r.cobro, {fin} AS fin "
             "FROM resultados_jornada r "
             "JOIN jornadas j ON j.jornada_id = r.jornada_id "
-            "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            f"WHERE j.fin IS NOT NULL AND {fin} <= ? "
             "ORDER BY r.jornada_id, r.manager_id",
             (_iso(fecha_corte),),
         )
@@ -1994,6 +2034,13 @@ class BaseDatos:
             "SELECT firma FROM avisos_enviados WHERE clave = ?", (clave,)
         ).fetchone()
         return fila["firma"] if fila else None
+
+    def aviso_desde(self, clave: str) -> datetime | None:
+        """Cuándo se anotó el aviso de esa clave."""
+        fila = self._con.execute(
+            "SELECT enviado_en FROM avisos_enviados WHERE clave = ?", (clave,)
+        ).fetchone()
+        return datetime.fromisoformat(fila["enviado_en"]) if fila else None
 
     def guardar_aviso(self, clave: str, firma: str, enviado_en: datetime) -> None:
         with self._con:

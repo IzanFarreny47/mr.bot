@@ -276,8 +276,21 @@ def _momento(
     return distancia, precio_punto(config, jornada.numero, distancia), dias
 
 
+def _dias_despues(situacion: Situacion, fecha_corte: datetime) -> tuple[int, ...]:
+    """Días hasta el inicio de cada jornada posterior a la próxima."""
+    proxima = situacion.proxima_jornada
+    if proxima is None or proxima.inicio is None:
+        return ()
+    hoy = dia_madrid(fecha_corte)
+    return tuple(
+        (dia_madrid(i) - hoy).days
+        for i in situacion.inicios_jornadas
+        if i > proxima.inicio
+    )
+
+
 def _constructor_perfiles(
-    modelos: _Modelos, dias: int, config: dict
+    modelos: _Modelos, dias: int, config: dict, dias_despues: tuple[int, ...] = ()
 ) -> Callable[[int], PerfilJugador | None]:
     """Función `jugador_id → perfil` (None si no está en el catálogo) para cualquier
     jugador: mío, del mercado o de un rival. Cada perfil se calcula una vez."""
@@ -294,6 +307,10 @@ def _constructor_perfiles(
                 modelos.puntos[jid],
                 valor,
                 valor_inicio_estimado(valor.valor, valor, dias, config),
+                tuple(
+                    valor_inicio_estimado(valor.valor, valor, d, config)
+                    for d in dias_despues
+                ),
             )
         return cache[jid]
 
@@ -332,6 +349,8 @@ def _perfiles(
             )
         if not j.proximos:
             alertas.append(f"{j.nombre} no tiene partido en la próxima jornada")
+        elif j.proximos[0].jugado:
+            alertas.append(f"{j.nombre} ya jugó su partido de la próxima jornada")
     if modelos.features.fecha_datos_externos is None:
         alertas.append(
             "Sin datos de lesiones ni alineaciones probables: la confianza es menor"
@@ -451,7 +470,9 @@ def valorar_mercado(
         return None
     modelos = _predecir(datos, None, config, fecha_corte)
     _, precio, dias = _momento(situacion, config, fecha_corte)
-    perfil = _constructor_perfiles(modelos, dias, config)
+    perfil = _constructor_perfiles(
+        modelos, dias, config, _dias_despues(situacion, fecha_corte)
+    )
     mios = [p for jid in situacion.mis_jugadores if (p := perfil(jid)) is not None]
     mercado, _ = _perfiles_ajenos(situacion, perfil)
     rivales = construir_modelo(datos, situacion, config, fecha_corte)
@@ -506,7 +527,9 @@ def _ejecutar_motor(
     modelos = _predecir(datos, datos_ayer, config, fecha_corte)
     hoy = modelos.features
     distancia, precio, dias = _momento(situacion, config, fecha_corte)
-    perfil = _constructor_perfiles(modelos, dias, config)
+    perfil = _constructor_perfiles(
+        modelos, dias, config, _dias_despues(situacion, fecha_corte)
+    )
     perfiles, nombres, senales, alertas = _perfiles(situacion, modelos, perfil)
 
     inputs = _inputs(fecha_corte, situacion, precio, distancia, perfiles, nombres, hoy)

@@ -30,10 +30,8 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -41,11 +39,12 @@ from typing import Any
 
 from core import copias, epocas, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
+from core.candado import candado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_onces, evaluar_recomendaciones
 from core.latido import latir
 from core.liga import LigaDistinta
-from core.notifier import Aviso, ErrorTelegram, Notifier
+from core.notifier import Aviso, ErrorTelegram, Notifier, anterior, elementos_nuevos
 from core.recogida import ResumenRecogida, recoger, recoger_valores
 from core.scheduler import Tarea
 from core.simulacion import simular
@@ -53,7 +52,7 @@ from core.tiempo import dia_madrid
 from logic import mensajes
 from logic.evaluacion import resumen as resumen_evaluacion
 from logic.evaluacion_once import resumen_onces
-from logic.features import cargar_datos, cargar_situacion
+from logic.features import cargar_datos, cargar_situacion, fechas_efectivas
 from logic.recommender import ResultadoMotor, ejecutar_motor
 from logic.simulacion import ResumenSimulacion, resumir
 
@@ -66,12 +65,12 @@ MENSAJE_TOKEN_CADUCADO = (
 # Clave de los avisos de error de Mister (token caducado, API cambiada): uno para
 # todas las tareas, no uno por tipo.
 ORDEN_MISTER = "mister"
+ORDEN_CAIDO = "mister sin contestar"  # horas sin poder leer nada
+_FALLO_DESDE = "fallo:mister"  # desde cuándo falla (en `avisos_enviados`)
 ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
 ORDEN_SUBIDA = "copia fuera del equipo"
 SIN_MISTER = {"semanal", "copia"}  # tareas que no piden nada a Mister
-# El candado solo se tiene mientras dura una vuelta (pocos minutos): uno más viejo es
-# de un proceso que murió (corte de luz, apagado a mitad).
-_CANDADO_CADUCA = timedelta(minutes=30)
+_CON_INFORME = {"informe", "prejornada", "prejornada_cambios"}  # mandan el informe
 # Si una vuelta del servicio falla fuera de las tareas (config, BD), se espera esto.
 _ESPERA_TRAS_FALLO_S = 15 * 60
 
@@ -118,14 +117,16 @@ def enviar_telegram(
     *,
     titulo: str = "⚽ MISTER",
     urgente: bool = False,
+    nuevo: list[str] | None = None,
 ) -> None:
     """El informe en un solo mensaje, que ya incluye los avisos: suena (aunque sea de
     noche) si trae alguno urgente nuevo (o si `urgente`), y los deja anotados para no
-    repetirlos."""
+    repetirlos. `nuevo`: lo que ha cambiado, en la primera línea."""
     avisos = mensajes.avisos(resultado)
     urgente = urgente or any(a.urgente and notifier.es_nuevo(bd, a) for a in avisos)
     try:
-        notifier.enviar(mensajes.informe(resultado, config, titulo), urgente=urgente)
+        texto = mensajes.informe(resultado, config, titulo, nuevo)
+        notifier.enviar(texto, urgente=urgente)
     except ErrorTelegram as e:
         if not e.enviados:
             raise
@@ -224,7 +225,7 @@ def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
             minutos = -(-falta.total_seconds() // 60)
             que = "La última recogida ha fallado" if fallida else "Acabo de recoger"
             return f"⏳ {que}: vuelve a pedirlo en {minutos:.0f} min"
-    with candado(ruta_candado, e.ahora) as mio:
+    with candado(ruta_candado) as mio:
         if not mio:
             return "⏳ El bot está haciendo sus tareas: prueba en unos minutos"
         try:
@@ -290,10 +291,32 @@ def _vigilar(tarea: Tarea, e: Entorno) -> str:
     avisos = mensajes.avisos(resultado)
     if not any(a.urgente and e.notifier.es_nuevo(e.bd, a) for a in avisos):
         # Lo resuelto se olvida (si vuelve, es nuevo); lo nuevo no urgente, al informe.
-        anotar(e.notifier, e.bd, [a for a in avisos if a.firma is None])
+        # De una lista que solo ha menguado se guarda la de ahora, sin decir nada.
+        anotar(
+            e.notifier,
+            e.bd,
+            [
+                a
+                for a in avisos
+                if a.firma is None
+                or (a.por_elementos and not e.notifier.es_nuevo(e.bd, a))
+            ],
+        )
         return "sin_novedad"
     guardar_recomendaciones(e.bd, resultado)
-    enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo="🔔 AVISO")
+    nuevos = {
+        a.clave: elementos_nuevos(e.bd, a) if a.por_elementos else a.firma
+        for a in avisos
+        if a.urgente and e.notifier.es_nuevo(e.bd, a)
+    }
+    enviar_telegram(
+        resultado,
+        e.config,
+        e.bd,
+        e.notifier,
+        titulo="🔔 AVISO",
+        nuevo=mensajes.novedades(resultado, nuevos),
+    )
     return "enviado"
 
 
@@ -314,6 +337,12 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
     aviso = Aviso(f"prejornada:{tarea.jornada_id}", firma=firma_prejornada(resultado))
     if not e.notifier.es_nuevo(e.bd, aviso):
         return "sin_cambios"
+    antes = anterior(e.bd, aviso.clave)
+    nuevo = None
+    if antes is not None:
+        nuevo = mensajes.cambios_prejornada(resultado, antes, aviso.firma)
+        if not nuevo:  # solo se ha resuelto algo: no merece otro mensaje
+            return "sin_cambios"
     guardar_recomendaciones(e.bd, resultado)
     enviar_telegram(
         resultado,
@@ -322,6 +351,7 @@ def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
         e.notifier,
         titulo="🔄 CAMBIOS ANTES DE LA JORNADA",
         urgente=True,
+        nuevo=nuevo,
     )
     e.notifier.anotar(e.bd, aviso)
     return "enviado"
@@ -415,9 +445,10 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
         estado = _TAREAS[tarea.tipo](tarea, e)
     except TokenCaducado:
         # Hasta que el usuario copie otro token no hay nada que hacer: se avisa una
-        # vez (el aviso no se repite) y se sigue intentando por si ya lo ha cambiado.
+        # vez al día y se sigue intentando por si ya lo ha cambiado.
         # Un solo aviso para todas las tareas: es Mister, no la tarea.
-        avisar_error(e.notifier, e.bd, ORDEN_MISTER, MENSAJE_TOKEN_CADUCADO)
+        firma = [MENSAJE_TOKEN_CADUCADO, _dia_de_aviso(e.ahora())]
+        avisar_error(e.notifier, e.bd, ORDEN_MISTER, MENSAJE_TOKEN_CADUCADO, firma)
         raise Reintentar(MENSAJE_TOKEN_CADUCADO, reintento) from None
     except LigaDistinta as ex:
         # Hasta que el usuario vuelva a su liga en la web: un aviso (no se repite
@@ -440,6 +471,7 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
             return "parcial"
         raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
     except MisterError as ex:
+        _avisar_si_sigue_caido(e, type(ex).__name__)
         raise Reintentar(f"{type(ex).__name__}: {ex}", reintento) from None
     avisar_error(e.notifier, e.bd, tarea.tipo, None)
     if tarea.tipo not in SIN_MISTER:
@@ -447,17 +479,47 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
         # aviso se olvidaría y se mandaría otra vez en el siguiente intento.
         avisar_error(e.notifier, e.bd, ORDEN_MISTER, None)
         avisar_error(e.notifier, e.bd, ORDEN_LIGA, None)
+        avisar_error(e.notifier, e.bd, ORDEN_CAIDO, None)
+        e.bd.borrar_aviso(_FALLO_DESDE)
     return estado
+
+
+def _dia_de_aviso(ahora: datetime) -> str:
+    """El día con el que se repite un aviso diario: cambia a las 8:00, no a las 0:00."""
+    return dia_madrid(ahora - timedelta(hours=8)).isoformat()
+
+
+def _avisar_si_sigue_caido(e: Entorno, error: str) -> None:
+    """Un fallo suelto de Mister se reintenta sin decir nada, pero horas seguidas dejan
+    al usuario decidiendo con datos viejos sin saberlo: se avisa pasadas
+    `horarios.aviso_sin_datos_h` (o `_cerca_h`, con la jornada a menos de un día) y una
+    vez al día mientras siga."""
+    ahora, horarios = e.ahora(), e.config["horarios"]
+    desde = e.bd.aviso_desde(_FALLO_DESDE)
+    if desde is None:
+        e.bd.guardar_aviso(_FALLO_DESDE, error, ahora)
+        return
+    un_dia = timedelta(days=1)
+    cerca = any(ahora <= i <= ahora + un_dia for _, i in jornadas_conocidas(e.bd))
+    horas = horarios["aviso_sin_datos_cerca_h" if cerca else "aviso_sin_datos_h"]
+    if ahora - desde < timedelta(hours=horas):
+        return
+    texto = mensajes.sin_datos(desde, e.bd.ultima_recogida_buena(), error)
+    avisar_error(e.notifier, e.bd, ORDEN_CAIDO, texto, firma=_dia_de_aviso(ahora))
 
 
 # --- Quién las lanza ----------------------------------------------------------------
 
 
 def jornadas_conocidas(bd: BaseDatos) -> list[tuple[int, datetime]]:
+    """(id, inicio) con el inicio en que se juega la mayoría de los partidos: con el de
+    Mister, la 23 (cuatro equipos la jugaron en diciembre) tenía la prejornada el 2 de
+    diciembre y ninguna en febrero."""
+    efectivas = fechas_efectivas(bd.jornadas_todas())
     return [
-        (j["jornada_id"], j["inicio"])
-        for j in bd.jornadas_todas()
-        if j["inicio"] is not None
+        (jornada_id, inicio)
+        for jornada_id, (inicio, _) in efectivas.items()
+        if inicio is not None
     ]
 
 
@@ -473,9 +535,13 @@ def hacer_pendientes(
     claves = {t.clave for t in tareas}
     resultado: list[tuple[Tarea, str]] = []
     informe_hecho = False
-    for tarea in tareas:
+    # Vigilar, la última: si en esta vuelta sale un informe, ya lo dice todo (al
+    # encender por la mañana salían dos mensajes seguidos).
+    for tarea in sorted(tareas, key=lambda t: t.tipo == "vigilar"):
         if no_antes.get(tarea.clave, ahora) > ahora:
             continue
+        if tarea.caduca <= e.ahora():
+            continue  # las anteriores han tardado y ya no sirve
         previa = f"prejornada:{tarea.jornada_id}"
         if (
             tarea.tipo == "prejornada_cambios"
@@ -500,7 +566,7 @@ def hacer_pendientes(
                 avisar_error(e.notifier, e.bd, tarea.tipo, f"{type(ex).__name__}: {ex}")
                 estado = "error"
         informe_hecho = informe_hecho or (
-            tarea.tipo == "informe" and estado == "enviado"
+            tarea.tipo in _CON_INFORME and estado == "enviado"
         )
         no_antes.pop(tarea.clave, None)
         e.bd.marcar_tarea(tarea.clave, tarea.tipo, tarea.momento, e.ahora(), estado)
@@ -508,38 +574,6 @@ def hacer_pendientes(
         log.info("%s: %s", tarea.clave, estado)
         resultado.append((tarea, estado))
     return resultado
-
-
-@contextmanager
-def candado(ruta: Path, ahora: Callable[[], datetime] = _ahora) -> Iterator[bool]:
-    """Evita que dos procesos (el servicio y `pendientes`, o dos `pendientes`) hagan
-    las tareas a la vez. Da True si lo ha conseguido; un candado de más de
-    `_CANDADO_CADUCA` es de un proceso muerto y se quita."""
-    try:
-        if ruta.exists():
-            creado = datetime.fromtimestamp(ruta.stat().st_mtime, UTC)
-            if ahora() - creado > _CANDADO_CADUCA:
-                ruta.unlink(missing_ok=True)
-        descriptor = os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        yield False
-        return
-    try:
-        os.write(descriptor, str(os.getpid()).encode())
-        os.close(descriptor)
-        yield True
-    finally:
-        ruta.unlink(missing_ok=True)
-
-
-def soltar_candado(ruta: Path) -> None:
-    """Quita el candado si es de este proceso: al cerrarse a mitad de una recogida en
-    otro hilo no se llega a soltar, y las tareas esperarían media hora."""
-    try:
-        if ruta.read_text(encoding="utf-8") == str(os.getpid()):
-            ruta.unlink(missing_ok=True)
-    except OSError:
-        pass  # no hay candado
 
 
 def espera_hasta_siguiente(
@@ -574,7 +608,7 @@ def servicio(
     while seguir():
         try:
             with crear_entorno() as e:
-                with candado(ruta_candado, e.ahora) as mio:
+                with candado(ruta_candado) as mio:
                     if mio:
                         hacer_pendientes(e, no_antes)
                         latir(e.notifier)

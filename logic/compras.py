@@ -11,6 +11,7 @@ defensivo (quitarle un jugador a un rival directo) y las pujas rivales esperadas
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime
 
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
@@ -70,6 +71,7 @@ class Compra:
     recorte_riesgo: float = 0.0
     texto_riesgo: str | None = None
     cambio_7d: float = 0.0  # M3: cambio de valor esperado en 7 días (fracción)
+    cierra: datetime | None = None  # cuándo se resuelve la oferta
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +150,7 @@ def _tipos(
     rivales = [
         features.fuerza_rival.get((p.rival_id, j.posicion), 1.0)
         for p in j.proximos[: config["horizonte_jornadas"]]
+        if not p.jugado
     ]
     # Fuerza > 1: la posición puntúa más que su media contra ese rival (rival fácil).
     if rivales and sum(rivales) / len(rivales) >= 1 + cfg["margen_calendario"]:
@@ -402,6 +405,7 @@ def evaluar_oferta(
         recorte_riesgo=recorte_riesgo,
         texto_riesgo=texto_riesgo,
         cambio_7d=perfil.delta_7d / perfil.valor if perfil.valor > 0 else 0.0,
+        cierra=oferta.get("fecha_cierre"),
     )
 
 
@@ -470,6 +474,7 @@ def _recomendacion_puja(compra: Compra, tope: int) -> Recomendacion:
             "recorte_riesgo": compra.recorte_riesgo,
             "texto_riesgo": compra.texto_riesgo,
             "cambio_7d": compra.cambio_7d,
+            "cierra": compra.cierra.isoformat() if compra.cierra else None,
         },
     )
 

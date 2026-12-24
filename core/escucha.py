@@ -233,9 +233,13 @@ class Escucha:
             self.notifier.poner_comandos(COMANDOS)
         except ErrorTelegram as e:
             log.warning("No se han podido poner los comandos: %s", e)
-        desde = self._descartar_pendientes()
+        desde, descartado = None, False
         while not parar():
             try:
+                if not descartado:
+                    # Sin red al arrancar no se sabe qué botones son viejos: se
+                    # espera a poder descartarlos, no se obedecen.
+                    desde, descartado = self._descartar_pendientes(), True
                 novedades = self.notifier.actualizaciones(desde, ESPERA_S)
             except ErrorTelegram as e:
                 log.warning("Telegram: %s; reintento en %s s", e, PAUSA_ERROR_S)
@@ -252,11 +256,7 @@ class Escucha:
     def _descartar_pendientes(self) -> int | None:
         """Lo que llegó con el proceso parado no se contesta: devuelve desde dónde
         seguir."""
-        try:
-            pendientes = self.notifier.actualizaciones(None, 0)
-        except ErrorTelegram as e:
-            log.warning("Telegram: %s", e)
-            return None
+        pendientes = self.notifier.actualizaciones(None, 0)
         if not pendientes:
             return None
         log.info("Descartados %s mensajes de cuando estaba parado", len(pendientes))
@@ -431,16 +431,16 @@ class Escucha:
 
     def _menu(self) -> tuple[str, list[list[dict]]]:
         with self.abrir_bd() as bd:
-            ultima = bd.ultima_ejecucion()
+            datos_de = bd.ultima_recogida_buena()
             pendiente = self.pendiente(bd)
-        texto = mensajes.menu(ultima["fin"] if ultima else None, pendiente)
+        texto = mensajes.menu(datos_de, pendiente)
         return texto, botones_menu(listo=not pendiente)
 
     def resultado(self, bd: BaseDatos) -> ResultadoMotor:
         """El del motor, rehecho si ha habido una recogida desde el último o si tiene
         más de `VIGENCIA_MOTOR`."""
         ahora = self.ahora()
-        clave = bd.ultima_ejecucion()
+        clave = bd.ultima_recogida_buena()
         if (
             self._cache is None
             or self._cache[0] != clave
@@ -480,7 +480,11 @@ class Escucha:
         # Mister (el menú no le hace peticiones).
         liga_ok = self.estado_liga(bd)
         return mensajes.estado_bot(
-            bd.ultima_ejecucion(), liga_ok, bd.inicio_epoca(ahora), siguiente
+            bd.ultima_ejecucion(),
+            liga_ok,
+            bd.inicio_epoca(ahora),
+            siguiente,
+            bd.ultima_recogida_buena(),
         )
 
     # --- 🔧 Bot -----------------------------------------------------------------------

@@ -181,6 +181,8 @@ def _puntos_que_suma(
     for k in ks if ks is not None else range(config["horizonte_jornadas"]):
         if k >= len(proximos) or k >= len(perfil.eps):
             break
+        if proximos[k].jugado:
+            continue
         marginal = ep_mejor_once(con_el, k, config) - ep_mejor_once(
             m.perfiles, k, config
         )

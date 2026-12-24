@@ -6,6 +6,12 @@ from pathlib import Path
 RAIZ = Path(__file__).resolve().parents[1]
 
 
+def solo_mio(ruta: Path) -> None:
+    """Que solo el dueño pueda leer el archivo (el `.env` lleva los tokens). En Windows
+    no cambia nada: allí mandan los permisos de la carpeta."""
+    ruta.chmod(0o600)
+
+
 def data_dir() -> Path:
     """Carpeta de datos: `DATA_DIR` (si es relativa, desde la raíz) o `./data`."""
     valor = os.environ.get("DATA_DIR")

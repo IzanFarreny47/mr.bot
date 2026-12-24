@@ -45,6 +45,7 @@ def _guardar(chat_id: int) -> None:
     else:
         texto = texto.rstrip("\n") + "\n" + linea + "\n"
     ENV.write_text(texto, encoding="utf-8")
+    ENV.chmod(0o600)  # lleva los tokens: solo para su dueño
 
 
 def main() -> int:

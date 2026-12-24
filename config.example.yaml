@@ -24,8 +24,10 @@ backfill:                      # descarga inicial del histórico (python main.py
   max_peticiones: 4000         # ~535 fichas + ~3.100 estadísticas de la temporada; se reanuda si se corta
 
 recogida:                      # pasada diaria (python main.py recoger)
-  max_fichas: 40               # fichas por ejecución para actualizar los puntos por jornada
-  max_estadisticas: 60         # estadísticas por jornada por ejecución (~300 por jornada de LaLiga)
+  # Con las ~26 peticiones fijas caben en `api.max_peticiones`. Las estadísticas no mejoran
+  # ni a M1 ni a M2 (medido el 2026-12-24): casi todo el cupo, para las fichas.
+  max_fichas: 60               # fichas por ejecución para actualizar los puntos por jornada
+  max_estadisticas: 5          # estadísticas por jornada por ejecución (~300 por jornada de LaLiga)
 
 fuentes:                       # fuentes externas opcionales (el bot funciona sin ellas)
   futbolfantasy:
@@ -221,7 +223,11 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   # este bloque, error cuadrático 9,43 → 9,09 puntos² y correlación con lo que pasó 0,46 →
   # 0,48 (los de > 2M, 0,28 → 0,31), mejor en las 10 jornadas probadas.
   calibrado_hasta: "2026-11-23"
-  previa_precio: {constante: 3.697, log_valor: 0.5762, POR: 0.0447, DEF: -0.2573, MED: -0.0122}
+  # millon_caro: puntos más por cada millón por encima de 12. Con el logaritmo solo, a los
+  # de más de 20M se les predecían 2,9 puntos por partido de menos (60 casos); con el
+  # tramo, 0,0. Fuera de muestra, error 9,03 → 8,91 (los de > 5M, 15,71 → 15,33), mejor en
+  # 6 de 10 jornadas (2026-12-24).
+  previa_precio: {constante: 3.4955, log_valor: 0.413, millon_caro: 0.4308, POR: 0.4476, DEF: 0.0345, MED: 0.1773}
   media_sin_datos: 4.0         # puntos por partido que se suponen cuando aún no hay medias por posición (primeras jornadas de la temporada)
   peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma
@@ -230,6 +236,10 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   partidos_confianza_plena: 8  # partidos jugados para confianza plena
 
 tendencia_valor:               # M3: predicción del cambio de valor (logic/market_trend.py)
+  # Días → cuántas veces el cambio previsto a 7 días. Solo para saber si dentro de unas
+  # jornadas el jugador seguirá siendo capitán ×3 o ×2 (2026-12-24, sep-dic, 2.000 casos): a
+  # 14 días acierta la franja el 85 % (con el valor de hoy, 82 %) y el error baja un 30 %.
+  inercia_larga: {14: 1.6, 21: 2.0, 28: 2.25}
   valor_minimo: 160000         # el valor más bajo que da Mister: ninguna predicción baja de aquí (auditoría 2026-11-19, M3-3: se predecían bajadas imposibles del 25-40 %)
   # Inercia: modelo lineal con pesos a 1 y a 7 días (logic/market_trend.py, VARIABLES).
   # Calibrados el 2026-11-06 con `python main.py calibrar` (valores del 3-nov-2025 al
@@ -347,6 +357,8 @@ horarios:                      # hora de Madrid; los usan `servicio` y `pendient
   prejornada_tras_mercado_min: 15     # informe PREJORNADA tras el último mercado antes del primer partido
   prejornada_horas_antes: 2           # repaso antes del primer partido: solo si cambian el once, el capitán o un aviso urgente
   reintento_error_min: 15             # sin red, Mister caído o Telegram fallando: se reintenta mientras la tarea sirva
+  aviso_sin_datos_h: 6                # Mister lleva estas horas sin contestar: se avisa (y una vez al día mientras siga)...
+  aviso_sin_datos_cerca_h: 2          # ...o estas, si la jornada empieza en menos de un día
   reintento_contrato_min: 60          # Mister responde algo inesperado: se avisa y se reintenta más despacio
   reintento_liga_min: 15              # la sesión de Mister está en otra liga: se avisa una vez y se mira cada tanto si has vuelto (poco: la prejornada no espera)
   despertar_max_min: 15               # el servicio comprueba al menos cada tanto (suspensión, cambio de hora, jornadas nuevas)

@@ -107,13 +107,24 @@ def pesos_de(
     return pesos[min(bisect_right(franjas, valor), len(pesos) - 1)]
 
 
-def pct_en_dias(pred: PrediccionValor, dias: int) -> float:
+def pct_en_dias(
+    pred: PrediccionValor, dias: int, inercia_larga: dict[int, float] | None = None
+) -> float:
     """Cambio de valor previsto en `dias` días: entre el de 1 y el de 7, en línea
-    recta; más allá de 7, el de 7 (la predicción no llega más lejos)."""
+    recta. Más allá, el de 7 por lo que suele seguir la inercia (`inercia_larga`: días →
+    veces el cambio de 7 días, en línea recta entre medias); sin ella, el de 7."""
     if dias <= 0:
         return 0.0
     if dias == 1:
         return pred.pct_1d
+    if dias > _DIAS_SEMANA and inercia_larga:
+        antes, veces = _DIAS_SEMANA, 1.0
+        for hasta, x in sorted(inercia_larga.items()):
+            if dias <= hasta:
+                veces += (x - veces) * (dias - antes) / (hasta - antes)
+                break
+            antes, veces = hasta, x
+        return pred.pct_7d * veces
     tramo = min(dias, _DIAS_SEMANA) - 1
     return pred.pct_1d + (pred.pct_7d - pred.pct_1d) * tramo / (_DIAS_SEMANA - 1)
 

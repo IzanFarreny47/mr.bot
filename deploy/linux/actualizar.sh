@@ -39,13 +39,17 @@ trap al_salir EXIT
 trap 'exit 1' INT TERM
 
 # Primero el timer, para que no empiece otra tarea. El candado lo tiene quien esté
-# haciendo una (el timer, el servicio o el menú): cortarla repetiría un informe. Uno de
-# más de 30 minutos es de un proceso muerto.
+# haciendo una (el timer, el servicio o el menú): cortarla repetiría un informe.
 case "$activos" in *mister-bot.timer*) systemctl --user stop mister-bot.timer ;; esac
-candado=$($python -c 'from dotenv import load_dotenv; load_dotenv(".env")
-from core.paths import data_dir; print(data_dir() / "tareas.lock")')
+libre() {
+    $python -c 'import sys
+from dotenv import load_dotenv; load_dotenv(".env")
+from core.candado import candado
+from core.paths import data_dir
+with candado(data_dir() / "tareas.lock") as mio: sys.exit(0 if mio else 1)'
+}
 while [ "$(systemctl --user is-active mister-bot.service || true)" = activating ] ||
-    [ -n "$(find "$candado" -mmin -30 2>/dev/null)" ]; do
+    ! libre; do
     echo "Esperando a que acabe la tarea en marcha..."
     sleep 5
 done

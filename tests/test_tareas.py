@@ -1,18 +1,20 @@
-import os
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import core.tareas as tareas
 from core.api_client import ContratoRoto, MisterNoDisponible, TokenCaducado
+from core.candado import candado
 from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.scheduler import Tarea
 from core.tareas import (
     Entorno,
     Reintentar,
-    candado,
     ejecutar,
     espera_hasta_siguiente,
     hacer_pendientes,
@@ -80,7 +82,9 @@ class Mundo:
         monkeypatch.setattr(tareas, "cargar_situacion", lambda *a: None)
         monkeypatch.setattr(tareas.mensajes, "avisos", lambda r: list(self.avisos))
         monkeypatch.setattr(
-            tareas.mensajes, "informe", lambda r, c, titulo="⚽ MISTER": titulo
+            tareas.mensajes,
+            "informe",
+            lambda r, c, titulo="⚽ MISTER", nuevo=None: titulo,
         )
         monkeypatch.setattr(
             bd, "guardar_recomendaciones", lambda *a: setattr(self, "guardados", 1)
@@ -266,15 +270,44 @@ def test_el_candado_no_deja_entrar_a_dos(tmp_path):
         assert primero
         with candado(ruta) as segundo:
             assert not segundo
-        assert ruta.exists()
-    assert not ruta.exists()
+    with candado(ruta) as despues:
+        assert despues
 
 
-def test_un_candado_abandonado_se_quita(tmp_path):
+def test_un_candado_abandonado_no_estorba(tmp_path):
+    """El archivo que deja un proceso muerto no bloquea: manda el sistema."""
     ruta = tmp_path / "tareas.lock"
-    ruta.write_text("123", encoding="utf-8")
-    viejo = (datetime.now(UTC) - timedelta(hours=3)).timestamp()
-    os.utime(ruta, (viejo, viejo))
+    ruta.write_text("99999", encoding="utf-8")
+    with candado(ruta) as mio:
+        assert mio
+    with candado(ruta) as otra_vez:
+        assert otra_vez
+
+
+def test_si_el_proceso_muere_el_sistema_suelta_el_candado(tmp_path):
+    ruta = tmp_path / "tareas.lock"
+    codigo = (
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "from core.candado import candado\n"
+        "with candado(Path(sys.argv[1])) as mio:\n"
+        "    print(mio, flush=True)\n"
+        "    time.sleep(30)\n"
+    )
+    proceso = subprocess.Popen(
+        [sys.executable, "-c", codigo, str(ruta)],
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=Path(__file__).parents[1],
+    )
+    try:
+        assert proceso.stdout.readline().strip() == "True"
+        with candado(ruta) as mio:
+            assert not mio
+    finally:
+        proceso.kill()
+        proceso.wait()
+        proceso.stdout.close()
     with candado(ruta) as mio:
         assert mio
 
@@ -458,3 +491,131 @@ def test_el_reinicio_se_avisa_una_vez_tras_recoger(mundo):
     for _ in range(2):
         ejecutar(vigilar(), mundo.e)
     assert sum("Reinicio" in t for t in mundo.titulos()) == 1
+
+
+# --- Mister caído, orden de las tareas y avisos (2026-12-24) -------------------------
+
+
+def caido(mundo, horas):
+    mundo.reloj = AHORA + timedelta(hours=horas)
+    with pytest.raises(Reintentar):
+        ejecutar(vigilar(), mundo.e)
+
+
+def test_si_mister_sigue_sin_contestar_se_avisa_una_vez_al_dia(mundo):
+    mundo.fallo = MisterNoDisponible("sin red")
+    for horas in (0, 1, 5):
+        caido(mundo, horas)
+    assert mundo.titulos() == []  # un corte suelto no molesta
+    for horas in (6, 7, 9):
+        caido(mundo, horas)
+    (aviso,) = mundo.titulos()
+    assert "no contesta desde el mié 28/10 a las 14:00" in aviso
+    caido(mundo, 18)  # las 08:00 del día siguiente
+    assert len(mundo.titulos()) == 2
+    # Vuelve: se olvida, y el siguiente corte empieza a contar de cero.
+    mundo.fallo = None
+    ejecutar(vigilar(), mundo.e)
+    mundo.fallo = MisterNoDisponible("sin red")
+    caido(mundo, 20)
+    caido(mundo, 25)
+    assert len(mundo.titulos()) == 2
+
+
+def test_con_la_jornada_cerca_se_avisa_antes(mundo, monkeypatch):
+    monkeypatch.setattr(
+        tareas, "jornadas_conocidas", lambda bd: [(1, AHORA + timedelta(hours=8))]
+    )
+    mundo.fallo = MisterNoDisponible("sin red")
+    for horas in (0, 1, 2):
+        caido(mundo, horas)
+    assert len(mundo.titulos()) == 1
+
+
+def test_el_token_caducado_se_recuerda_cada_dia(mundo):
+    mundo.fallo = TokenCaducado("401")
+    for horas in (0, 1, 12, 18, 19):
+        caido(mundo, horas)
+    assert len(mundo.titulos()) == 2
+
+
+def test_el_informe_va_antes_que_vigilar_y_lo_cubre(mundo):
+    # Equipo encendido a las 14:00: estaban pendientes el informe y la vigilancia.
+    hechas = {t.tipo: estado for t, estado in hacer_pendientes(mundo.e)}
+    assert hechas == {"informe": "enviado", "vigilar": "cubierta"}
+    assert mundo.titulos() == ["⚽ MISTER"]
+
+
+def test_si_el_informe_espera_se_vigila_igual(mundo):
+    mundo.valores = 0
+    mundo.reloj = datetime(2026, 10, 28, 7, 10, tzinfo=UTC)
+    hechas = [(t.tipo, estado) for t, estado in hacer_pendientes(mundo.e)]
+    assert hechas == [("informe", "reintentar"), ("vigilar", "sin_novedad")]
+
+
+def test_no_se_hace_lo_que_caduca_mientras_se_hacen_las_anteriores(mundo, monkeypatch):
+    def lenta(tarea, e):
+        mundo.reloj = AHORA + timedelta(hours=4)  # pasada la siguiente vigilancia
+        return "error"
+
+    monkeypatch.setitem(tareas._TAREAS, "informe", lenta)
+    assert [t.tipo for t, _ in hacer_pendientes(mundo.e)] == ["informe"]
+
+
+def blindar(*ids):
+    return [Aviso("blindar", firma=list(ids) or None, por_elementos=True)]
+
+
+def test_que_alguien_salga_de_la_lista_no_suena(mundo):
+    mundo.avisos = blindar(1, 2)
+    assert ejecutar(vigilar(), mundo.e) == "enviado"
+    mundo.avisos = blindar(2)
+    assert ejecutar(vigilar(), mundo.e) == "sin_novedad"
+    mundo.avisos = blindar(1, 2)  # el 1 vuelve a estar en riesgo: es nuevo
+    assert ejecutar(vigilar(), mundo.e) == "enviado"
+    assert len(mundo.titulos()) == 2
+
+
+def test_una_firma_de_antes_de_la_actualizacion_no_se_repite(mundo):
+    """Las guardadas como hash no se pueden leer, pero la misma no vuelve a sonar."""
+    import hashlib
+
+    mundo.e.bd.guardar_aviso("blindar", hashlib.sha256(b"[1, 2]").hexdigest(), AHORA)
+    mundo.avisos = blindar(1, 2)
+    assert ejecutar(vigilar(), mundo.e) == "sin_novedad"
+
+
+def test_el_repaso_dice_que_ha_cambiado_y_calla_si_solo_se_resuelve(mundo, monkeypatch):
+    nuevos = []
+    monkeypatch.setattr(
+        tareas.mensajes,
+        "informe",
+        lambda r, c, titulo="⚽ MISTER", nuevo=None: nuevos.append(nuevo) or titulo,
+    )
+    previa = Tarea("prejornada:7", "prejornada", AHORA, AHORA + timedelta(hours=9), 7)
+    repaso = Tarea(
+        "prejornada_cambios:7",
+        "prejornada_cambios",
+        AHORA,
+        AHORA + timedelta(hours=9),
+        7,
+    )
+    mundo.avisos = blindar(1)
+    assert ejecutar(previa, mundo.e) == "enviado"
+    mundo.avisos = []
+    assert ejecutar(repaso, mundo.e) == "sin_cambios"
+    mundo.once = SimpleNamespace(titulares=(1, 2, 4), capitan_id=4)
+    assert ejecutar(repaso, mundo.e) == "enviado"
+    (cambios,) = [n for n in nuevos if n]
+    assert [c.split()[0] for c in cambios] == ["entra", "sale", "capitán"]
+
+
+def test_la_prejornada_de_una_jornada_con_un_partido_adelantado(bd):
+    """La 23 de Mister empieza el 2 de diciembre (cuatro equipos la adelantaron), pero
+    su prejornada toca en febrero."""
+    from tests.test_adelantados import FEBRERO, HOY, _guardar
+
+    _guardar(bd, 1, 1, 2, 8)
+    inicios = dict(tareas.jornadas_conocidas(bd))
+    assert inicios[4023] == FEBRERO - timedelta(days=3)
+    assert inicios[4023] > HOY
