@@ -216,8 +216,8 @@ _SEMANAS_SIN_JORNADAS = 3
 
 def revisar_sesgos(casos: list[backtest_puntos.Caso], config: dict) -> Revision:
     """Si el bot se equivoca siempre hacia el mismo lado con un grupo (precio o
-    posición) en las últimas jornadas. El error medio no lo ve: a las estrellas les quitaba casi 3
-    puntos y, siendo pocas, el total casi no cambiaba."""
+    posición) en las últimas jornadas. El error medio no lo ve: a las
+    estrellas les quitaba casi 3 puntos y, siendo pocas, el total casi no cambiaba."""
     ultimas = sorted({c.jornada for c in casos})[-_JORNADAS_SESGO:]
     recientes = [c for c in casos if c.jornada in ultimas and c.jugador.valor]
     grupos = {
