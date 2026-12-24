@@ -40,7 +40,8 @@ class PrediccionDisponibilidad:
     # Antes la de la próxima valía para las 4 del horizonte (auditoría 2026-11-19,
     # M2-4). None = la misma que `p_juega`.
     p_juega_despues: float | None = None
-    # De un lesionado con fecha de vuelta, P(juega) en cada jornada del horizonte.
+    # P(juega) de las primeras jornadas cuando no vale esa: un lesionado con fecha de
+    # vuelta, una sanción de varios partidos o lo que ya es para la jornada siguiente.
     p_juega_jornadas: tuple[float, ...] = ()
 
 
@@ -62,7 +63,9 @@ def _parte_de_sano(
     """Qué parte de lo que jugaría sano se espera de un lesionado en ese partido, según
     cuándo dice la fuente que vuelve. 0 si no lo dice (como hasta ahora)."""
     v = cfg["vuelta_lesion"]
-    vuelta = fecha_vuelta(j.vuelta_externa, hoy)
+    vuelta = fecha_vuelta(j.vuelta_externa, hoy, j.desde_externa)
+    if vuelta is not None and vuelta < hoy:
+        return v["cerca"]  # ya tenía que haber vuelto y sigue de baja
     if vuelta is not None and partido.inicio is not None:
         dias = (dia_madrid(partido.inicio) - vuelta).days
         if dias >= 0:
@@ -234,6 +237,13 @@ def predecir(
             p_juega,
             *(sano * _parte_de_sano(j, p, hoy, cfg) for p in j.proximos[1:]),
         )
+    elif j.estado_externo == "sancion" and j.sancion_despues:
+        por_jornada = (p_juega,) + (0.0,) * j.sancion_despues
+    elif j.estado_externo == "duda" and contexto.jornada_en_curso:
+        # Con la jornada en curso, la fuente ya habla de la siguiente.
+        siguiente = j.proximos[1].numero if len(j.proximos) > 1 else None
+        if siguiente is not None and jornada_de_baja(j.vuelta_externa) == siguiente:
+            por_jornada = (p_juega, p_juega_despues * p_disp)
 
     factores.append(Factor(f"Probabilidad de jugar {pct(p_juega)}", p_juega))
     return PrediccionDisponibilidad(

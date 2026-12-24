@@ -249,10 +249,21 @@ def test_el_plan_de_emergencia_no_incluye_a_quien_ya_sale():
     sit = en_jornada(5_000_000)
     plan = gestionar(sit, [puja(8_000_000)]).planes_venta[0].jugadores
     assert plan
-    # El mismo escenario, con esos jugadores ya vendidos por otra recomendación.
-    r = gestionar(sit, [puja(8_000_000), *map(vendido, plan)])
+    # El mismo escenario, con esos jugadores vendidos en una oferta que se acepta: su
+    # dinero ya está en el saldo.
+    ofertas = [rec("oferta_recibida", "aceptar", 1, j) for j in plan]
+    r = gestionar(sit, [puja(8_000_000), *ofertas])
     assert not set(plan) & set(r.planes_venta[0].jugadores)
     assert not set(plan) & set(r.recomendaciones[0].detalle["plan"]["jugadores"])
+
+
+def test_el_plan_de_emergencia_cuenta_con_los_que_ya_se_iban_a_vender():
+    """Su dinero no está en el saldo: dejarlos fuera mandaba vender al portero titular
+    teniendo a uno lesionado que el mismo informe ponía a la venta."""
+    sit = en_jornada(5_000_000)
+    plan = gestionar(sit, [puja(8_000_000)]).planes_venta[0].jugadores
+    r = gestionar(sit, [puja(8_000_000), *map(vendido, plan)])
+    assert r.planes_venta[0].jugadores == plan
 
 
 def test_los_blindajes_no_disparan_el_aviso_de_reponer_la_reserva():

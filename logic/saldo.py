@@ -82,8 +82,10 @@ def gestionar_saldo(
     menos TODAS las pujas, como si se ganaran todas, más las ofertas que se aceptan y
     menos las cláusulas (clausulazos y blindajes). Blindar puede usar la reserva, así
     que el aviso de reponerla se calcula sin los blindajes (el saldo negativo, con
-    todo). Los jugadores que ya se van (`plan.salen`) no pueden entrar otra vez en el
-    plan de venta de emergencia."""
+    todo). Los de las ofertas que se aceptan (`plan.cobrados`) ya suman en el saldo y no
+    pueden entrar otra vez en el plan de venta de emergencia; los que solo se
+    recomienda vender sí: su dinero no está contado, y dejarlos fuera hacía vender al
+    portero titular teniendo a otro que sobraba."""
     proyectado = plan.saldo_jornada
     reserva = plan.reserva
     inicio = inicio_que_importa(situacion)
@@ -161,7 +163,7 @@ def gestionar_saldo(
         # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
         sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
         venta = vender_para(
-            reserva, sin_pujas, perfiles, features, precio, config, plan.salen
+            reserva, sin_pujas, perfiles, features, precio, config, plan.cobrados
         )
         mejor = venta[0]
         factores = [Factor(texto, float(proyectado)), *mejor.factores]

@@ -6,12 +6,15 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from core.api_client import _parsear_catalogo
-from logic.availability import _parte_de_sano
-from logic.features import PartidoFuturo, cargar_datos
+from logic.availability import _parte_de_sano, predecir
+from logic.expected_points import predecir as predecir_puntos
+from logic.features import PartidoFuturo, _proximos, _sancion_despues, cargar_datos
+from logic.risk import _lesion
 from logic.valuation import ep_marginal
-from logic.vueltas import fecha_vuelta, jornada_de_baja
+from logic.vueltas import fecha_vuelta, jornada_de_baja, partidos_de_sancion
 from tests.builders import (
     CONFIG_MODELOS,
+    contexto,
     features_jugador,
     mi_plantilla,
     mini_liga,
@@ -48,6 +51,40 @@ def test_fecha_de_vuelta(texto, esperada):
     assert fecha_vuelta(texto, HOY) == esperada
 
 
+@pytest.mark.parametrize(
+    ("texto", "desde", "esperada"),
+    [
+        # Un cruzado: vuelve el verano que viene, no volvió el pasado.
+        ("Baja hasta julio", "Desde 04/12 (20 días)", date(2027, 7, 1)),
+        ("Baja hasta agosto", "Desde 15/10 (70 días)", date(2027, 8, 1)),
+        ("Baja hasta mediados de septiembre", "Desde 21/12", date(2027, 9, 15)),
+        ("Baja hasta octubre", "Desde 21/12 (3 días)", date(2027, 10, 1)),
+        # Una lesión vieja cuya vuelta ya debía haber pasado.
+        ("Baja hasta octubre", "Desde 15/05 (223 días)", date(2026, 10, 1)),
+        ("Baja hasta enero", "Desde 25/12 (364 días)", date(2026, 1, 1)),
+        ("Baja hasta finales de diciembre", "Desde 21/12", date(2026, 12, 25)),
+        ("Baja hasta septiembre", None, date(2027, 9, 1)),
+        ("Baja hasta septiembre", "Desde 31/02", date(2027, 9, 1)),
+    ],
+)
+def test_la_vuelta_se_cuenta_desde_que_se_lesiono(texto, desde, esperada):
+    assert fecha_vuelta(texto, HOY, desde) == esperada
+
+
+@pytest.mark.parametrize(
+    ("detalle", "partidos"),
+    [
+        ("Sanción disciplinaria (3/4)", 1),
+        ("Sanción disciplinaria (1/4)", 3),
+        ("Sanción disciplinaria (4/4)", 0),
+        ("Roja directa", 0),
+        (None, 0),
+    ],
+)
+def test_partidos_que_le_quedan_de_sancion(detalle, partidos):
+    assert partidos_de_sancion(detalle) == partidos
+
+
 def test_jornada_de_baja():
     assert jornada_de_baja("Baja confirmada para la jornada 17") == 17
     assert jornada_de_baja("Baja hasta enero") is None
@@ -63,6 +100,8 @@ def test_jornada_de_baja():
         ("Baja confirmada para la jornada 19", 20, 10, 0.55),
         ("Baja confirmada para la jornada 19", 21, 10, 1.0),
         ("Lesión de rodilla", 20, 10, 0.0),
+        # Ya tenía que haber vuelto y sigue de baja: no cuenta como sano.
+        ("Baja hasta noviembre", 20, 10, 0.4),
     ],
 )
 def test_cuanto_jugara_un_lesionado_segun_cuando_vuelve(texto, numero, dia, parte):
@@ -111,3 +150,62 @@ def test_un_sancionado_una_jornada_puntua_en_las_siguientes():
     assert 13 in sano.once.titulares and 13 not in r.once.titulares
     ventas = {x.jugador_id for x in r.recomendaciones if x.tipo == "venta"}
     assert 13 not in ventas  # es mi mejor delantero y vuelve en una semana
+
+
+def _disp(*, en_curso=False, **cambios):
+    proximos = tuple(PartidoFuturo(i, 13 + i, 2, True, None) for i in range(4))
+    j = features_jugador(proximos=proximos, **cambios)
+    feats = contexto([j], jornada_en_curso=en_curso)
+    p = predecir(j, feats, CONFIG_MODELOS)
+    ep = predecir_puntos(j, p, feats, CONFIG_MODELOS)
+    return [round(e.p_juega, 2) for e in ep.ep_jornadas[:4]]
+
+
+def test_una_sancion_de_varios_partidos_dura_lo_que_dura():
+    uno = _disp(estado_externo="sancion")
+    dos = _disp(estado_externo="sancion", sancion_despues=1)
+    assert uno[0] == 0 and min(uno[1:]) > 0.5
+    assert dos[:2] == [0, 0] and dos[2:] == uno[2:]
+
+
+def test_la_duda_para_la_jornada_siguiente_no_se_queda_en_la_que_se_juega():
+    duda = {"estado_externo": "duda", "vuelta_externa": "Duda para la jornada 14"}
+    antes, durante = _disp(**duda), _disp(**duda, en_curso=True)
+    assert durante[1] < antes[1] and durante[2:] == antes[2:]
+    vieja = {**duda, "vuelta_externa": "Duda para la jornada 13"}
+    assert _disp(**vieja, en_curso=True)[1] == antes[1]
+
+
+@pytest.mark.parametrize(
+    ("visto", "sin_ella", "empezada", "partidos"),
+    [
+        (22, 20, 20, 1),  # no salía justo antes de empezar: es para la siguiente
+        (19, 18, 20, 0),  # ya salía: es la de la jornada que se juega
+        (22, 10, 20, 0),  # días sin leer la fuente: no se sabe
+        (22, 20, None, 0),  # sin jornada en curso, la próxima
+    ],
+)
+def test_para_que_jornada_es_una_sancion(visto, sin_ella, empezada, partidos):
+    estado = {
+        "detalle": "Roja directa",
+        "visto_desde": date(2026, 11, visto),
+        "sin_ella": date(2026, 11, sin_ella),
+    }
+    dia = date(2026, 11, empezada) if empezada else None
+    assert _sancion_despues(estado, dia) == partidos
+
+
+def test_un_partido_por_jugar_de_una_jornada_adelantada_es_en_su_fecha():
+    dic, feb = datetime(2026, 12, 2, tzinfo=UTC), datetime(2027, 2, 5, tzinfo=UTC)
+    fila = {"jornada_id": 23, "rival_id": 9, "local": 1, "inicio": dic}
+    calendario = [{**fila, "equipo_id": 1}, {**fila, "equipo_id": 2}]
+    r = _proximos(calendario, {23: {"numero": 23}}, 8, {(23, 2)}, {23: (feb, feb)})
+    assert r[1][0].inicio == feb and r[2][0].inicio == dic
+
+
+def test_una_sancion_no_es_un_riesgo_de_lesion():
+    j = features_jugador(estado_externo="sancion", jornadas_lesionado=1)
+    disp = predecir(j, contexto([j]), CONFIG_MODELOS)
+    assert _lesion(j, disp) == 0.1
+    herido = dataclasses.replace(j, estado_externo="lesion")
+    assert _lesion(herido, predecir(herido, contexto([j]), CONFIG_MODELOS)) == 1

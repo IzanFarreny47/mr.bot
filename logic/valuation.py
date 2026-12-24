@@ -12,6 +12,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime
 
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
@@ -277,6 +278,18 @@ def jornadas_que_cuentan(features, config: dict) -> range | None:
     if getattr(features, "jornada_en_curso", False) and horizonte > 1:
         return range(1, horizonte)
     return None
+
+
+def jornadas_de_puja(features, cierre: datetime | None, config: dict) -> range | None:
+    """Las que cuentan para un fichaje del mercado: si su oferta se resuelve con la
+    jornada ya empezada, a esa no llega (tras el último mercado se pujaba contando
+    puntos que nunca serían míos)."""
+    ks, horizonte = jornadas_que_cuentan(features, config), config["horizonte_jornadas"]
+    inicio = getattr(features, "siguiente_inicio", None)
+    if cierre is None or inicio is None or cierre < inicio:
+        return ks
+    primera = (ks[0] if ks is not None else 0) + 1
+    return range(primera, horizonte) if primera < horizonte else ks
 
 
 def ep_horizonte(

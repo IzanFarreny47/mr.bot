@@ -233,6 +233,7 @@ def _fichajes(resultado: ResultadoMotor, config: dict, porques: list[str]) -> li
             d["nombre"],
             f"sale por {corto(d['precio_salida'])}, la ganas al {pct(d['p_ganar'])}"
             + (f". {motivo}" if motivo else "")
+            + (". Ya no llega a la próxima jornada" if d.get("no_llega") else "")
             + aviso,
         )
     if len(pujas) > maximo:

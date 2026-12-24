@@ -1736,7 +1736,8 @@ class BaseDatos:
             "WITH u AS MATERIALIZED (SELECT fuente, MAX(fecha) AS fecha "
             "FROM estado_jugador WHERE leido_en <= ? GROUP BY fuente) "
             "SELECT m.jugador_id, e.fuente, e.fecha, e.estado, e.probabilidad, "
-            "e.vuelta FROM u CROSS JOIN estado_jugador e "
+            "e.vuelta, e.desde, e.detalle, e.id_externo "
+            "FROM u CROSS JOIN estado_jugador e "
             "ON e.fuente = u.fuente AND e.fecha = u.fecha "
             "JOIN mapeo_jugadores m "
             "ON m.fuente = e.fuente AND m.id_externo = e.id_externo "
@@ -1752,9 +1753,31 @@ class BaseDatos:
                 "estado": f["estado"],
                 "probabilidad": f["probabilidad"],
                 "vuelta": f["vuelta"],
+                "desde": f["desde"],
+                "detalle": f["detalle"],
             }
-            for f in filas
+            | (self._sancion_vista(f) if f["estado"] == "sancion" else {})
+            for f in filas.fetchall()
         ]
+
+    def _sancion_vista(self, f: sqlite3.Row) -> dict:
+        """`visto_desde`: el primer día en que salió esa sanción; `sin_ella`: el último
+        en que se leyó la fuente antes de eso. Dicen si es para la jornada que se está
+        jugando o para la siguiente."""
+        visto = self._con.execute(
+            "SELECT MIN(fecha) FROM estado_jugador WHERE fuente = ? "
+            "AND fecha BETWEEN date(?, '-15 day') AND ? AND id_externo = ? "
+            "AND estado = 'sancion' AND detalle IS ?",
+            (f["fuente"], f["fecha"], f["fecha"], f["id_externo"], f["detalle"]),
+        ).fetchone()[0]
+        antes = self._con.execute(
+            "SELECT MAX(fecha) FROM estado_jugador WHERE fuente = ? AND fecha < ?",
+            (f["fuente"], visto),
+        ).fetchone()[0]
+        return {
+            "visto_desde": date.fromisoformat(visto),
+            "sin_ella": date.fromisoformat(antes) if antes else None,
+        }
 
     def alineaciones_externas_en(
         self, fecha_corte: datetime, jornada: int | None = None
@@ -2674,7 +2697,7 @@ class BaseDatos:
         # solo lo que se consulta (repetirlo entero era la cuarta parte de la BD).
         completos = json.dumps(inputs, ensure_ascii=False)
         basicos = json.dumps(
-            {k: inputs[k] for k in ("fecha_corte", "jornada") if k in inputs}
+            {k: inputs[k] for k in ("fecha_corte", "jornada", "estilo") if k in inputs}
         )
         with self._con:
             for tipo in {r.tipo for r in recomendaciones}:

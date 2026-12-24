@@ -66,6 +66,7 @@ class PlanDia:
     plazas: int  # libres tras lo comprometido (puede quedar negativo = exceso)
     clausulazos_restantes: int
     salen: frozenset[int] = frozenset()
+    cobrados: frozenset[int] = frozenset()  # de ellos, los que ya suman en el saldo
     entran: frozenset[int] = frozenset()
     # Euros comprometidos por tipo de recomendación.
     pujas: int = 0
@@ -132,6 +133,7 @@ class PlanDia:
         plazas, restantes = self.plazas, self.clausulazos_restantes
         n_rivales = self.n_ofertas_rivales
         salen, entran = set(self.salen), set(self.entran)
+        cobrados = set(self.cobrados)
         totales = {campo: getattr(self, campo) for campo in _TOTALES}
         for r in recomendaciones:
             efecto = _EFECTOS.get((r.tipo, r.accion))
@@ -148,6 +150,8 @@ class PlanDia:
             n_rivales += efecto.total == "ofertas_rivales"
             if efecto.sale and r.jugador_id is not None:
                 salen.add(r.jugador_id)
+                if efecto.jornada > 0:
+                    cobrados.add(r.jugador_id)
             if efecto.entra and r.jugador_id is not None:
                 entran.add(r.jugador_id)
         return replace(
@@ -158,6 +162,7 @@ class PlanDia:
             clausulazos_restantes=restantes,
             n_ofertas_rivales=n_rivales,
             salen=frozenset(salen),
+            cobrados=frozenset(cobrados),
             entran=frozenset(entran),
             **totales,
         )

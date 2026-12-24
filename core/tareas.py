@@ -92,8 +92,9 @@ def recomendar(
     """Calcula las recomendaciones con lo que hay en la BD y las guarda. Con
     `objetivo_venta` calcula también el plan de venta para llegar a ese saldo."""
     datos = cargar_datos(bd, ahora)
-    # De ayer M3 solo mira las bajas y la titularidad: sin valores, que no las cambian.
-    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1), [])
+    # Los valores de hoy sirven para ayer (leerlos es lo más caro). Sin ellos, M1 no
+    # corregiría la titularidad de ayer y M3 vería un cambio que no hay.
+    datos_ayer = cargar_datos(bd, ahora - timedelta(days=1), datos.valores)
     situacion = cargar_situacion(bd, ahora)
     resultado = ejecutar_motor(
         datos, datos_ayer, situacion, config, ahora, objetivo_venta
