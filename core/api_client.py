@@ -302,9 +302,12 @@ class MisterClient:
             datos = self._pedir_json(
                 "/ajax/sw/players", _filtros_listado(pagina * JUGADORES_POR_PAGINA)
             )
-            nuevos = _con_contrato("listado de jugadores", _parsear_catalogo, datos)
-            if not nuevos:
+            # El final es una página vacía de verdad, no una cuyos jugadores se han
+            # omitido todos (sin valor).
+            # (Si la respuesta no trae "players", que lo diga el contrato.)
+            if isinstance(datos, dict) and datos.get("players") == []:
                 return jugadores
+            nuevos = _con_contrato("listado de jugadores", _parsear_catalogo, datos)
             jugadores.extend(nuevos)
         raise ContratoRoto(
             "listado de jugadores", f"más de {MAX_PAGINAS_CATALOGO} páginas"
