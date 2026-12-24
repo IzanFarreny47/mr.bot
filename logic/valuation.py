@@ -59,11 +59,29 @@ def _reinicio_antes_del_final(config: dict, jornada_proxima: int) -> bool:
     return fin_de_ciclo(config, jornada_proxima) < config["liga"]["jornadas_temporada"]
 
 
+def _lucha_por_la_liga(distancia: int | None, cfg: dict) -> float:
+    """El multiplicador entero (`multiplicador_si_cerca_lider`) empatado en cabeza, y
+    baja en línea recta hasta 1 a `distancia_cerca_lider` puntos, por detrás o por
+    delante. Antes era un escalón (a 30 puntos ×1,5 y a 31 ×1: por un punto cambiaban
+    todas las pujas) y al líder se le daba siempre entero, aunque sacara 200 (auditoría
+    2026-11-19, D-6)."""
+    if distancia is None:
+        return 1.0
+    maxima = cfg["distancia_cerca_lider"]
+    if maxima <= 0:
+        cercania = 1.0 if distancia == 0 else 0.0
+    else:
+        cercania = max(0.0, 1 - abs(distancia) / maxima)
+    return 1 + (cfg["multiplicador_si_cerca_lider"] - 1) * cercania
+
+
 def precio_punto(
     config: dict, jornada_proxima: int, distancia_lider: int | None
 ) -> PrecioPunto:
-    """€ que vale 1 punto esperado. Suben el valor competitivo y la cercanía al líder;
-    y el dinero pierde valor linealmente en las últimas jornadas de cada mitad."""
+    """€ que vale 1 punto esperado. `distancia_lider`: los puntos que me saca el líder
+    o, en negativo, los que saco yo al segundo. Cuanto más apretada va la cabeza, más
+    vale el punto (`_lucha_por_la_liga`). Y el dinero pierde valor linealmente en las
+    últimas jornadas de cada mitad."""
     cfg = config["precio_punto"]
     liga = config["liga"]
     restantes = max(0, fin_de_ciclo(config, jornada_proxima) - jornada_proxima)
@@ -81,10 +99,7 @@ def precio_punto(
     # precio entero del punto.
     estilo = cfg.get("factor_estilo", 1.0)
     base = (liga["dinero_por_punto"] + cfg["valor_competitivo"]) * estilo
-    cerca = (
-        distancia_lider is not None and distancia_lider <= cfg["distancia_cerca_lider"]
-    )
-    multiplicador = cfg["multiplicador_si_cerca_lider"] if cerca else 1
+    multiplicador = _lucha_por_la_liga(distancia_lider, cfg)
     con_lider = base * multiplicador
     euros = round(
         (liga["dinero_por_punto"] + cfg["valor_competitivo"] / valor_dinero)
@@ -93,12 +108,13 @@ def precio_punto(
     )
 
     factores: list[Factor] = []
-    if cerca:
-        quien = (
-            "Vas líder"
-            if distancia_lider == 0
-            else f"Vas a {distancia_lider} pts del líder"
-        )
+    if multiplicador != 1:
+        if distancia_lider > 0:
+            quien = f"Vas a {distancia_lider} pts del líder"
+        elif distancia_lider == 0:
+            quien = "Vas empatado en cabeza"
+        else:
+            quien = f"Vas líder con solo {-distancia_lider} pts de ventaja"
         factores.append(Factor(f"{quien}: cada punto vale más", con_lider - base))
     if valor_dinero < 1:
         if _reinicio_antes_del_final(config, jornada_proxima):

@@ -81,18 +81,38 @@ def test_explica_la_rampa_en_castellano():
     assert "el final de la temporada" in precio(37).factores[0].descripcion
 
 
-def test_cerca_del_lider_el_punto_vale_mas():
-    p = precio(5, distancia=30)
-    assert p.euros_por_punto == 375_000
-    assert p.factores[0].descripcion == "Vas a 30 pts del líder: cada punto vale más"
-    assert precio(5, distancia=31).euros_por_punto == 250_000
+def test_el_punto_vale_mas_cuanto_mas_apretada_va_la_cabeza():
+    assert precio(5, distancia=0).euros_por_punto == 375_000
+    assert precio(5, distancia=15).euros_por_punto == round(250_000 * 1.25)
+    # Sin escalón: a 30 puntos ya vale lo normal.
+    assert precio(5, distancia=30).euros_por_punto == 250_000
+    assert precio(5, distancia=200).euros_por_punto == 250_000
     assert precio(5, distancia=None).euros_por_punto == 250_000
-    assert precio(5, distancia=0).factores[0].descripcion.startswith("Vas líder")
+    p = precio(5, distancia=15)
+    assert p.factores[0].descripcion == "Vas a 15 pts del líder: cada punto vale más"
+    assert p.factores[0].aporte == 62_500
+
+
+def test_de_lider_cuenta_la_ventaja_sobre_el_segundo():
+    assert precio(5, distancia=-15).euros_por_punto == round(250_000 * 1.25)
+    texto = precio(5, distancia=-15).factores[0].descripcion
+    assert texto == "Vas líder con solo 15 pts de ventaja: cada punto vale más"
+    lejos = precio(5, distancia=-120)
+    assert lejos.euros_por_punto == 250_000 and lejos.factores == ()
+    empate = precio(5, distancia=0).factores[0].descripcion
+    assert empate.startswith("Vas empatado en cabeza")
+
+
+def test_sin_distancia_configurada_solo_cuenta_el_empate():
+    otra = deepcopy(CONFIG)
+    otra["precio_punto"]["distancia_cerca_lider"] = 0
+    assert precio(5, 0, otra).euros_por_punto == 375_000
+    assert precio(5, 1, otra).euros_por_punto == 250_000
 
 
 def test_cerca_del_lider_y_rampa_se_combinan():
     p = precio(14, distancia=12)
-    assert p.euros_por_punto == round((100_000 + 150_000 / 0.4) * 1.5)
+    assert p.euros_por_punto == round((100_000 + 150_000 / 0.4) * 1.3)
     assert len(p.factores) == 2
 
 

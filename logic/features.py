@@ -225,6 +225,8 @@ class Situacion:
     mercado: tuple[dict, ...] = ()
     mis_puntos: int | None = None
     puntos_lider: int | None = None  # el líder entre los managers activos
+    puntos_mejor_rival: int | None = None  # el mejor de los demás: el líder o, si
+    # lo soy yo, el segundo
     proxima_jornada: JornadaProxima | None = None
     # Inicio de la próxima jornada (o la que está en curso) y de las siguientes, los
     # conocidos y en orden: el calendario real, con jornadas entre semana y parones.
@@ -266,6 +268,9 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         mercado=tuple(mercado),
         mis_puntos=mis_puntos,
         puntos_lider=max((m["puntos_totales"] for m in activos), default=None),
+        puntos_mejor_rival=max(
+            (m["puntos_totales"] for m in activos if not m["es_yo"]), default=None
+        ),
         # Con el inicio efectivo: un partido adelantado no hace "empezada" a la
         # jornada semanas antes (bloqueo de cláusulas, mercados que quedan...).
         proxima_jornada=JornadaProxima(

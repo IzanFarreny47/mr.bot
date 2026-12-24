@@ -25,7 +25,7 @@ from tests.builders import (
 def test_texto_del_resultado_en_castellano():
     texto = main.texto_resultado(motor())
     assert "Precio del punto: 375.000 €" in texto
-    assert "Vas a 12 pts del líder: cada punto vale más" in texto
+    assert "Vas empatado en cabeza: cada punto vale más" in texto
     assert "Once recomendado para la jornada 8:" in texto
     assert "<- capitán x3" in texto
     assert "Jugador 14" in texto

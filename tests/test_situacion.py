@@ -44,6 +44,7 @@ def test_lee_mi_situacion(liga):
         s.mercado[0].keys()
     )
     assert (s.mis_puntos, s.puntos_lider) == (564, 574)
+    assert s.puntos_mejor_rival == 574
     assert s.datos_leidos_en == T0
 
 
