@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import timedelta
 
 import pytest
 
@@ -6,8 +7,25 @@ from core.backtest_puntos import ajustar, comparar, recorrer, validar
 from tests.builders import CONFIG_MOTOR, CORTE, casos_de_puntos, mini_liga
 
 
-def test_compara_las_jornadas_acabadas_con_la_media_de_la_temporada():
+def _liga():
+    """La mini-liga con el calendario también de las jornadas jugadas."""
     datos = mini_liga()
+    pasadas = [
+        {
+            "jornada_id": j["jornada_id"],
+            "equipo_id": 10,
+            "rival_id": 20 + j["numero"],
+            "inicio": j["inicio"],
+            "local": True,
+        }
+        for j in datos.jornadas
+        if j["numero"] < 8
+    ]
+    return replace(datos, calendario=[*pasadas, *datos.calendario])
+
+
+def test_compara_las_jornadas_acabadas_con_la_media_de_la_temporada():
+    datos = _liga()
     r = comparar(lambda corte: datos, CONFIG_MOTOR, CORTE)
     c = r["sin datos externos"]
     assert r["con datos externos"] is None
@@ -19,7 +37,7 @@ def test_compara_las_jornadas_acabadas_con_la_media_de_la_temporada():
 
 
 def test_una_jornada_a_medio_recoger_no_cuenta():
-    datos = mini_liga()
+    datos = _liga()
     # De la jornada 7 solo están 3 jugadores: aún no se han releído las demás fichas.
     puntos = [p for p in datos.puntos if p["numero"] != 7 or p["jugador_id"] <= 3]
     r = comparar(lambda corte: replace(datos, puntos=puntos), CONFIG_MOTOR, CORTE)
@@ -66,9 +84,33 @@ def test_lo_que_predice_al_validar_es_lo_que_predice_el_bot():
         "peso_forma": 0.0,
         "peso_rival": 0.5,
     }
-    casos = recorrer(lambda corte: mini_liga(), config, CORTE)
+    casos = recorrer(lambda corte: _liga(), config, CORTE)
     assert casos and any(c.jugador.valor for c in casos)
     for c in casos:
         p, ep = _predecir(c, config)
         assert p == pytest.approx(c.p_juega)
         assert ep == pytest.approx(c.ep)
+
+
+def test_un_partido_adelantado_no_mezcla_jornadas():
+    """La 7 con un partido suelto jugado semanas antes: el corte es el de la 7 de
+    verdad, y lo previsto, para su partido de la 7."""
+    datos = _liga()
+    normales = recorrer(lambda corte: datos, CONFIG_MOTOR, CORTE)
+    jornadas = [
+        {**j, "inicio": j["inicio"] - timedelta(days=30)} if j["numero"] == 7 else j
+        for j in datos.jornadas
+    ]
+    con_suelto = recorrer(
+        lambda corte: replace(datos, jornadas=jornadas), CONFIG_MOTOR, CORTE
+    )
+    siete = max(c.corte for c in con_suelto)
+    assert abs(siete - max(c.corte for c in normales)) < timedelta(days=4)
+    assert [c.jornada for c in con_suelto] == sorted(c.jornada for c in con_suelto)
+
+
+def test_validar_no_entrena_con_lo_que_aun_no_habia_acabado():
+    casos = casos_de_puntos(jornadas=12)
+    # Todas acaban después de la última predicción: no hay con qué ajustar.
+    fin = max(c.corte for c in casos) + timedelta(days=1)
+    assert validar([replace(c, fin=fin) for c in casos], CONFIG_MOTOR) is None

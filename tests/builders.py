@@ -901,7 +901,20 @@ def casos_de_puntos(jornadas=10, por_jornada=150, fin_ultima=date(2026, 12, 6)):
             )
             casos.append(
                 Caso(
-                    n, fin, False, False, j, 0.5, 0.5, 2.0, 1.0, puntos, jugo, 2.0, 0.5
+                    n,
+                    fin - timedelta(days=3),
+                    fin,
+                    False,
+                    False,
+                    j,
+                    0.5,
+                    0.5,
+                    2.0,
+                    1.0,
+                    puntos,
+                    jugo,
+                    2.0,
+                    0.5,
                 )
             )
     return casos

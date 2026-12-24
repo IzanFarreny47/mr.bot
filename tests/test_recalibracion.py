@@ -207,3 +207,18 @@ def test_m3_propone_por_franjas_de_precio():
         cfg[f"pesos_{h}d"] = [{k: v * 0.75 for k, v in w.items()} for w in nuevos]
     cambios = proponer_valor(valores, config)
     assert len(cambios["pesos_7d"]) == 2 and cambios["franjas_valor"] == [1_000_000]
+
+
+def test_un_cambio_disparatado_en_los_caros_no_lo_tapan_los_baratos():
+    from core.recalibracion import _cambia_de_golpe
+
+    n = 400
+    filas = pd.DataFrame({v: [0.0] * n for v in VARIABLES})
+    filas["fecha"] = pd.Timestamp("2026-12-01")
+    filas["valor"] = [500_000.0] * (n // 2) + [20_000_000.0] * (n // 2)
+    filas["d1"] = [0.1] * (n // 2) + [0.001] * (n // 2)
+    pesos = {**{v: 0.0 for v in VARIABLES}, "d1": 1.0, "constante": 0.0}
+    al_reves = {**pesos, "d1": -1.0}
+    franjas = [1_000_000]
+    assert not _cambia_de_golpe(filas, [pesos] * 2, [pesos] * 2, franjas, 0.5)
+    assert _cambia_de_golpe(filas, [pesos] * 2, [pesos, al_reves], franjas, 0.5)

@@ -203,14 +203,14 @@ disponibilidad:                # M1 (logic/availability.py)
   jornadas_confianza_plena: 5  # jornadas de historial para confianza plena
   confianza_minima: 0.2
   # Corrección final de P(juega), calibrada el 2026-12-24 con `python main.py calibrar` (las
-  # 13 jornadas con todas las fichas leídas, 6.975 casos): afina la probabilidad de las
+  # 12 jornadas con todas las fichas leídas, 6.436 casos): afina la probabilidad de las
   # señales con su valor (el mercado ya sabe quién cuenta para su entrenador), cómo se mueve
   # y los puntos de la última. Pesos aparte con alineación probable y sin ella. Avanzando
-  # jornada a jornada, Brier 0,159 → 0,151 (los de > 2M, 0,134 → 0,122).
+  # jornada a jornada, Brier 0,154 → 0,146 (los de > 2M, 0,129 → 0,117).
   calibrado_hasta: "2026-11-23"  # el fin de la última jornada con que se calibró
   correccion:
     con_fuente: {logit: 0.9339, log_valor: 0.2817, delta_7d: 0.9083, ultima: 0.0585, constante: 0.2238}
-    sin_fuente: {logit: 0.5604, log_valor: 0.4358, delta_7d: 1.5267, ultima: 0.0519, constante: 0.1923}
+    sin_fuente: {logit: 0.6033, log_valor: 0.4313, delta_7d: 1.6895, ultima: 0.0572, constante: 0.1936}
 
 puntos_esperados:              # M2 (logic/expected_points.py)
   prior_partidos: 20           # partidos "ficticios" con la previa por precio (o la media de la posición)
@@ -218,10 +218,10 @@ puntos_esperados:              # M2 (logic/expected_points.py)
   # Puntos por partido jugado que se esperan de alguien de su precio (log de los millones) y
   # su posición: la previa a la que tiran los de pocos partidos. Dice más que la media de la
   # posición. Calibrada el 2026-12-24 como la corrección de M1; con ella y los dos cambios de
-  # este bloque, error cuadrático 9,54 → 9,18 puntos² y correlación con lo que pasó 0,45 →
-  # 0,48 (los de > 2M, 0,27 → 0,31), mejor en las 11 jornadas probadas.
+  # este bloque, error cuadrático 9,43 → 9,09 puntos² y correlación con lo que pasó 0,46 →
+  # 0,48 (los de > 2M, 0,28 → 0,31), mejor en las 10 jornadas probadas.
   calibrado_hasta: "2026-11-23"
-  previa_precio: {constante: 3.698, log_valor: 0.587, POR: 0.037, DEF: -0.291, MED: -0.011}
+  previa_precio: {constante: 3.697, log_valor: 0.5762, POR: 0.0447, DEF: -0.2573, MED: -0.0122}
   media_sin_datos: 4.0         # puntos por partido que se suponen cuando aún no hay medias por posición (primeras jornadas de la temporada)
   peso_forma: 0.0              # cuánto mueve la forma reciente (EWMA / media) la media. A 0 desde la auditoría del 2026-11-19 (M2-6): entre los que juegan no predice nada (correlación 0,002) y repetía la disponibilidad, que ya cuenta M1
   forma_min: 0.6               # límites del cociente de forma

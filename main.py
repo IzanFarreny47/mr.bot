@@ -535,9 +535,9 @@ def texto_simulacion(r) -> str:
         "",
     ]
     filas = [
-        ("Compras claras", r.grupos.get("clara")),
-        ("Compras interesantes", r.grupos.get("interesante")),
-        ("Recomendadas que no hiciste", r.sin_seguir),
+        ("Te propuse y no hiciste", r.sin_seguir),
+        ("Compensaban (claras)", r.grupos.get("clara")),
+        ("Compensaban (interesantes)", r.grupos.get("interesante")),
         ("Descartadas (a precio de salida)", r.descartadas),
     ]
     lineas += [
@@ -549,14 +549,20 @@ def texto_simulacion(r) -> str:
     if r.ratio_dinero is not None:
         lineas += [
             "",
-            f"Por cada euro de subida que esperaba en las recomendadas:"
+            f"Por cada euro de subida que esperaba en las que compensaban:"
             f" {coma(r.ratio_dinero, 2)}",
         ]
     if r.ratio_puntos is not None:
         lineas.append(f"Por cada punto que esperaba: {coma(r.ratio_puntos, 2)}")
     lineas.append(
-        "(las pujas que un rival habría superado no cuentan; los modelos se calibraron"
-        " en parte con estas fechas)"
+        "(«Compensaban»: según los modelos de ahora y aunque no te llegara el dinero."
+        " Las pujas que un rival habría superado no cuentan"
+        + (
+            f", ni {r.sin_medir} ofertas con sus jornadas aún por saber"
+            if r.sin_medir
+            else ""
+        )
+        + ". Los modelos se calibraron en parte con estas fechas)"
     )
     return "\n".join(lineas)
 

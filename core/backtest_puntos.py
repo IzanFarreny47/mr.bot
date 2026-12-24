@@ -25,7 +25,12 @@ import numpy as np
 
 from core.tiempo import dia_madrid
 from logic import availability, expected_points
-from logic.features import DatosMotor, FeaturesJugador, calcular_features
+from logic.features import (
+    DatosMotor,
+    FeaturesJugador,
+    calcular_features,
+    fechas_efectivas,
+)
 
 HORAS_ANTES = 2
 # Una jornada con muchas menos filas que las demás está a medio recoger (las fichas
@@ -56,7 +61,8 @@ class Caso:
     """Un jugador en una jornada acabada: lo que se sabía antes y lo que pasó."""
 
     jornada: int  # posición en el orden en que se jugaron
-    fin: datetime
+    corte: datetime  # hasta cuándo se sabía
+    fin: datetime  # el efectivo: sin partidos aplazados
     externos: bool  # había datos de futbolfantasy ese día
     con_fuente: bool  # y él, alineación probable
     jugador: FeaturesJugador
@@ -88,32 +94,33 @@ def recorrer(
     for _, jornada in reales:
         filas_por_jornada[jornada] = filas_por_jornada.get(jornada, 0) + 1
     tipica = float(np.median(list(filas_por_jornada.values()))) if reales else 0.0
+    # Las fechas en que se juega de verdad cada jornada: con las brutas, un partido
+    # adelantado ponía el corte de la 6 semanas antes, cuando la próxima era la 4.
     jornadas = sorted(
         (
-            j
-            for j in datos.jornadas
-            if j["inicio"]
-            and j["fin"]
-            and j["fin"] < ahora
-            and filas_por_jornada.get(j["jornada_id"], 0) >= COBERTURA_MINIMA * tipica
-        ),
-        key=lambda j: j["inicio"],
+            (inicio, fin, jornada)
+            for jornada, (inicio, fin) in fechas_efectivas(datos.jornadas).items()
+            if inicio is not None
+            and fin is not None
+            and fin < ahora
+            and filas_por_jornada.get(jornada, 0) >= COBERTURA_MINIMA * tipica
+        )
     )
     sin_corregir = {
         **config,
         "disponibilidad": {**config["disponibilidad"], "correccion": None},
     }
     casos = []
-    for orden, j in enumerate(jornadas):
-        corte = j["inicio"] - timedelta(hours=HORAS_ANTES)
+    for orden, (inicio, fin, jornada) in enumerate(jornadas):
+        corte = inicio - timedelta(hours=HORAS_ANTES)
         hoy = calcular_features(cargar(corte), config, corte)
         señales = availability.predecir_todos(hoy, sin_corregir)
         disp = availability.predecir_todos(hoy, config)
         puntos = expected_points.predecir_todos(hoy, disp, config)
-        anteriores = [k["jornada_id"] for k in jornadas if k["fin"] < corte]
+        anteriores = [k for _, acaba, k in jornadas if acaba < corte]
         for jid, p in puntos.items():
-            real = reales.get((jid, j["jornada_id"]))
-            if real is None:
+            real = reales.get((jid, jornada))
+            if real is None or not _es_su_partido(hoy.jugadores[jid], jornada, fin):
                 continue
             previos = [reales[(jid, k)] for k in anteriores if (jid, k) in reales]
             basta = len(previos) >= JORNADAS_PREVIAS
@@ -122,7 +129,8 @@ def recorrer(
             casos.append(
                 Caso(
                     orden,
-                    j["fin"],
+                    corte,
+                    fin,
                     bool(hoy.fecha_datos_externos),
                     f.prob_titular_externa is not None,
                     f,
@@ -137,6 +145,15 @@ def recorrer(
                 )
             )
     return casos
+
+
+def _es_su_partido(j: FeaturesJugador, jornada: int, fin: datetime) -> bool:
+    """Lo previsto era para esa jornada y su partido se jugó con ella (no aplazado: su
+    resultado se supo semanas después). Sin próximos en el calendario, no se sabe."""
+    if not j.proximos:
+        return True
+    p = j.proximos[0]
+    return p.jornada_id == jornada and (p.inicio is None or p.inicio <= fin)
 
 
 def comparar_casos(casos: list[Caso]) -> dict[str, Comparacion | None]:
@@ -311,7 +328,8 @@ def validar(
         prueba = [c for c in casos if c.jornada == n]
         if desde is not None and dia_madrid(prueba[0].fin) <= desde:
             continue
-        nuevos = ajustar([c for c in casos if c.jornada < n])
+        # Solo lo que ya había acabado cuando se predijo esta.
+        nuevos = ajustar([c for c in casos if c.fin < prueba[0].corte])
         if nuevos is None:
             continue
         reajustada = {

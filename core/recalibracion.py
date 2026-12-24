@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass
 from datetime import date, datetime
 
+import numpy as np
 import pandas as pd
 
 from core import backtest_puntos, backtest_rivales, backtest_valor
@@ -51,15 +52,18 @@ def _brusco(actual: float, nuevo: float, factor: float) -> bool:
 def _cambia_de_golpe(
     validas: pd.DataFrame, actuales, nuevos, franjas, maximo: float
 ) -> bool:
-    """Las predicciones de los últimos 60 días cambian, de media, más de `maximo`
-    (fracción de lo que se predecía). Se mira la predicción y no peso a peso: las
-    variables se parecen entre sí y sus pesos se compensan unos a otros."""
+    """En alguna franja de precio, las predicciones de los últimos 60 días cambian, de
+    media, más de `maximo` (fracción de lo que se predecía). Se mira la predicción y no
+    peso a peso: las variables se parecen entre sí y sus pesos se compensan unos a
+    otros. Y por franja: los baratos se mueven tanto que taparían a los caros."""
     recientes = validas[
         validas["fecha"] > validas["fecha"].max() - pd.Timedelta(days=60)
     ]
-    antes = backtest_valor.predecir(recientes, actuales, franjas)
-    ahora = backtest_valor.predecir(recientes, nuevos, franjas)
-    return bool(abs(ahora - antes).mean() > maximo * abs(antes).mean())
+    antes = pd.Series(backtest_valor.predecir(recientes, actuales, franjas))
+    ahora = pd.Series(backtest_valor.predecir(recientes, nuevos, franjas))
+    franja = np.searchsorted(franjas, recientes["valor"].to_numpy(float), side="right")
+    cambio = (ahora - antes).abs().groupby(franja).mean()
+    return bool((cambio > maximo * antes.abs().groupby(franja).mean()).any())
 
 
 def _ofertas_nuevas(ofertas: list[dict], config: dict) -> list[dict]:
@@ -218,9 +222,9 @@ MIN_COMPRAS_SIMULADAS = 20
 
 
 def revisar_compras(simulacion: ResumenSimulacion) -> Revision:
-    """Las decisiones de compra enteras: las pujas recomendadas que se habrían ganado,
-    ¿habrían salido a cuenta? (se siguieran o no)."""
-    g = simulacion.recomendadas
+    """Lo que el bot da por buena compra, hubiera dinero o no: ¿habría salido a
+    cuenta?"""
+    g = simulacion.compensaban
     if g is None or g.n < MIN_COMPRAS_SIMULADAS:
         n = g.n if g is not None else 0
         return Revision(
@@ -230,7 +234,8 @@ def revisar_compras(simulacion: ResumenSimulacion) -> Revision:
         return Revision(
             "Compras",
             "revisar",
-            f"las compras recomendadas habrían perdido {millones(-g.real)} de media"
+            f"las ofertas que daba por buenas habrían perdido {millones(-g.real)} de"
+            " media"
             " (python main.py simular)",
         )
     return Revision(

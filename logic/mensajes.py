@@ -432,9 +432,9 @@ def _simulacion(r: ResumenSimulacion | None) -> list[str]:
         f"Bien {g.aciertos}/{g.n} · {_con_signo(g.real)} de media"
         f" (esperaba {_con_signo(g.esperado)})",
     ]
-    if r.mejor is not None and r.mejor.beneficio_real() > 0:
+    if r.mejor is not None and r.mejor.beneficio_real(r.mejor.propuesta) > 0:
         lineas.append(f"👍 {_caso_simulado(r.mejor)}")
-    if r.peor is not None and r.peor.beneficio_real() < 0:
+    if r.peor is not None and r.peor.beneficio_real(r.peor.propuesta) < 0:
         lineas.append(f"👎 {_caso_simulado(r.peor)}")
     return lineas
 
@@ -442,7 +442,7 @@ def _simulacion(r: ResumenSimulacion | None) -> list[str]:
 def _caso_simulado(c: CompraSimulada) -> str:
     return (
         f"<b>{e(c.nombre)}</b> ({dia_madrid(c.corte):%d/%m}):"
-        f" {_con_signo(c.beneficio_real())}"
+        f" {_con_signo(c.beneficio_real(c.propuesta))}"
     )
 
 
