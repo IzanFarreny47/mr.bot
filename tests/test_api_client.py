@@ -853,3 +853,20 @@ def test_get_estadisticas_jornada_de_partido_aplazado_es_none(red):
     aplazado.update(status="postponed", points="-")
     cliente = red.cliente(_servidor({"/ajax/player-gameweek": _ok(aplazado)}))
     assert cliente.get_estadisticas_jornada(58954, 4049) is None
+
+
+def test_clasificacion_con_mil_puntos_o_mas():
+    html = texto("clasificacion.html").replace(
+        '<div class="points"> 574 <span>', '<div class="points"> 1.002 <span>', 1
+    )
+    puntos = sorted(m.puntos for m in _parsear_clasificacion(html))
+    assert 1002 in puntos and 1 not in puntos
+
+
+def test_catalogo_con_un_jugador_sin_valor_no_falla():
+    contenido = copy.deepcopy(datos("lista_jugadores.json"))
+    contenido["players"][0]["value"] = None
+    contenido["players"][1]["prev_value"] = None
+    jugadores = _parsear_catalogo(contenido)
+    assert len(jugadores) == len(contenido["players"]) - 1
+    assert jugadores[0].valor_anterior == jugadores[0].valor

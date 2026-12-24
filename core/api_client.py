@@ -475,8 +475,10 @@ def _filas_clasificacion(panel) -> list[tuple[int, Any]]:
 
 
 def _puntos_fila(a) -> int:
-    # `.points` contiene también `.diff` ("574 Pts +88"): solo la primera cifra.
-    return int(re.match(r"\s*(-?\d+)", a.select_one(".points").get_text())[1])
+    # `.points` contiene también `.diff` ("574 Pts +88"): solo la primera cifra. Desde
+    # 1.000 puntos lleva punto de miles ("1.002 Pts"): antes se leía 1.
+    cifra = re.match(r"\s*(-?[\d.]+)", a.select_one(".points").get_text())[1]
+    return int(cifra.replace(".", ""))
 
 
 def _parsear_clasificacion(html: str) -> list[Manager]:
@@ -686,6 +688,10 @@ def _filtros_listado(offset: int) -> dict[str, Any]:
 def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
     jugadores = []
     for p in datos["players"]:
+        if p.get("value") is None:
+            # Pasó el 13-dic: un jugador sin valor tumbaba toda la recogida.
+            log.warning("Jugador %s sin valor en el listado: se omite", p.get("id"))
+            continue
         dueno = _id_o_none(p["id_uc"])
         jugadores.append(
             JugadorCatalogo(
@@ -694,13 +700,13 @@ def _parsear_catalogo(datos: dict) -> list[JugadorCatalogo]:
                 posicion=_posicion(p["position"]),
                 equipo_id=int(p["id_team"]),
                 valor=_euros(p["value"]),
-                valor_anterior=_euros(p["prev_value"]),
+                valor_anterior=_euros(p.get("prev_value") or p["value"]),
                 puntos=int(p["points"]),
                 media=_media(p["avg"]),
                 estado=p["status"],
                 dueno_id=dueno,
                 # En el listado, `clause` de un libre es su valor, no una cláusula.
-                clausula=_euros(p["clause"]) if dueno else None,
+                clausula=_euros(p["clause"]) if dueno and p.get("clause") else None,
             )
         )
     return jugadores
