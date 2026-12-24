@@ -43,7 +43,9 @@ def test_el_dinero_pierde_valor_antes_del_reinicio(jornada, restantes, valor_din
     p = precio(jornada)
     assert p.jornadas_restantes_mitad == restantes
     assert p.valor_dinero == pytest.approx(valor_dinero)
-    assert p.euros_por_punto == round(250_000 / valor_dinero)
+    # Lo que paga la liga (100k) es dinero; solo el valor competitivo (150k) se
+    # divide (auditoría 2026-11-19, D-4).
+    assert p.euros_por_punto == round(100_000 + 150_000 / valor_dinero)
 
 
 def test_la_jornada_12_aun_es_normal_y_la_16_vuelve_a_serlo():
@@ -71,7 +73,7 @@ def test_explica_la_rampa_en_castellano():
     assert p.factores[0].descripcion == (
         "Quedan 2 jornadas para el reinicio: el dinero sobrante vale un 40 %"
     )
-    assert p.factores[0].aporte == 625_000 - 250_000
+    assert p.factores[0].aporte == 475_000 - 250_000
     assert (
         "Última jornada antes de el reinicio" not in precio(15).factores[0].descripcion
     )
@@ -90,7 +92,7 @@ def test_cerca_del_lider_el_punto_vale_mas():
 
 def test_cerca_del_lider_y_rampa_se_combinan():
     p = precio(14, distancia=12)
-    assert p.euros_por_punto == round(375_000 / 0.4)
+    assert p.euros_por_punto == round((100_000 + 150_000 / 0.4) * 1.5)
     assert len(p.factores) == 2
 
 
@@ -164,21 +166,29 @@ def test_sin_partidos_en_el_horizonte_no_aporta_puntos():
     assert ep_marginal(sin_partidos, mi_plantilla(), CONFIG) == 0
 
 
-def test_el_valor_dinero_reduce_tambien_la_reventa():
+def test_el_fin_de_ciclo_no_descuenta_el_valor_del_jugador():
+    # Jugador y dinero se convierten 1:1 y se pierden igual en un reinicio: el valor
+    # va en euros de hoy (antes ×valor_dinero: toda compra parecía perder dinero).
     nuevo = perfil(40, "DEL", 1.0, valor=3_000_000, delta_7d=-1_000_000)
-    p = precio(14)  # el dinero vale un 40 %
-    v = valor_para_mi(nuevo, mi_plantilla(), p, CONFIG)
-    assert v.valor_financiero == round(0.4 * 2_000_000)
-    assert any("reventa" in f.descripcion for f in v.factores)
+    v = valor_para_mi(nuevo, mi_plantilla(), precio(14), CONFIG)
+    assert v.valor_financiero == 2_000_000
+    assert not any("reventa" in f.descripcion for f in v.factores)
+
+
+def test_comprar_a_su_valor_y_revenderlo_no_pierde_dinero_al_final_del_ciclo():
+    nuevo = perfil(40, "DEL", 0.0, valor=10_000_000, delta_7d=0)
+    for jornada in (5, 13, 14, 15):
+        v = valor_para_mi(nuevo, mi_plantilla(), precio(jornada), CONFIG)
+        assert v.valor_justo - 10_000_000 == 0
 
 
 def test_los_puntos_valen_mas_cuando_el_dinero_vale_menos():
     nuevo = perfil(40, "DEL", 8.0)
     normal = valor_para_mi(nuevo, mi_plantilla(), precio(5), CONFIG)
     final = valor_para_mi(nuevo, mi_plantilla(), precio(15), CONFIG)
-    assert final.valor_puntos == round(final.ep_marginal_h * 2_500_000)
+    assert final.valor_puntos == round(final.ep_marginal_h * 1_600_000)
     assert final.valor_puntos > normal.valor_puntos
-    assert final.valor_financiero < normal.valor_financiero
+    assert final.valor_financiero == normal.valor_financiero
 
 
 def test_los_parametros_de_la_valoracion_salen_de_config():
@@ -203,8 +213,18 @@ def test_ep_mejor_once_suma_el_once_y_el_capitan():
     assert ep_mejor_once(mi_plantilla(), 0, CONFIG) == pytest.approx(46 + 6)
 
 
-def test_ep_mejor_once_sin_once_posible_es_cero():
-    assert ep_mejor_once(mi_plantilla()[:5], 0, CONFIG) == 0.0
+def test_sin_once_posible_cuenta_los_huecos_como_cero_y_no_todo_el_once():
+    # Con 5 jugadores no hay once válido: antes daba 0 y el valor marginal de un
+    # jugador "imprescindible" era el once entero (auditoría 2026-11-19, U5).
+    pocos = mi_plantilla()[:5]
+    assert 0 < ep_mejor_once(pocos, 0, CONFIG) <= sum(p.eps[0] for p in pocos)
+    plantilla = mi_plantilla()
+    portero = next(p for p in plantilla if p.posicion == "POR")
+    sin_portero = [p for p in plantilla if p.posicion != "POR"]
+    # Si el único portero falta, su valor marginal es lo suyo, no el once entero.
+    once = ep_mejor_once(plantilla, 0, CONFIG)
+    assert once - ep_mejor_once(sin_portero, 0, CONFIG) < once / 2
+    assert portero.eps[0] < once / 2
 
 
 def test_ep_horizonte_descuenta_cada_jornada_y_acepta_negativos():

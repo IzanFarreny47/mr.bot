@@ -268,9 +268,9 @@ def test_umbral_de_venta_y_factor_de_precio_salen_de_config():
     assert "bajada" not in por_id(correr(mis, sen=sen, config=cfg))[18].senales
 
 
-def test_el_precio_de_venta_pierde_valor_cuando_el_dinero_vale_menos():
+def test_el_precio_de_venta_va_en_euros_de_hoy_tambien_al_final_del_ciclo():
     cerca_del_reinicio = precio_punto(CONFIG, 15, None)  # valor_dinero 0,1
-    assert precio_venta_esperado(MIS[0], cerca_del_reinicio, CONFIG) == 600_000
+    assert precio_venta_esperado(MIS[0], cerca_del_reinicio, CONFIG) == 6_000_000
     assert precio_venta_esperado(MIS[0], PRECIO, CONFIG) == 6_000_000
 
 

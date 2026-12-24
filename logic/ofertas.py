@@ -56,7 +56,7 @@ class _Evaluada:
 
     oferta: dict
     nombre: str
-    recibido: int  # lo que vale lo que ofrecen (dinero + trueque), ya con valor_dinero
+    recibido: int  # lo que vale lo que ofrecen (dinero + trueque), en euros de hoy
     valor_justo: int
     margen_bruto: int
     coste_rival: int  # extra por reforzar a un rival directo
@@ -111,9 +111,7 @@ def _evaluar(
         for j in oferta["trueque"]
         if j in features.jugadores
     )
-    recibido = round(
-        (oferta["importe"] + cfg["factor_trueque"] * trueque) * precio.valor_dinero
-    )
+    recibido = round(oferta["importe"] + cfg["factor_trueque"] * trueque)
     bruto = recibido - valor_justo
 
     rival = modelo.perfiles.get(oferta["ofertante_id"])
@@ -143,7 +141,7 @@ def _evaluar(
                 f"Incluye {n} jugador{'es' if n != 1 else ''} a cambio, valorado"
                 f"{'s' if n != 1 else ''} al {pct(cfg['factor_trueque'])} de su "
                 "valor",
-                round(cfg["factor_trueque"] * trueque * precio.valor_dinero),
+                round(cfg["factor_trueque"] * trueque),
             )
         )
     if directo:

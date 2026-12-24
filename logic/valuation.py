@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
 from logic.expected_points import PrediccionPuntos
-from logic.features import FeaturesJugador
+from logic.features import FeaturesJugador, fin_de_ciclo
 from logic.formato import coma, millones
 from logic.market_trend import PrediccionValor
 from logic.optimizer import CandidatoOnce, Once, mejores_onces
@@ -55,17 +55,6 @@ class Valoracion:
     factores: tuple[Factor, ...]  # aportes en euros
 
 
-def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:
-    """Última jornada del ciclo en curso: `liga.fin_ciclo` mientras no se haya pasado
-    (null o pasado: la última de la temporada). El ciclo lo deciden los managers de
-    cada liga (p. ej. reiniciar a mitad de temporada), no Mister."""
-    liga = config["liga"]
-    fin = liga.get("fin_ciclo")
-    if fin is not None and jornada_proxima <= fin:
-        return fin
-    return liga["jornadas_temporada"]
-
-
 def _reinicio_antes_del_final(config: dict, jornada_proxima: int) -> bool:
     return fin_de_ciclo(config, jornada_proxima) < config["liga"]["jornadas_temporada"]
 
@@ -85,15 +74,23 @@ def precio_punto(
         final = cfg["valor_dinero_final"]
         valor_dinero = 1 - (1 - final) * (rampa - restantes) / rampa
 
-    # El estilo de juego (logic/perfil.py) multiplica el precio entero del punto.
-    base = (liga["dinero_por_punto"] + cfg["valor_competitivo"]) * cfg.get(
-        "factor_estilo", 1.0
-    )
+    # Todo en euros de hoy. Lo que paga la liga por punto es dinero y pierde valor
+    # como el resto (no se divide); el valor competitivo de un punto no se pierde con
+    # el reinicio, así que en euros de hoy vale más cuando el dinero vale menos
+    # (auditoría 2026-11-19, D-4). El estilo de juego (logic/perfil.py) multiplica el
+    # precio entero del punto.
+    estilo = cfg.get("factor_estilo", 1.0)
+    base = (liga["dinero_por_punto"] + cfg["valor_competitivo"]) * estilo
     cerca = (
         distancia_lider is not None and distancia_lider <= cfg["distancia_cerca_lider"]
     )
-    con_lider = base * (cfg["multiplicador_si_cerca_lider"] if cerca else 1)
-    euros = round(con_lider / valor_dinero)
+    multiplicador = cfg["multiplicador_si_cerca_lider"] if cerca else 1
+    con_lider = base * multiplicador
+    euros = round(
+        (liga["dinero_por_punto"] + cfg["valor_competitivo"] / valor_dinero)
+        * estilo
+        * multiplicador
+    )
 
     factores: list[Factor] = []
     if cerca:
@@ -194,9 +191,33 @@ def mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> Once | No
 
 
 def ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
-    """Puntos esperados del mejor once de la jornada `k` (0 si no se puede formar)."""
+    """Puntos esperados del mejor once de la jornada `k`. Si no se puede formar
+    (falta gente disponible en alguna posición), el mejor once dejando huecos: así
+    un jugador que falta nunca "vale" el once entero (antes daba 0 y su valor marginal
+    era todo el once: 28-38M por jugadores de 0,17M, auditoría 2026-11-19, M4-3)."""
     once = mejor_once(perfiles, k, config)
-    return once.ep_total if once else 0.0
+    if once:
+        return once.ep_total
+    return _ep_once_con_huecos(perfiles, k, config)
+
+
+def _ep_once_con_huecos(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
+    """EP del mejor once posible con los que hay, contando 0 en los puestos que no se
+    pueden llenar: la mejor formación por posición, sin capitán (sin once válido no
+    hay alineación que puntúe entera)."""
+    candidatos = [c for c in candidatos_jornada(perfiles, k) if c.p_juega > 0]
+    por_posicion: dict[str, list[float]] = {}
+    for c in candidatos:
+        por_posicion.setdefault(c.posicion, []).append(c.ep)
+    for eps in por_posicion.values():
+        eps.sort(reverse=True)
+    mejor = 0.0
+    for formacion in config["liga"]["formaciones"]:
+        defensas, medios, delanteros = (int(n) for n in formacion.split("-"))
+        necesarios = {"POR": 1, "DEF": defensas, "MED": medios, "DEL": delanteros}
+        total = sum(sum(por_posicion.get(pos, [])[:n]) for pos, n in necesarios.items())
+        mejor = max(mejor, total)
+    return mejor
 
 
 def ep_horizonte(
@@ -259,16 +280,19 @@ def valor_para_mi(
     config: dict,
     ks: Sequence[int] | None = None,
 ) -> Valoracion:
-    """`valor_justo = valor_dinero × (valor + peso × ΔV_7d) + EP_marginal × €/punto`
-    (`peso`: `valoracion.peso_subidas` o `peso_bajadas`, del estilo de juego), con los
-    puntos de las jornadas `ks` (por defecto, todo el horizonte).
+    """`valor_justo = (valor + peso × ΔV_7d) + EP_marginal × €/punto` (`peso`:
+    `valoracion.peso_subidas` o `peso_bajadas`, del estilo de juego), con los puntos de
+    las jornadas `ks` (por defecto, todo el horizonte).
 
-    El valor de mercado también se multiplica por `valor_dinero`: tras el reinicio se
-    pierde la plantilla, así que revenderla deja de valer."""
+    Todo en euros de hoy: el jugador se convierte en dinero 1:1 (se vende ≈ a su
+    valor) y los dos se pierden igual en un reinicio, así que el fin de ciclo no
+    descuenta el valor (sí lo pagado no lo descuenta nadie): solo sube el precio del
+    punto (`precio_punto`). Antes se descontaba solo el valor del jugador y cualquier
+    compra parecía perder dinero (auditoría 2026-11-19, D-1)."""
     marginal = ep_marginal(jugador, mi_plantilla, config, ks)
     jornadas = config["horizonte_jornadas"] if ks is None else len(ks)
     delta = cambio_esperado(jugador.delta_7d, config)
-    financiero = round(precio.valor_dinero * (jugador.valor + delta))
+    financiero = round(jugador.valor + delta)
     valor_puntos = round(marginal * precio.euros_por_punto)
 
     factores = [
@@ -281,7 +305,7 @@ def valor_para_mi(
             f"Valor {millones(jugador.valor)} con "
             f"{'subida' if jugador.delta_7d >= 0 else 'bajada'} de "
             f"{millones(jugador.delta_7d)} esperada en 7 días",
-            jugador.delta_7d * precio.valor_dinero,
+            jugador.delta_7d,
         ),
     ]
     if delta != jugador.delta_7d:
@@ -290,14 +314,7 @@ def valor_para_mi(
                 "Tu estilo de juego pesa "
                 + ("más" if abs(delta) > abs(jugador.delta_7d) else "menos")
                 + (" las subidas" if jugador.delta_7d >= 0 else " las bajadas"),
-                (delta - jugador.delta_7d) * precio.valor_dinero,
-            )
-        )
-    if precio.valor_dinero < 1:
-        factores.append(
-            Factor(
-                "El dinero pierde valor: la reventa vale menos",
-                financiero - (jugador.valor + delta),
+                delta - jugador.delta_7d,
             )
         )
     return Valoracion(

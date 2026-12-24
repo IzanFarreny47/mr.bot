@@ -250,3 +250,40 @@ def test_sin_datos_todo_queda_vacio(bd):
     assert s.liga.managers == ()
     assert s.liga.eventos == ()
     assert s.liga.puntos == {}
+
+
+def test_un_partido_adelantado_no_se_cuela_y_la_15_si_llega():
+    # Como la temporada de verdad: la 23 tiene un partido adelantado al 2-dic (y
+    # acaba en febrero) y la 15-16 tienen fechas provisionales (inicio = fin).
+    jornadas = [
+        _jornada(4056, 14, d(11, 27), d(11, 30)),
+        _jornada(4057, 15, d(12, 6), d(12, 6)),
+        _jornada(4058, 16, d(12, 13), d(12, 13)),
+        _jornada(4064, 22, datetime(2027, 1, 30, 19, tzinfo=UTC), None),
+        _jornada(4065, 23, d(12, 2), datetime(2027, 2, 7, 19, tzinfo=UTC)),
+        _jornada(4066, 24, datetime(2027, 2, 13, 19, tzinfo=UTC), None),
+    ]
+    # Antes salía la 23 del 30-nov al 6-dic y luego la 16: la 15 nunca.
+    assert proxima_jornada(jornadas, d(12, 1))["numero"] == 15
+    assert proxima_jornada(jornadas, d(12, 3))["numero"] == 15
+    # La 15, con fechas provisionales, dura un fin de semana normal.
+    assert proxima_jornada(jornadas, d(12, 7))["numero"] == 15
+    assert proxima_jornada(jornadas, d(12, 10))["numero"] == 16
+
+
+def test_fechas_efectivas_de_aplazados_adelantados_y_provisionales():
+    from logic.features import fechas_efectivas
+
+    jornadas = [
+        _jornada(1, 7, d(10, 2), d(10, 5)),
+        _jornada(2, 8, d(10, 9), d(12, 9)),  # aplazado: el suelto es el del final
+        _jornada(3, 9, d(10, 16), d(10, 19)),
+        _jornada(4, 22, datetime(2027, 1, 30, 19, tzinfo=UTC), None),
+        _jornada(5, 23, d(12, 2), datetime(2027, 2, 7, 19, tzinfo=UTC)),
+        _jornada(6, 15, d(12, 6), d(12, 6)),  # provisional
+    ]
+    ef = fechas_efectivas(jornadas)
+    assert ef[2] == (d(10, 9), d(10, 9) + timedelta(days=3))
+    assert ef[5][0] == datetime(2027, 2, 4, 19, tzinfo=UTC)  # el grueso, en febrero
+    assert ef[6] == (d(12, 6), d(12, 6) + timedelta(days=3))
+    assert ef[1] == (d(10, 2), d(10, 5))  # una normal, igual

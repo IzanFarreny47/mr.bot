@@ -310,3 +310,48 @@ def test_datos_motor_se_puede_montar_a_mano():
     )
     resultado = calcular_features(datos, CONFIG, CORTE)
     assert resultado.jugadores[9] == FeaturesJugador(9, "X", "DEF", 1)
+
+
+def test_una_jornada_vieja_con_un_aplazado_no_es_el_proximo_partido():
+    # La 5 tiene un partido aplazado a dentro de un mes: sigue "abierta", pero el
+    # próximo partido es el de la 8 (antes se colaba la 5 y el once usaba su rival).
+    import dataclasses
+
+    from tests.builders import CORTE, mini_liga
+    from tests.builders import inicio as ini
+
+    datos = mini_liga()
+    jornadas = [
+        {**j, "fin": ini(12)} if j["numero"] == 5 else j for j in datos.jornadas
+    ]
+    calendario = [
+        *datos.calendario,
+        {
+            "jornada_id": 105,
+            "equipo_id": 10,
+            "rival_id": 99,
+            "inicio": ini(5),
+            "local": False,
+        },
+    ]
+    datos = dataclasses.replace(datos, jornadas=jornadas, calendario=calendario)
+    f = calcular_features(datos, CONFIG, CORTE)
+    j = next(iter(f.jugadores.values()))
+    assert [p.numero for p in j.proximos] == [8, 9, 10, 11]
+
+
+def test_los_puntos_tras_el_fin_del_ciclo_no_cuentan():
+    from copy import deepcopy
+
+    from logic import availability, expected_points
+    from tests.builders import CONFIG_MOTOR, CORTE, mini_liga
+
+    config = deepcopy(CONFIG_MOTOR)
+    f = calcular_features(mini_liga(), config, CORTE)
+    j = next(iter(f.jugadores.values()))
+    disp = availability.predecir(j, f, config)
+    con_todo = expected_points.predecir(j, disp, f, config)
+    config["liga"]["fin_ciclo"] = 9  # la 10 y la 11 son de después de un reinicio
+    cortado = expected_points.predecir(j, disp, f, config)
+    assert len(con_todo.ep_jornadas) == 4
+    assert [x.numero for x in cortado.ep_jornadas] == [8, 9]
