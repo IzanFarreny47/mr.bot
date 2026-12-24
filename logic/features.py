@@ -225,6 +225,10 @@ class Situacion:
     mercado: tuple[dict, ...] = ()
     mis_puntos: int | None = None
     puntos_lider: int | None = None  # el líder entre los managers activos
+    # Lo que me saca el líder o, en negativo, lo que saco yo al segundo. Con una jornada
+    # a medias, antes de ella: los puntos provisionales dependen de qué equipos han
+    # jugado ya, no de cómo va la liga.
+    distancia_cabeza: int | None = None
     proxima_jornada: JornadaProxima | None = None
     # Inicio de la próxima jornada (o la que está en curso) y de las siguientes, los
     # conocidos y en orden: el calendario real, con jornadas entre semana y parones.
@@ -241,6 +245,12 @@ class Situacion:
     mis_clausulas: tuple[dict, ...] = ()
 
 
+def _distancia_cabeza(activos: list[dict]) -> int | None:
+    mios = next((m["puntos_totales"] for m in activos if m["es_yo"]), None)
+    mejor = max((m["puntos_totales"] for m in activos if not m["es_yo"]), default=None)
+    return mejor - mios if mejor is not None and mios is not None else None
+
+
 def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     """Lee de la BD mi situación conocida a `fecha_corte`."""
     mi_id = bd.mi_id()
@@ -253,6 +263,12 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
     efectivas = fechas_efectivas(jornadas)
+    empieza = efectivas[proxima["jornada_id"]][0] if proxima else None
+    antes_de_empezar = (
+        [m for m in bd.clasificacion_hasta(empieza) if m["activo"]]
+        if empieza is not None and empieza <= fecha_corte
+        else []
+    )
     lecturas = [m["leido_en"] for m in mercado]
     if plantilla is not None:
         lecturas.append(plantilla["leido_en"])
@@ -266,6 +282,7 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         mercado=tuple(mercado),
         mis_puntos=mis_puntos,
         puntos_lider=max((m["puntos_totales"] for m in activos), default=None),
+        distancia_cabeza=_distancia_cabeza(antes_de_empezar or activos),
         # Con el inicio efectivo: un partido adelantado no hace "empezada" a la
         # jornada semanas antes (bloqueo de cláusulas, mercados que quedan...).
         proxima_jornada=JornadaProxima(

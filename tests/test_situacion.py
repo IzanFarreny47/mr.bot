@@ -44,6 +44,7 @@ def test_lee_mi_situacion(liga):
         s.mercado[0].keys()
     )
     assert (s.mis_puntos, s.puntos_lider) == (564, 574)
+    assert s.distancia_cabeza == 10
     assert s.datos_leidos_en == T0
 
 
@@ -230,6 +231,35 @@ def test_no_mira_al_futuro(liga):
     assert despues.datos_leidos_en == tarde
 
 
+def _puntos(bd, yo, rival, cuando):
+    tabla = _parsear_clasificacion(texto("clasificacion.html"))
+    bd.guardar_clasificacion(
+        [
+            dataclasses.replace(m, puntos=yo if m.manager_id == YO else rival)
+            for m in tabla
+        ],
+        YO,
+        cuando,
+    )
+
+
+def test_de_lider_la_distancia_es_mi_ventaja(liga):
+    bd, _ = liga
+    _puntos(bd, 700, 580, T0 + timedelta(minutes=5))
+    assert cargar_situacion(bd, T1).distancia_cabeza == -120
+
+
+def test_a_media_jornada_cuenta_la_distancia_de_antes_de_empezar(liga):
+    bd, _ = liga
+    empieza = min(cargar_situacion(bd, T1).inicios_jornadas)
+    _puntos(bd, 600, 595, empieza - timedelta(hours=3))
+    _puntos(bd, 640, 600, empieza + timedelta(days=1))  # los míos ya han jugado
+    durante = cargar_situacion(bd, empieza + timedelta(days=1, hours=1))
+    assert durante.proxima_jornada.inicio == empieza
+    assert durante.distancia_cabeza == -5
+    assert durante.mis_puntos == 640
+
+
 def test_las_ofertas_cerradas_no_cuentan(liga):
     bd, _ = liga
     cerrado = datetime(2026, 10, 27, 16, 30, tzinfo=UTC)
@@ -245,6 +275,7 @@ def test_sin_datos_todo_queda_vacio(bd):
     assert s.mis_clausulas == ()
     assert s.mis_puntos is None
     assert s.puntos_lider is None
+    assert s.distancia_cabeza is None
     assert s.proxima_jornada is None
     assert s.datos_leidos_en is None
     assert s.liga.managers == ()

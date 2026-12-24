@@ -232,3 +232,18 @@ def test_lo_que_vende_otro_manager_no_se_mide(monkeypatch):
         lambda bd, c: con_mercado(oferta_fichable(vendedor=RIVAL)),
     )
     assert simular(_Bd(), CONFIG_MOTOR, AHORA, 60) == []
+
+
+def test_se_simula_con_el_recorte_por_riesgo_como_el_bot(mercado, monkeypatch):
+    from logic import recommender
+
+    vistos = []
+    original = recommender.evaluar_oferta
+
+    def espia(*args):
+        vistos.append(args[9])
+        return original(*args)
+
+    monkeypatch.setattr(recommender, "evaluar_oferta", espia)
+    simular(_Bd(), CONFIG_MOTOR, AHORA, 60)
+    assert vistos and vistos[0].jugador_id == 16

@@ -107,8 +107,8 @@ precio_punto:                  # € que vale 1 punto esperado para mí (plan C.
   valor_competitivo: 150000    # + liga.dinero_por_punto (100.000) = 250.000 €/punto (acordado)
   rampa_jornadas: 3            # jornadas antes del fin del ciclo (liga.fin_ciclo) en que el dinero pierde valor
   valor_dinero_final: 0.1      # en la última jornada de cada mitad, 1 € sobrante vale 0,1 €
-  multiplicador_si_cerca_lider: 1.5
-  distancia_cerca_lider: 30    # puntos (o menos) por detrás del líder
+  multiplicador_si_cerca_lider: 1.5  # empatado en cabeza; baja en línea recta hasta 1...
+  distancia_cerca_lider: 30    # ...a estos puntos del líder (o de ventaja sobre el segundo, si lo eres)
 
 alineacion:                    # D3 (logic/optimizer.py)
   capitan_min_p_juega: 0.7     # P(jugar) mínima para ser capitán (x3 sobre alguien dudoso es una apuesta grande)

@@ -145,7 +145,7 @@ def test_no_mira_al_futuro():
 
 def test_el_precio_usa_el_numero_de_la_jornada_y_la_distancia():
     sit = situacion_motor(
-        proxima_jornada=JornadaProxima(115, 15, inicio(8)), puntos_lider=100
+        proxima_jornada=JornadaProxima(115, 15, inicio(8)), distancia_cabeza=0
     )
     r = motor(sit=sit)
     assert r.precio.jornadas_restantes_mitad == 0
