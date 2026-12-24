@@ -12,6 +12,7 @@ configuración con los recalibrados y propone los nuevos: cambiarlos es a mano, 
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -22,7 +23,6 @@ from logic.features import DIAS_HUECO_MAX, fechas_efectivas
 from logic.market_trend import (
     VARIABLES,
     efecto_sorpresa,
-    inercia,
     puntos_sorpresa,
     variables_valor,
 )
@@ -128,8 +128,22 @@ def filas_validas(p: pd.DataFrame, h: int) -> pd.DataFrame:
     return p[(cambios < CAMBIO_MAXIMO).all(axis=1)]
 
 
-def predecir(p: pd.DataFrame, pesos: dict[str, float]) -> np.ndarray:
-    return np.array([inercia(x, pesos) for x in p[list(VARIABLES)].to_dict("records")])
+Pesos = dict[str, float] | list[dict[str, float]]  # únicos, o uno por franja
+# Una franja con menos filas usa los pesos ajustados con todas.
+MIN_FILAS_FRANJA = 400
+
+
+def predecir(p: pd.DataFrame, pesos: Pesos, franjas: Sequence[int] = ()) -> np.ndarray:
+    """La inercia de cada fila (`market_trend.inercia`), de una vez."""
+    X = np.c_[p[list(VARIABLES)].to_numpy(float), np.ones(len(p))]
+    juegos = [pesos] if isinstance(pesos, dict) else pesos
+    coef = np.array(
+        [[w.get(v, 0.0) for v in (*VARIABLES, "constante")] for w in juegos]
+    )
+    if isinstance(pesos, dict):
+        return X @ coef[0]
+    franja = np.searchsorted(franjas, p["valor"].to_numpy(float), side="right")
+    return (X * coef[np.minimum(franja, len(coef) - 1)]).sum(axis=1)
 
 
 def metricas(y: np.ndarray, f: np.ndarray) -> Metricas:
@@ -140,8 +154,13 @@ def metricas(y: np.ndarray, f: np.ndarray) -> Metricas:
     return Metricas(len(y), acierto, float(np.abs(y - f).mean()), r2)
 
 
-def ajustar(p: pd.DataFrame, h: int) -> dict[str, float]:
-    """Pesos por mínimos cuadrados (con constante) para el horizonte `h`."""
+def ajustar(p: pd.DataFrame, h: int, franjas: Sequence[int] = ()) -> Pesos:
+    """Pesos por mínimos cuadrados (con constante) para el horizonte `h`; con
+    `franjas`, unos por cada franja de precio."""
+    if franjas:
+        franja = np.searchsorted(franjas, p["valor"].to_numpy(float), side="right")
+        grupos = [p[franja == i] for i in range(len(franjas) + 1)]
+        return [ajustar(g if len(g) >= MIN_FILAS_FRANJA else p, h) for g in grupos]
     X = np.c_[p[list(VARIABLES)].to_numpy(float), np.ones(len(p))]
     coef, *_ = np.linalg.lstsq(X, p[f"y{h}"].to_numpy(float), rcond=None)
     pesos = dict(zip(VARIABLES, coef[:-1].tolist(), strict=True))
@@ -149,7 +168,7 @@ def ajustar(p: pd.DataFrame, h: int) -> dict[str, float]:
 
 
 def validar(
-    p: pd.DataFrame, h: int, pesos: dict[str, float] | None = None
+    p: pd.DataFrame, h: int, pesos: Pesos | None = None, franjas: Sequence[int] = ()
 ) -> Metricas | None:
     """Métricas avanzando en el tiempo. Con `pesos`, los fijos (los de la config);
     sin ellos, reajustando cada mes con los anteriores."""
@@ -162,18 +181,22 @@ def validar(
             antes = p[p["fecha"] + pd.Timedelta(days=h) < mes.start_time]
             if antes.empty:
                 continue
-            usados = ajustar(antes, h)
+            usados = ajustar(antes, h, franjas)
         else:
             usados = pesos
         ys.append(prueba[f"y{h}"].to_numpy(float))
-        fs.append(predecir(prueba, usados))
+        fs.append(predecir(prueba, usados, franjas))
     if not ys:
         return None
     return metricas(np.concatenate(ys), np.concatenate(fs))
 
 
 def validar_desde(
-    p: pd.DataFrame, h: int, pesos: dict[str, float], desde: pd.Timestamp
+    p: pd.DataFrame,
+    h: int,
+    pesos: Pesos,
+    desde: pd.Timestamp,
+    franjas: Sequence[int] = (),
 ) -> tuple[Metricas, Metricas] | None:
     """Solo en los días posteriores a `desde` (la última calibración): los `pesos`
     de la config frente a reajustarlos cada semana con todo lo anterior a esa semana
@@ -189,8 +212,8 @@ def validar_desde(
         if antes.empty:
             continue
         ys.append(prueba[f"y{h}"].to_numpy(float))
-        actuales.append(predecir(prueba, pesos))
-        reajustados.append(predecir(prueba, ajustar(antes, h)))
+        actuales.append(predecir(prueba, pesos, franjas))
+        reajustados.append(predecir(prueba, ajustar(antes, h, franjas), franjas))
     if not ys:
         return None
     y = np.concatenate(ys)
@@ -205,14 +228,15 @@ def calibrar(p: pd.DataFrame, config: dict) -> dict:
     mes y de "no cambia nada", y los pesos nuevos ajustados con todo el histórico.
     `p`: el de `panel`."""
     cfg = config["tendencia_valor"]
+    franjas = cfg.get("franjas_valor") or ()
     salida = {}
     for h in HORIZONTES:
         validas = filas_validas(p, h)
         salida[h] = {
-            "actuales": validar(p, h, cfg[f"pesos_{h}d"]),
-            "recalibrados": validar(p, h),
+            "actuales": validar(p, h, cfg[f"pesos_{h}d"], franjas),
+            "recalibrados": validar(p, h, franjas=franjas),
             "sin_cambio": validar(p, h, {v: 0.0 for v in VARIABLES}),
-            "pesos_nuevos": ajustar(validas, h) if len(validas) else None,
+            "pesos_nuevos": ajustar(validas, h, franjas) if len(validas) else None,
             "desde": validas["fecha"].min() if len(validas) else None,
             "hasta": validas["fecha"].max() if len(validas) else None,
         }
@@ -297,7 +321,8 @@ def calibrar_sorpresa(
 
 
 def _calibrar_dia(m: pd.DataFrame, h: int, dias: int, cfg: dict):
-    resto = (m[f"y{h}"] - predecir(m, cfg[f"pesos_{h}d"])) * m["valor"]
+    franjas = cfg.get("franjas_valor") or ()
+    resto = (m[f"y{h}"] - predecir(m, cfg[f"pesos_{h}d"], franjas)) * m["valor"]
     ajustes, sin, con, actual = [], [], [], []
     for jornada in sorted(m["jornada_id"].unique()):
         prueba = m["jornada_id"] == jornada

@@ -24,7 +24,7 @@ from logic.clausulas import (
     recomendar_clausulas,
     riesgos_clausula,
 )
-from logic.compras import recomendar_compras
+from logic.compras import Compra, evaluar_oferta, recomendar_compras
 from logic.expected_points import PrediccionPuntos
 from logic.features import DatosMotor, Features, Situacion, calcular_features
 from logic.formato import coma, millones, mult
@@ -55,6 +55,7 @@ from logic.valuation import (
 from logic.ventas import PlanVenta, Senales, evaluar_ventas, vender_para
 
 _SEGUNDOS_HORA = 3600
+_SIN_LIMITE = 10**12  # euros: valorar una oferta sin mirar el saldo
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +261,24 @@ def _predecir(
     return _Modelos(hoy, disp, puntos, valores)
 
 
+def _momento(
+    situacion: Situacion, config: dict, fecha_corte: datetime
+) -> tuple[int | None, PrecioPunto, int]:
+    """(mi distancia al líder, lo que vale un punto, días hasta la próxima jornada)."""
+    jornada = situacion.proxima_jornada
+    distancia = (
+        max(0, situacion.puntos_lider - situacion.mis_puntos)
+        if situacion.puntos_lider is not None and situacion.mis_puntos is not None
+        else None
+    )
+    dias = (
+        max(0, (dia_madrid(jornada.inicio) - dia_madrid(fecha_corte)).days)
+        if jornada.inicio
+        else 0
+    )
+    return distancia, precio_punto(config, jornada.numero, distancia), dias
+
+
 def _constructor_perfiles(
     modelos: _Modelos, dias: int, config: dict
 ) -> Callable[[int], PerfilJugador | None]:
@@ -414,6 +433,46 @@ def _decisiones(
     return recomendaciones, plan
 
 
+@dataclass(frozen=True, slots=True)
+class MercadoValorado:
+    """Todas las ofertas del mercado valoradas, sin mirar el dinero ni las plazas."""
+
+    features: Features
+    precio: PrecioPunto
+    perfiles: list[PerfilJugador]  # mi plantilla
+    mercado: dict[int, PerfilJugador]
+    evaluadas: dict[int, Compra | dict]  # la compra o el porqué de que no lo sea
+
+
+def valorar_mercado(
+    datos: DatosMotor, situacion: Situacion, config: dict, fecha_corte: datetime
+) -> MercadoValorado | None:
+    """Lo que el bot pensaba de cada oferta a `fecha_corte`, se pudiera pagar o no
+    (para `core/simulacion.py`). Sin los datos de ayer ni el recorte por riesgo, que
+    aquí apenas cambian nada. None sin plantilla o sin jornada próxima."""
+    if situacion.proxima_jornada is None or not situacion.mis_jugadores:
+        return None
+    modelos = _predecir(datos, None, config, fecha_corte)
+    _, precio, dias = _momento(situacion, config, fecha_corte)
+    perfil = _constructor_perfiles(modelos, dias, config)
+    mios = [p for jid in situacion.mis_jugadores if (p := perfil(jid)) is not None]
+    mercado, _ = _perfiles_ajenos(situacion, perfil)
+    rivales = construir_modelo(datos, situacion, config, fecha_corte)
+    evaluadas = {}
+    with cache_onces():
+        for oferta in situacion.mercado:
+            jid = oferta["jugador_id"]
+            suya = situacion.mi_id is not None and (
+                oferta.get("vendedor_id") == situacion.mi_id
+            )
+            if jid in mercado and jid not in situacion.mis_jugadores and not suya:
+                evaluadas[jid] = evaluar_oferta(
+                    oferta, mercado[jid], modelos.features.jugadores[jid],
+                    modelos.features, mios, precio, _SIN_LIMITE, config, rivales,
+                )  # fmt: skip
+    return MercadoValorado(modelos.features, precio, mios, mercado, evaluadas)
+
+
 def ejecutar_motor(
     datos: DatosMotor,
     datos_ayer: DatosMotor | None,
@@ -442,21 +501,9 @@ def _ejecutar_motor(
     motivo = _precondiciones(situacion, config, fecha_corte)
     if motivo is not None:
         return _sin_recomendar(fecha_corte, motivo)
-    jornada = situacion.proxima_jornada  # no es None: lo garantiza _precondiciones
-
     modelos = _predecir(datos, datos_ayer, config, fecha_corte)
     hoy = modelos.features
-    distancia = (
-        max(0, situacion.puntos_lider - situacion.mis_puntos)
-        if situacion.puntos_lider is not None and situacion.mis_puntos is not None
-        else None
-    )
-    precio = precio_punto(config, jornada.numero, distancia)
-    dias = (
-        max(0, (dia_madrid(jornada.inicio) - dia_madrid(fecha_corte)).days)
-        if jornada.inicio
-        else 0
-    )
+    distancia, precio, dias = _momento(situacion, config, fecha_corte)
     perfil = _constructor_perfiles(modelos, dias, config)
     perfiles, nombres, senales, alertas = _perfiles(situacion, modelos, perfil)
 

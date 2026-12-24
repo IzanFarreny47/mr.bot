@@ -291,7 +291,7 @@ def evaluar_oferta(
     defensivo al valor justo. Con `riesgo` (M4) la puja máxima se multiplica por
     `1 − riesgo.lambda × riesgo.total`."""
     cfg = config["mercado"]
-    oferta = {**oferta, "posicion": j.posicion}
+    oferta = {**oferta, "posicion": j.posicion, "delta_pct_7d": j.delta_pct_7d}
     ks = jornadas_que_cuentan(features, config)
     valoracion = valor_para_mi(perfil, mi_plantilla, precio, config, ks)
     defensa = None

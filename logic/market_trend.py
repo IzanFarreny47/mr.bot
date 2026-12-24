@@ -6,14 +6,19 @@ la llama. Sin término de popularidad: no hay datos.
 La inercia es un modelo lineal (Fase 7) con pesos propios a 1 y a 7 días
 (`tendencia_valor.pesos_1d` y `pesos_7d`), calibrados con el histórico de valores por
 `python main.py calibrar` (`core/backtest_valor.py`), que usa estas mismas
-`variables_valor` e `inercia`. En Mister el valor tiene mucha inercia, y más al bajar
-que al subir. Encima se suman la sorpresa de la última jornada (en euros por punto: el
-mercado paga los puntos parecido valga lo que valga el jugador) y los cambios de rol y
-las bajas nuevas, que el histórico de valores solo no ve.
+`variables_valor` e `inercia`. Los pesos van por franja de precio
+(`tendencia_valor.franjas_valor`): un jugador de 20M y uno de 300.000 € no se mueven
+igual, y con unos pesos para todos los baratos mandaban sobre los caros. En Mister el
+valor tiene mucha inercia, y más al bajar que al subir. Encima se suman la sorpresa de
+la última jornada (en euros por punto: el mercado paga los puntos parecido valga lo que
+valga el jugador) y los cambios de rol y las bajas nuevas, que el histórico de valores
+solo no ve.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from core.tiempo import dia_madrid
@@ -88,6 +93,18 @@ def variables_valor(
 def inercia(x: dict[str, float], pesos: dict[str, float]) -> float:
     """Cambio de valor (fracción) que da la inercia con unos pesos."""
     return pesos.get("constante", 0.0) + sum(pesos[v] * x[v] for v in VARIABLES)
+
+
+def pesos_de(
+    pesos: dict[str, float] | list[dict[str, float]],
+    valor: float,
+    franjas: Sequence[int] = (),
+) -> dict[str, float]:
+    """Los pesos de la franja de precio de `valor` (`tendencia_valor.franjas_valor`), o
+    los únicos si no van por franjas."""
+    if isinstance(pesos, dict):
+        return pesos
+    return pesos[min(bisect_right(franjas, valor), len(pesos) - 1)]
 
 
 def pct_en_dias(pred: PrediccionValor, dias: int) -> float:
@@ -187,10 +204,11 @@ def predecir(
         j.valor_min_365,
     )
     media_3d = x["d3"] / 3
-    inercia_1d = inercia(x, cfg["pesos_1d"])
-    inercia_7d = inercia(x, cfg["pesos_7d"])
+    franjas = cfg.get("franjas_valor") or ()
+    pesos = pesos_de(cfg["pesos_7d"], j.valor, franjas)
+    inercia_1d = inercia(x, pesos_de(cfg["pesos_1d"], j.valor, franjas))
+    inercia_7d = inercia(x, pesos)
     # Los factores, con su aporte a los 7 días: la tendencia y la volatilidad.
-    pesos = cfg["pesos_7d"]
     tendencia = sum(pesos[v] * x[v] for v in ("d1", "d3", "d7", "d1_sube", "racha"))
     color = "en verde" if x["d1"] > 0 else "en rojo" if x["d1"] < 0 else "estable"
     sumar(

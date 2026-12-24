@@ -155,6 +155,26 @@ def test_config_example_tiene_los_parametros_de_m5():
         "masa_previa",
         "margen_masa",
         "peso_necesidad",
+        "peso_tendencia",
+        "tendencia_max",
+        "suavizado_actividad",
         "distancia_rival_directo",
         "factor_defensivo",
     }
+
+
+def test_las_calibraciones_de_config_example_cuadran_con_el_codigo():
+    """Unos pesos por franja (uno más que límites) y con todas las variables."""
+    from logic.availability import VARIABLES_CORRECCION
+    from logic.market_trend import VARIABLES
+
+    config = yaml.safe_load((RAIZ / "config.example.yaml").read_text(encoding="utf-8"))
+    m3 = config["tendencia_valor"]
+    for h in (1, 7):
+        assert len(m3[f"pesos_{h}d"]) == len(m3["franjas_valor"]) + 1
+        assert all(w.keys() == {*VARIABLES, "constante"} for w in m3[f"pesos_{h}d"])
+    m1 = config["disponibilidad"]["correccion"]
+    assert m1.keys() == {"con_fuente", "sin_fuente"}
+    assert all(w.keys() == {*VARIABLES_CORRECCION, "constante"} for w in m1.values())
+    rivales = config["rivales"]
+    assert len(rivales["q_base"]) == len(rivales["franjas_valor"]) + 1

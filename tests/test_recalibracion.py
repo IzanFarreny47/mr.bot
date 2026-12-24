@@ -8,6 +8,7 @@ from core import backtest_valor
 from core.recalibracion import (
     Revision,
     _brusco,
+    proponer_puntos,
     proponer_rivales,
     proponer_valor,
     revisar_puntos,
@@ -17,7 +18,7 @@ from core.recalibracion import (
 from logic import mensajes
 from logic.market_trend import VARIABLES
 from tests.builders import CONFIG_MODELOS as CONFIG
-from tests.builders import modelo
+from tests.builders import casos_de_puntos, modelo
 
 INICIO = date(2026, 1, 1)
 
@@ -105,8 +106,34 @@ def test_m5_al_dia_si_cuadra():
     assert r.estado == "al_dia"
 
 
-def test_m1_m2_avisa_cuando_hay_jornadas_con_alineaciones():
-    assert revisar_puntos({"con datos externos": None}, CONFIG).estado == "faltan_datos"
+def _config_puntos(correccion, previa):
+    config = _config("2026-06-01")
+    config["disponibilidad"] |= {
+        "calibrado_hasta": "2026-11-01",
+        "correccion": {"con_fuente": correccion, "sin_fuente": correccion},
+    }
+    config["puntos_esperados"] |= {"previa_precio": previa, "prior_partidos": 20}
+    return config
+
+
+MALA = {"logit": 0.0, "log_valor": 0.0, "delta_7d": 0.0, "ultima": 0.0}
+MALOS = ({**MALA, "constante": -2.0}, {"constante": 1.0, "log_valor": 0.0})
+
+
+def test_m1_m2_espera_a_tener_jornadas_nuevas():
+    casos = casos_de_puntos(jornadas=8, fin_ultima=date(2026, 11, 8))
+    r = revisar_puntos(casos, _config_puntos(*MALOS))
+    assert r.estado == "faltan_datos" and "1 de 3" in r.texto
+
+
+def test_m1_m2_propone_si_reajustar_acierta_mas_y_lo_propuesto_queda_al_dia():
+    casos = casos_de_puntos(jornadas=12, fin_ultima=date(2026, 12, 6))
+    assert revisar_puntos(casos, _config_puntos(*MALOS)).estado == "propuesta"
+    cambios = proponer_puntos(casos)
+    assert cambios["disponibilidad"]["calibrado_hasta"] == "2026-12-06"
+    buena = cambios["disponibilidad"]["correccion"]["sin_fuente"]
+    config = _config_puntos(buena, cambios["puntos_esperados"]["previa_precio"])
+    assert revisar_puntos(casos, config).estado != "propuesta"
 
 
 def test_el_semanal_dice_modelos_al_dia_o_lo_que_toca():
@@ -144,19 +171,39 @@ def test_m5_no_propone_un_cambio_de_golpe_ni_nada_si_cuadra():
     assert proponer_rivales(_ofertas(150, 0), modelo(), config) == {}
 
 
-def test_m3_un_dia_que_cambia_de_golpe_no_entra_en_la_propuesta():
+def test_m3_un_dia_que_cambia_de_golpe_se_queda_como_estaba():
     valores = _sintetico()
     config = _config(str(INICIO + timedelta(days=90)))
+    cfg = config["tendencia_valor"]
     p = backtest_valor.panel(valores, 14)
     buenos = {
         h: backtest_valor.ajustar(backtest_valor.filas_validas(p, h), h) for h in (1, 7)
     }
+
+    def por(h, factor):
+        return {k: v * factor for k, v in buenos[h].items()}
+
     # Los de 7 días, algo desviados (mejorables); los de 1 día, con el signo cambiado.
-    config["tendencia_valor"]["pesos_7d"] = {k: v * 0.6 for k, v in buenos[7].items()}
-    config["tendencia_valor"]["pesos_1d"] = {k: -v for k, v in buenos[1].items()}
+    cfg["pesos_7d"], cfg["pesos_1d"] = por(7, 0.75), por(1, -1)
     cambios = proponer_valor(valores, config)
-    assert set(cambios) == {"pesos_7d", "calibrado_hasta"}
-    config["tendencia_valor"]["pesos_1d"] = {k: v * 0.6 for k, v in buenos[1].items()}
-    assert "pesos_1d" in proponer_valor(valores, config)
-    config["tendencia_valor"]["pesos_7d"] = {k: -v for k, v in buenos[7].items()}
+    assert cambios["pesos_7d"] != cfg["pesos_7d"]
+    assert cambios["pesos_1d"] == cfg["pesos_1d"]
+    cfg["pesos_1d"] = por(1, 0.75)
+    assert proponer_valor(valores, config)["pesos_1d"] != cfg["pesos_1d"]
+    cfg["pesos_7d"] = por(7, -1)
     assert proponer_valor(valores, config) == {}  # sin los de 7 días, nada
+
+
+def test_m3_propone_por_franjas_de_precio():
+    valores = _sintetico()
+    config = _config(str(INICIO + timedelta(days=90)))
+    cfg = config["tendencia_valor"]
+    cfg["franjas_valor"] = [1_000_000]
+    p = backtest_valor.panel(valores, 14)
+    for h in (1, 7):
+        nuevos = backtest_valor.ajustar(
+            backtest_valor.filas_validas(p, h), h, [1_000_000]
+        )
+        cfg[f"pesos_{h}d"] = [{k: v * 0.75 for k, v in w.items()} for w in nuevos]
+    cambios = proponer_valor(valores, config)
+    assert len(cambios["pesos_7d"]) == 2 and cambios["franjas_valor"] == [1_000_000]

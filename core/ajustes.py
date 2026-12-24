@@ -385,8 +385,10 @@ def _formaciones(texto: str) -> list[str]:
 
 # Sección → lo que se cambia al recalibrar. `calibrado_hasta` dice con qué datos.
 MODELOS = {
-    "tendencia_valor": ("pesos_1d", "pesos_7d", "calibrado_hasta"),
+    "tendencia_valor": ("franjas_valor", "pesos_1d", "pesos_7d", "calibrado_hasta"),
     "rivales": ("q_base", "calibrado_hasta"),
+    "disponibilidad": ("correccion", "calibrado_hasta"),
+    "puntos_esperados": ("previa_precio", "calibrado_hasta"),
 }
 
 

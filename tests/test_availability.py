@@ -234,3 +234,44 @@ def test_una_sancion_de_varios_partidos_se_arrastra():
         estado_externo="sancion", vuelta_externa="Vuelve en la jornada 20"
     )
     assert larga.p_juega_despues == 0
+
+
+_NEUTRA = {"logit": 1.0, "log_valor": 0.0, "delta_7d": 0.0, "ultima": 0.0}
+CORRECCION = {
+    "con_fuente": {**_NEUTRA, "constante": 0.0},
+    "sin_fuente": {**_NEUTRA, "log_valor": 0.5, "delta_7d": 2.0, "constante": 0.0},
+}
+
+
+def _corregida(correccion=CORRECCION, **cambios):
+    config = deepcopy(CONFIG)
+    config["disponibilidad"]["correccion"] = correccion
+    j = features_jugador(**{"valor": 5_000_000, **cambios})
+    return predecir(j, contexto([j]), config)
+
+
+def test_correccion_neutra_no_cambia_nada():
+    datos = {"prob_titular_externa": 0.6, "valor": 5_000_000}
+    assert _corregida(**datos).p_juega == pytest.approx(_predecir(**datos).p_juega)
+
+
+def test_correccion_sube_a_los_caros_y_a_los_que_suben():
+    datos = {"pct_titular_ult": 0.2, "pct_jugo_ult": 0.4, "pct_minutos_ult": 0.2}
+    base = _corregida(valor=1_000_000, **datos)  # log(1M) = 0: sin efecto
+    caro = _corregida(valor=10_000_000, **datos)
+    sube = _corregida(valor=1_000_000, delta_pct_7d=0.3, **datos)
+    assert base.p_juega < caro.p_juega < 1
+    assert base.p_juega < sube.p_juega < 1
+    assert caro.p_titular <= caro.p_juega
+    assert caro.p_juega_despues > base.p_juega_despues
+
+
+def test_correccion_no_resucita_a_una_baja_ni_inventa_sin_valor():
+    assert _corregida(estado_externo="lesion").p_juega == 0
+    assert _corregida(valor=None).p_juega == _predecir(valor=None).p_juega
+
+
+def test_correccion_nunca_deja_titular_por_encima_de_juega():
+    baja = {**CORRECCION["con_fuente"], "constante": -5.0}
+    p = _corregida({"con_fuente": baja, "sin_fuente": baja}, prob_titular_externa=0.9)
+    assert p.p_titular == p.p_juega < 0.5

@@ -9,10 +9,11 @@ from core.backtest_valor import (
     calibrar,
     calibrar_sorpresa,
     panel,
+    predecir,
     validar,
 )
 from logic.features import _valor
-from logic.market_trend import VARIABLES, variables_valor
+from logic.market_trend import VARIABLES, inercia, pesos_de, variables_valor
 
 INICIO = date(2026, 1, 1)
 
@@ -140,3 +141,23 @@ def test_calibrar_sorpresa_recupera_los_euros_por_punto():
     assert dia_0.error_con < 0.2 * dia_0.error_sin
     assert dia_0.error_config == pytest.approx(dia_0.error_sin)  # la config, a 0
     assert abs(filas[(1, 2)].eur_punto) < 1_000  # al segundo día ya ha subido
+
+
+def test_por_franjas_cada_precio_tiene_sus_pesos():
+    """Dos franjas con inercias distintas: ajustar por franjas recupera las dos, y la
+    predicción de una vez es la misma que la del bot, fila a fila."""
+    rng = np.random.default_rng(3)
+    n = 3000
+    x = pd.DataFrame(rng.normal(0, 0.05, (n, len(VARIABLES))), columns=list(VARIABLES))
+    x["valor"] = np.where(np.arange(n) % 2, 500_000.0, 5_000_000.0)
+    x["y7"] = np.where(x["valor"] < 1e6, 2.0, 0.5) * x["d7"] + 0.01
+    pesos = ajustar(x, 7, [1_000_000])
+    assert [round(w["d7"], 3) for w in pesos] == [2.0, 0.5]
+    f = predecir(x, pesos, [1_000_000])
+    assert np.allclose(f, x["y7"])
+    fila = x.iloc[0]
+    assert f[0] == pytest.approx(
+        inercia(fila, pesos_de(pesos, fila["valor"], [1_000_000]))
+    )
+    # Una franja con pocas filas usa los pesos de todas.
+    assert ajustar(x, 7, [1_000_000, 90_000_000])[2] == ajustar(x, 7)

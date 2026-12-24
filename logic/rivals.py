@@ -363,40 +363,54 @@ def q_base(config: dict, referencia: float | None) -> float:
     return q[min(bisect_right(sorted(cfg["franjas_valor"]), referencia), len(q) - 1)]
 
 
+def _atractivo(delta_7d: float | None, cfg: dict) -> float:
+    """Cuánto multiplica la probabilidad de puja la tendencia de su valor."""
+    tope = cfg["tendencia_max"]
+    return math.exp(cfg["peso_tendencia"] * max(-tope, min(tope, delta_7d or 0.0)))
+
+
 def probabilidad_puja(
     perfil: PerfilRival,
     posicion: str | None,
     modelo: ModeloRivales,
     config: dict,
     referencia: float | None = None,
+    delta_7d: float | None = None,
 ) -> float:
-    """`q = clip(q_base × actividad_relativa × (peso_necesidad × necesidad[pos] +
-    (1 − peso_necesidad)), 0, q_max)`: la probabilidad de que este rival puje por un
-    jugador de esa posición y ese valor (`referencia`, que elige la franja de
-    `q_base`). `actividad_relativa` = sus compras por semana / las de un rival medio
-    (1 si nadie ha comprado); `necesidad[pos]` = `necesidad_base` si la posición se
-    desconoce."""
+    """`q = clip(q_base × actividad_relativa × atractivo × (peso_necesidad ×
+    necesidad[pos] + (1 − peso_necesidad)), 0, q_max)`: la probabilidad de que este
+    rival puje por un jugador de esa posición y ese valor (`referencia`, que elige la
+    franja de `q_base`). `actividad_relativa` = sus compras por semana / las de un
+    rival medio, las dos con `suavizado_actividad` compras de más (quien lleva tres
+    semanas sin comprar también puede hacerlo); `atractivo`: pujan más por los que
+    suben (`delta_7d`, su cambio de valor en 7 días); `necesidad[pos]` =
+    `necesidad_base` si la posición se desconoce."""
     cfg = config["rivales"]
-    if modelo.actividad_media > 0:
-        relativa = perfil.compras_por_semana / modelo.actividad_media
+    extra = cfg["suavizado_actividad"]
+    if modelo.actividad_media + extra > 0:
+        relativa = (perfil.compras_por_semana + extra) / (
+            modelo.actividad_media + extra
+        )
     else:
         relativa = 1.0
     necesidad = perfil.necesidades.get(posicion, cfg["necesidad_base"])
     peso = cfg["peso_necesidad"]
     q = q_base(config, referencia) * relativa * (peso * necesidad + (1 - peso))
+    q *= _atractivo(delta_7d, cfg)
     return min(max(q, 0.0), cfg["q_max"])
 
 
 def probabilidades_puja(
     oferta: dict, modelo: ModeloRivales, config: dict
 ) -> dict[int, float]:
-    """`q` de cada rival por la oferta (`posicion` y `vendedor_id` opcionales en el
-    dict). Quien vende el jugador no puja por él."""
+    """`q` de cada rival por la oferta (`posicion`, `vendedor_id` y `delta_pct_7d`
+    opcionales en el dict). Quien vende el jugador no puja por él."""
     posicion = oferta.get("posicion")
     vendedor = oferta.get("vendedor_id")
     referencia = _valor_franja(oferta)
+    delta_7d = oferta.get("delta_pct_7d")
     return {
-        rid: probabilidad_puja(perfil, posicion, modelo, config, referencia)
+        rid: probabilidad_puja(perfil, posicion, modelo, config, referencia, delta_7d)
         for rid, perfil in modelo.perfiles.items()
         if rid != vendedor
     }

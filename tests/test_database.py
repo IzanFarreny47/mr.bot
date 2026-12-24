@@ -418,6 +418,37 @@ def test_tras_una_jornada_se_releen_los_relevantes_aunque_no_cambien_de_puntos(b
 # --- Mercado, clasificación y plantillas --------------------------------------
 
 
+def test_ofertas_cerradas_dicen_como_se_movia_su_valor(bd):
+    """Para calibrar M5: el cambio en los 7 días hasta la víspera del cierre o, si falta
+    ese día (equipo apagado), hasta tres días antes."""
+    catalogo = [
+        dataclasses.replace(j, jugador_id=i)
+        for i, j in zip((69889, 2), _catalogo_de(2), strict=True)
+    ]
+    bd.guardar_jugadores(catalogo, T0)
+    bd.guardar_mercado(
+        [o for o in _parsear_mercado(texto("mercado.html")) if o.jugador_id == 69889],
+        T0,
+    )
+    despues = datetime(2026, 10, 28, tzinfo=UTC)
+
+    def delta(**valores):
+        bd._con.execute("DELETE FROM valores_historicos")
+        bd._con.executemany(
+            "INSERT INTO valores_historicos VALUES "
+            "(69889, ?, ?, 'ficha', '2026-10-27T00:00:00+00:00')",
+            [(f"2026-10-{d[1:]}", v) for d, v in valores.items()],
+        )
+        (oferta,) = bd.ofertas_cerradas(despues)
+        return oferta["delta_pct_7d"]
+
+    # Cierra el 27: la víspera es el 26 y una semana antes, el 19.
+    assert delta(d26=1_100_000, d19=1_000_000) == pytest.approx(0.1)
+    assert delta(d24=1_200_000, d17=1_000_000) == pytest.approx(0.2)
+    assert delta(d26=1_100_000) is None
+    assert bd.lecturas_mercado(T0, T0) == [T0]
+
+
 def test_guardar_mercado_idempotente(bd):
     ofertas = _parsear_mercado(texto("mercado.html"))
     bd.guardar_mercado(ofertas, T0)

@@ -15,10 +15,11 @@ from html import escape
 from typing import Any
 
 from core.notifier import Aviso
-from core.tiempo import MADRID
+from core.tiempo import MADRID, dia_madrid
 from logic.evaluacion import NOMBRES
 from logic.formato import coma, corto, mult, pct
 from logic.recommender import ResultadoMotor
+from logic.simulacion import CompraSimulada, ResumenSimulacion
 from logic.tipos import Recomendacion
 
 _BAJAS = {"lesion": "lesionado", "sancion": "sancionado"}
@@ -366,12 +367,14 @@ def semanal(
     dias_evaluacion: int,
     revisiones: list | None = None,
     onces: dict | None = None,
+    simulacion: ResumenSimulacion | None = None,
 ) -> str:
     """📈 El resumen de la semana (Fase 7): cómo voy en la liga y cómo les ha ido a
     las recomendaciones, se siguieran o no. `hoy` y `hace_una_semana` como los da
     `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`; `revisiones`,
     las de `core.recalibracion` (None si no se han podido hacer); `onces`, el de
-    `logic.evaluacion_once.resumen_onces`."""
+    `logic.evaluacion_once.resumen_onces`; `simulacion`, el de
+    `logic.simulacion.resumir`."""
     momento = ahora.astimezone(MADRID)
     lineas = [f"📈 <b>SEMANA · {_DIAS[momento.weekday()]} {momento:%d/%m}</b>"]
     if hoy is not None:
@@ -407,9 +410,40 @@ def semanal(
                 f"valor a 7 días {'+' if cambio >= 0 else '-'}{corto(abs(cambio))}"
             )
         lineas.append(" · ".join(partes))
+    lineas += _simulacion(simulacion)
     lineas += _onces(onces)
     lineas += _modelos(revisiones)
     return "\n".join(lineas)
+
+
+def _con_signo(x: float) -> str:
+    return f"{'+' if x >= 0 else '-'}{corto(abs(round(x)))}"
+
+
+def _simulacion(r: ResumenSimulacion | None) -> list[str]:
+    """🔮 Qué habría pasado con las compras recomendadas que no se hicieron."""
+    if r is None or r.sin_seguir is None:
+        return []
+    g = r.sin_seguir
+    lineas = [
+        "",
+        _titulo("🔮", "¿Y SI LAS HUBIERAS HECHO?"),
+        "<i>Compras recomendadas que no hiciste: valor a 7 días y puntos</i>",
+        f"Bien {g.aciertos}/{g.n} · {_con_signo(g.real)} de media"
+        f" (esperaba {_con_signo(g.esperado)})",
+    ]
+    if r.mejor is not None and r.mejor.beneficio_real() > 0:
+        lineas.append(f"👍 {_caso_simulado(r.mejor)}")
+    if r.peor is not None and r.peor.beneficio_real() < 0:
+        lineas.append(f"👎 {_caso_simulado(r.peor)}")
+    return lineas
+
+
+def _caso_simulado(c: CompraSimulada) -> str:
+    return (
+        f"<b>{e(c.nombre)}</b> ({dia_madrid(c.corte):%d/%m}):"
+        f" {_con_signo(c.beneficio_real())}"
+    )
 
 
 def _onces(r: dict | None) -> list[str]:
