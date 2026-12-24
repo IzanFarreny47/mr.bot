@@ -152,7 +152,7 @@ def _tipos(
     if rivales and sum(rivales) / len(rivales) >= 1 + cfg["margen_calendario"]:
         tipos.append(("calendario", float(valoracion.valor_puntos)))
     if revaloriza and not puntua:
-        tipos.append(("especulativa", float(perfil.delta_7d * precio.valor_dinero)))
+        tipos.append(("especulativa", float(perfil.delta_7d)))
     return sorted(tipos, key=lambda t: -t[1])
 
 
@@ -200,14 +200,14 @@ def _factores(
         factores.append(
             Factor(
                 f"Se espera que suba un {pct(cambio)} esta semana",
-                perfil.delta_7d * precio.valor_dinero,
+                perfil.delta_7d,
             )
         )
     elif cambio <= -config["mercado"]["umbral_revalorizacion"]:
         # Va aparte: recomendar comprar a uno en rojo sin decirlo despista.
         bajada = Factor(
             f"Ojo: se espera que baje un {pct(-cambio)} esta semana",
-            perfil.delta_7d * precio.valor_dinero,
+            perfil.delta_7d,
         )
     salida = oferta["precio_salida"]
     if 0 < salida < valoracion.valor_justo:

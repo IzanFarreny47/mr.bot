@@ -349,14 +349,14 @@ def test_el_factor_del_trueque_sale_de_config_y_lo_desconocido_no_vale_nada():
     assert "Incluye 2 jugadores a cambio, valorados al 90 % de su valor" in textos(rec)
 
 
-def test_el_dinero_antes_del_reinicio_vale_menos():
+def test_al_final_del_ciclo_lo_ofrecido_y_el_jugador_van_en_euros_de_hoy():
     precio = precio_punto(CONFIG, 15, None)  # última jornada antes del reinicio
     assert precio.valor_dinero == pytest.approx(0.1)
     rec = recibidas(correr([oferta(18, 6_500_000)], precio=precio))[1]
-    # Lo que ofrecen y lo que vale para mí van los dos al 10 %: 0,65M frente a 0,6M.
-    assert rec.detalle["valor_recibido"] == 650_000
-    assert rec.detalle["valor_justo"] == 600_000
-    assert rec.score == 50_000
+    # Ni lo que ofrecen ni el jugador se descuentan: los dos se pierden igual.
+    assert rec.detalle["valor_recibido"] == 6_500_000
+    assert rec.detalle["valor_justo"] == 6_000_000
+    assert rec.score == 500_000
 
 
 def test_cesion_de_un_jugador_que_no_juega_se_acepta_por_cualquier_dinero():

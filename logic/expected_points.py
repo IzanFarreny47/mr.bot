@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 from logic.availability import PrediccionDisponibilidad
-from logic.features import Features, FeaturesJugador
+from logic.features import Features, FeaturesJugador, fin_de_ciclo
 from logic.formato import coma
 from logic.tipos import Factor, principales
 
@@ -125,7 +125,13 @@ def predecir(
 
     jornadas = []
     mu_proxima = mu
+    # Lo que se juegue después del fin del ciclo (un reinicio) ya no es mío: no cuenta
+    # (auditoría 2026-11-19, U4).
+    numero = contexto.proxima_numero or (j.proximos[0].numero if j.proximos else None)
+    fin = fin_de_ciclo(config, numero) if numero is not None else None
     for i, p in enumerate(j.proximos[:horizonte]):
+        if fin is not None and p.numero is not None and p.numero > fin:
+            break
         f_pos = contexto.factor_local.get(j.posicion, 1.0)
         f_loc = 1.0 if p.local is None else (f_pos if p.local else 2 - f_pos)
         f_rival = contexto.fuerza_rival.get((p.rival_id, j.posicion), 1.0)

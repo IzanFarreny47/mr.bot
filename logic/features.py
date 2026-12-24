@@ -146,6 +146,9 @@ class Features:
     fecha_datos_externos: date | None
     # Fin de la última jornada terminada a `fecha_corte`; None si no hay ninguna.
     ultima_jornada_fin: datetime | None = None
+    # Número de la jornada para la que se decide (`proxima_jornada`): con él se corta
+    # el horizonte en el fin del ciclo, igual para todos los jugadores.
+    proxima_numero: int | None = None
 
 
 # --- Carga ---------------------------------------------------------------------
@@ -238,6 +241,7 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     mis_puntos = next((m["puntos_totales"] for m in activos if m["es_yo"]), None)
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
+    efectivas = fechas_efectivas(jornadas)
     lecturas = [m["leido_en"] for m in mercado]
     if plantilla is not None:
         lecturas.append(plantilla["leido_en"])
@@ -251,19 +255,23 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         mercado=tuple(mercado),
         mis_puntos=mis_puntos,
         puntos_lider=max((m["puntos_totales"] for m in activos), default=None),
+        # Con el inicio efectivo: un partido adelantado no hace "empezada" a la
+        # jornada semanas antes (bloqueo de cláusulas, mercados que quedan...).
         proxima_jornada=JornadaProxima(
-            proxima["jornada_id"], proxima["numero"], proxima["inicio"]
+            proxima["jornada_id"],
+            proxima["numero"],
+            efectivas[proxima["jornada_id"]][0] or proxima["inicio"],
         )
         if proxima
         else None,
         # Solo las que aún no han empezado: un aplazado no cuela un inicio pasado.
         inicios_jornadas=tuple(
             sorted(
-                j["inicio"]
+                efectivas[j["jornada_id"]][0]
                 for j in jornadas
                 if j["numero"] is not None
-                and j["inicio"] is not None
-                and j["inicio"] > fecha_corte
+                and efectivas[j["jornada_id"]][0] is not None
+                and efectivas[j["jornada_id"]][0] > fecha_corte
             )
         ),
         # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
@@ -559,7 +567,16 @@ def _proximos(
     horizonte: int,
 ) -> dict[int, tuple[PartidoFuturo, ...]]:
     por_equipo: dict[int, list[PartidoFuturo]] = defaultdict(list)
-    for c in sorted(calendario, key=lambda c: c["jornada_id"]):
+    # Por número de jornada (el orden en que se juegan), no por id.
+    ordenado = sorted(
+        (c for c in calendario if c["jornada_id"] in futuras),
+        key=lambda c: (
+            futuras[c["jornada_id"]]["numero"] is None,
+            futuras[c["jornada_id"]]["numero"] or 0,
+            c["jornada_id"],
+        ),
+    )
+    for c in ordenado:
         jornada = futuras.get(c["jornada_id"])
         if jornada is not None:
             por_equipo[c["equipo_id"]].append(
@@ -621,6 +638,16 @@ def calcular_features(
     valores_de = _por_jugador(valores)
     estado_de = _primero_por_jugador(estados)
     alineacion_de = _primero_por_jugador(alineaciones)
+    # Los próximos partidos empiezan en la jornada para la que se decide: una jornada
+    # vieja con un partido aplazado (la 8 hasta el 9-dic) se colaba como la primera
+    # y el once y el capitán se calculaban con su rival (auditoría 2026-11-19, U1).
+    proxima = proxima_jornada(datos.jornadas, fecha_corte)
+    if proxima is not None:
+        futuras = {
+            jid: j
+            for jid, j in futuras.items()
+            if j["numero"] is None or j["numero"] >= proxima["numero"]
+        }
     proximos = _proximos(datos.calendario, futuras, config["horizonte_jornadas"])
 
     ultima_terminada = sorted(terminadas)
@@ -669,6 +696,7 @@ def calcular_features(
         ),
         factor_local=factor_local(estadisticas, datos.jugadores),
         fecha_datos_externos=max(fechas_externas, default=None),
+        proxima_numero=proxima["numero"] if proxima is not None else None,
         ultima_jornada_fin=max(
             (
                 j["fin"]
@@ -680,23 +708,103 @@ def calcular_features(
     )
 
 
+def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:
+    """Última jornada del ciclo en curso: `liga.fin_ciclo` mientras no se haya pasado
+    (null o pasado: la última de la temporada). El ciclo lo deciden los managers de
+    cada liga (p. ej. reiniciar a mitad de temporada), no Mister."""
+    liga = config["liga"]
+    fin = liga.get("fin_ciclo")
+    if fin is not None and jornada_proxima is not None and jornada_proxima <= fin:
+        return fin
+    return liga["jornadas_temporada"]
+
+
+# Una jornada de LaLiga se juega en un fin de semana largo. Si sus fechas abarcan más,
+# es porque tiene un partido suelto (aplazado semanas después o adelantado semanas
+# antes); si empieza y acaba a la vez, son fechas provisionales de Mister.
+_DURACION_MAXIMA = timedelta(days=6)
+_DURACION_TIPICA = timedelta(days=3)
+
+
+def fechas_efectivas(
+    jornadas: list[dict],
+) -> dict[int, tuple[datetime | None, datetime | None]]:
+    """(inicio, fin) de cada jornada (`jornada_id`) en que se juega la mayoría de sus
+    partidos. Un partido aplazado (la 8 acababa el 9-dic) o adelantado (la 23 empezaba
+    el 2-dic y acababa el 7-feb) no estira la jornada: se mira con las vecinas si el
+    partido suelto es el del principio o el del final. Con inicio = fin (fechas
+    provisionales), un fin de semana normal desde el inicio."""
+
+    def estirada(j: dict) -> bool:
+        return (
+            j["inicio"] is not None
+            and j["fin"] is not None
+            and j["fin"] - j["inicio"] > _DURACION_MAXIMA
+        )
+
+    # Primero las normales (y las provisionales): sus fechas son de fiar y sirven de
+    # referencia a las estiradas, que se miran contra ellas (no contra las fechas en
+    # bruto de una vecina que también puede estar estirada).
+    efectivas: dict[int, tuple[datetime | None, datetime | None]] = {}
+    for j in jornadas:
+        inicio, fin = j["inicio"], j["fin"]
+        if not estirada(j):
+            if inicio is not None and fin is not None and fin <= inicio:
+                fin = inicio + _DURACION_TIPICA
+            efectivas[j["jornada_id"]] = (inicio, fin)
+    inicio_de = {
+        j["numero"]: efectivas[j["jornada_id"]][0]
+        for j in jornadas
+        if j["numero"] is not None
+        and j["jornada_id"] in efectivas
+        and efectivas[j["jornada_id"]][0] is not None
+    }
+    # Por orden de número: cada una resuelta sirve de referencia a la siguiente (una
+    # jornada con un aplazado seguida de otra con un adelantado).
+    for j in sorted(
+        (j for j in jornadas if estirada(j)),
+        key=lambda j: (j["numero"] is None, j["numero"] or 0),
+    ):
+        inicio, fin = j["inicio"], j["fin"]
+        antes = inicio_de.get(j["numero"] - 1) if j["numero"] is not None else None
+        despues = inicio_de.get(j["numero"] + 1) if j["numero"] is not None else None
+        en_su_sitio = (antes is None or antes < inicio) and (
+            despues is None or inicio < despues
+        )
+        if en_su_sitio:  # el suelto es el del final (aplazado)
+            efectivas[j["jornada_id"]] = (inicio, inicio + _DURACION_TIPICA)
+        else:  # el suelto es el del principio (adelantado)
+            efectivas[j["jornada_id"]] = (fin - _DURACION_TIPICA, fin)
+        if j["numero"] is not None:
+            inicio_de[j["numero"]] = efectivas[j["jornada_id"]][0]
+    return efectivas
+
+
 def proxima_jornada(jornadas: list[dict], fecha_corte: datetime) -> dict | None:
-    """La jornada para la que se decide: la última que ha empezado si aún no ha
-    acabado; si no, la siguiente en empezar. Un partido aplazado alarga el `fin` de
-    su jornada semanas (la 8 acaba en diciembre), así que no basta con "la primera
-    que no ha acabado": esa sería una jornada vieja. Si la siguiente aún no tiene
-    fecha de inicio, la de número más bajo tras la última empezada."""
+    """La jornada para la que se decide: la que se está jugando (con sus fechas
+    efectivas: un partido aplazado o adelantado no cuenta) o, si no, la siguiente en
+    empezar. Antes, con las fechas de Mister, la 23 (un partido adelantado al 2-dic)
+    pasaba por delante de la 15 y la 15 no llegaba a ser nunca la próxima (auditoría
+    2026-11-19, U2). Si la siguiente aún no tiene fecha de inicio, la de número más
+    bajo tras la última empezada."""
+    efectivas = fechas_efectivas(jornadas)
     con_fechas = [
-        j for j in jornadas if j["numero"] is not None and j["inicio"] is not None
+        (j, *efectivas[j["jornada_id"]])
+        for j in jornadas
+        if j["numero"] is not None and j["inicio"] is not None
     ]
-    empezadas = [j for j in con_fechas if j["inicio"] <= fecha_corte]
-    ultima = max(empezadas, key=lambda j: j["inicio"], default=None)
-    if ultima is not None and (ultima["fin"] is None or ultima["fin"] > fecha_corte):
-        return ultima
-    siguientes = [j for j in con_fechas if j["inicio"] > fecha_corte]
+    en_curso = [
+        j
+        for j, inicio, fin in con_fechas
+        if inicio <= fecha_corte and (fin is None or fin > fecha_corte)
+    ]
+    if en_curso:
+        return max(en_curso, key=lambda j: j["numero"])
+    siguientes = [(inicio, j) for j, inicio, _ in con_fechas if inicio > fecha_corte]
     if siguientes:
-        return min(siguientes, key=lambda j: j["inicio"])
-    desde = ultima["numero"] if ultima is not None else 0
+        return min(siguientes, key=lambda par: (par[0], par[1]["numero"]))[1]
+    empezadas = [j["numero"] for j, inicio, _ in con_fechas if inicio <= fecha_corte]
+    desde = max(empezadas, default=0)
     sin_fecha = [
         j
         for j in jornadas
