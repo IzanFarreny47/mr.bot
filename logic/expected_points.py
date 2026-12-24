@@ -127,7 +127,8 @@ def predecir(
     mu_proxima = mu
     # Lo que se juegue después del fin del ciclo (un reinicio) ya no es mío: no cuenta
     # (auditoría 2026-11-19, U4).
-    fin = fin_de_ciclo(config, j.proximos[0].numero) if j.proximos else None
+    numero = contexto.proxima_numero or (j.proximos[0].numero if j.proximos else None)
+    fin = fin_de_ciclo(config, numero) if numero is not None else None
     for i, p in enumerate(j.proximos[:horizonte]):
         if fin is not None and p.numero is not None and p.numero > fin:
             break

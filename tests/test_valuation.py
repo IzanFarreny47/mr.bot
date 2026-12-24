@@ -256,3 +256,12 @@ def test_la_confianza_del_perfil_es_la_menor_de_m1_y_m2():
     assert perfil_jugador(*args).confianza == 0.5
     pts.confianza = 0.9
     assert perfil_jugador(*args).confianza == 0.8
+
+
+def test_el_once_con_huecos_tambien_tiene_capitan():
+    from logic.valuation import _ep_once_con_huecos
+
+    # 2 porteros y 3 defensas de 4 pts (6M: capitán x2): caben 1 portero y 3
+    # defensas (16 pts) y el extra del capitán (+4).
+    pocos = mi_plantilla()[:5]
+    assert _ep_once_con_huecos(pocos, 0, CONFIG) == 16 + 4

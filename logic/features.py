@@ -146,6 +146,9 @@ class Features:
     fecha_datos_externos: date | None
     # Fin de la última jornada terminada a `fecha_corte`; None si no hay ninguna.
     ultima_jornada_fin: datetime | None = None
+    # Número de la jornada para la que se decide (`proxima_jornada`): con él se corta
+    # el horizonte en el fin del ciclo, igual para todos los jugadores.
+    proxima_numero: int | None = None
 
 
 # --- Carga ---------------------------------------------------------------------
@@ -238,6 +241,7 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
     mis_puntos = next((m["puntos_totales"] for m in activos if m["es_yo"]), None)
     jornadas = bd.jornadas_todas()
     proxima = proxima_jornada(jornadas, fecha_corte)
+    efectivas = fechas_efectivas(jornadas)
     lecturas = [m["leido_en"] for m in mercado]
     if plantilla is not None:
         lecturas.append(plantilla["leido_en"])
@@ -251,19 +255,23 @@ def cargar_situacion(bd: BaseDatos, fecha_corte: datetime) -> Situacion:
         mercado=tuple(mercado),
         mis_puntos=mis_puntos,
         puntos_lider=max((m["puntos_totales"] for m in activos), default=None),
+        # Con el inicio efectivo: un partido adelantado no hace "empezada" a la
+        # jornada semanas antes (bloqueo de cláusulas, mercados que quedan...).
         proxima_jornada=JornadaProxima(
-            proxima["jornada_id"], proxima["numero"], proxima["inicio"]
+            proxima["jornada_id"],
+            proxima["numero"],
+            efectivas[proxima["jornada_id"]][0] or proxima["inicio"],
         )
         if proxima
         else None,
         # Solo las que aún no han empezado: un aplazado no cuela un inicio pasado.
         inicios_jornadas=tuple(
             sorted(
-                j["inicio"]
+                efectivas[j["jornada_id"]][0]
                 for j in jornadas
                 if j["numero"] is not None
-                and j["inicio"] is not None
-                and j["inicio"] > fecha_corte
+                and efectivas[j["jornada_id"]][0] is not None
+                and efectivas[j["jornada_id"]][0] > fecha_corte
             )
         ),
         # La más antigua: un mercado reciente no debe tapar una plantilla vieja.
@@ -562,7 +570,11 @@ def _proximos(
     # Por número de jornada (el orden en que se juegan), no por id.
     ordenado = sorted(
         (c for c in calendario if c["jornada_id"] in futuras),
-        key=lambda c: (futuras[c["jornada_id"]]["numero"] or 0, c["jornada_id"]),
+        key=lambda c: (
+            futuras[c["jornada_id"]]["numero"] is None,
+            futuras[c["jornada_id"]]["numero"] or 0,
+            c["jornada_id"],
+        ),
     )
     for c in ordenado:
         jornada = futuras.get(c["jornada_id"])
@@ -684,6 +696,7 @@ def calcular_features(
         ),
         factor_local=factor_local(estadisticas, datos.jugadores),
         fecha_datos_externos=max(fechas_externas, default=None),
+        proxima_numero=proxima["numero"] if proxima is not None else None,
         ultima_jornada_fin=max(
             (
                 j["fin"]
@@ -701,7 +714,7 @@ def fin_de_ciclo(config: dict, jornada_proxima: int) -> int:
     cada liga (p. ej. reiniciar a mitad de temporada), no Mister."""
     liga = config["liga"]
     fin = liga.get("fin_ciclo")
-    if fin is not None and jornada_proxima <= fin:
+    if fin is not None and jornada_proxima is not None and jornada_proxima <= fin:
         return fin
     return liga["jornadas_temporada"]
 
@@ -721,28 +734,49 @@ def fechas_efectivas(
     el 2-dic y acababa el 7-feb) no estira la jornada: se mira con las vecinas si el
     partido suelto es el del principio o el del final. Con inicio = fin (fechas
     provisionales), un fin de semana normal desde el inicio."""
-    inicio_de = {
-        j["numero"]: j["inicio"]
-        for j in jornadas
-        if j["numero"] is not None and j["inicio"] is not None
-    }
-    efectivas = {}
+
+    def estirada(j: dict) -> bool:
+        return (
+            j["inicio"] is not None
+            and j["fin"] is not None
+            and j["fin"] - j["inicio"] > _DURACION_MAXIMA
+        )
+
+    # Primero las normales (y las provisionales): sus fechas son de fiar y sirven de
+    # referencia a las estiradas, que se miran contra ellas (no contra las fechas en
+    # bruto de una vecina que también puede estar estirada).
+    efectivas: dict[int, tuple[datetime | None, datetime | None]] = {}
     for j in jornadas:
         inicio, fin = j["inicio"], j["fin"]
-        if inicio is not None and fin is not None:
-            if fin <= inicio:
+        if not estirada(j):
+            if inicio is not None and fin is not None and fin <= inicio:
                 fin = inicio + _DURACION_TIPICA
-            elif fin - inicio > _DURACION_MAXIMA and j["numero"] is not None:
-                antes = inicio_de.get(j["numero"] - 1)
-                despues = inicio_de.get(j["numero"] + 1)
-                en_su_sitio = (antes is None or antes < inicio) and (
-                    despues is None or inicio < despues
-                )
-                if en_su_sitio:  # el suelto es el del final (aplazado)
-                    fin = inicio + _DURACION_TIPICA
-                else:  # el suelto es el del principio (adelantado)
-                    inicio = fin - _DURACION_TIPICA
-        efectivas[j["jornada_id"]] = (inicio, fin)
+            efectivas[j["jornada_id"]] = (inicio, fin)
+    inicio_de = {
+        j["numero"]: efectivas[j["jornada_id"]][0]
+        for j in jornadas
+        if j["numero"] is not None
+        and j["jornada_id"] in efectivas
+        and efectivas[j["jornada_id"]][0] is not None
+    }
+    # Por orden de número: cada una resuelta sirve de referencia a la siguiente (una
+    # jornada con un aplazado seguida de otra con un adelantado).
+    for j in sorted(
+        (j for j in jornadas if estirada(j)),
+        key=lambda j: (j["numero"] is None, j["numero"] or 0),
+    ):
+        inicio, fin = j["inicio"], j["fin"]
+        antes = inicio_de.get(j["numero"] - 1) if j["numero"] is not None else None
+        despues = inicio_de.get(j["numero"] + 1) if j["numero"] is not None else None
+        en_su_sitio = (antes is None or antes < inicio) and (
+            despues is None or inicio < despues
+        )
+        if en_su_sitio:  # el suelto es el del final (aplazado)
+            efectivas[j["jornada_id"]] = (inicio, inicio + _DURACION_TIPICA)
+        else:  # el suelto es el del principio (adelantado)
+            efectivas[j["jornada_id"]] = (fin - _DURACION_TIPICA, fin)
+        if j["numero"] is not None:
+            inicio_de[j["numero"]] = efectivas[j["jornada_id"]][0]
     return efectivas
 
 

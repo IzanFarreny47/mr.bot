@@ -18,7 +18,7 @@ from logic.expected_points import PrediccionPuntos
 from logic.features import FeaturesJugador, fin_de_ciclo
 from logic.formato import coma, millones
 from logic.market_trend import PrediccionValor
-from logic.optimizer import CandidatoOnce, Once, mejores_onces
+from logic.optimizer import CandidatoOnce, Once, mejores_onces, multiplicador_capitan
 from logic.tipos import Factor, principales
 
 
@@ -203,20 +203,32 @@ def ep_mejor_once(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
 
 def _ep_once_con_huecos(perfiles: list[PerfilJugador], k: int, config: dict) -> float:
     """EP del mejor once posible con los que hay, contando 0 en los puestos que no se
-    pueden llenar: la mejor formación por posición, sin capitán (sin once válido no
-    hay alineación que puntúe entera)."""
+    pueden llenar: la mejor formación por posición, con el extra del mejor capitán
+    entre los alineados (como en un once completo: si no, el que falta se llevaría
+    también todo el extra del capitán)."""
     candidatos = [c for c in candidatos_jornada(perfiles, k) if c.p_juega > 0]
-    por_posicion: dict[str, list[float]] = {}
+    por_posicion: dict[str, list[CandidatoOnce]] = {}
     for c in candidatos:
-        por_posicion.setdefault(c.posicion, []).append(c.ep)
-    for eps in por_posicion.values():
-        eps.sort(reverse=True)
+        por_posicion.setdefault(c.posicion, []).append(c)
+    for lista in por_posicion.values():
+        lista.sort(key=lambda c: -c.ep)
+    minimo_capitan = config["alineacion"]["capitan_min_p_juega"]
     mejor = 0.0
     for formacion in config["liga"]["formaciones"]:
         defensas, medios, delanteros = (int(n) for n in formacion.split("-"))
         necesarios = {"POR": 1, "DEF": defensas, "MED": medios, "DEL": delanteros}
-        total = sum(sum(por_posicion.get(pos, [])[:n]) for pos, n in necesarios.items())
-        mejor = max(mejor, total)
+        once = [
+            c for pos, n in necesarios.items() for c in por_posicion.get(pos, [])[:n]
+        ]
+        extra = max(
+            (
+                (multiplicador_capitan(c.valor_inicio, config) - 1) * c.ep
+                for c in once
+                if c.p_juega >= minimo_capitan and c.valor_inicio > 0
+            ),
+            default=0.0,
+        )
+        mejor = max(mejor, sum(c.ep for c in once) + extra)
     return mejor
 
 

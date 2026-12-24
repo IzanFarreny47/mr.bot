@@ -287,3 +287,19 @@ def test_fechas_efectivas_de_aplazados_adelantados_y_provisionales():
     assert ef[5][0] == datetime(2027, 2, 4, 19, tzinfo=UTC)  # el grueso, en febrero
     assert ef[6] == (d(12, 6), d(12, 6) + timedelta(days=3))
     assert ef[1] == (d(10, 2), d(10, 5))  # una normal, igual
+
+
+def test_aplazado_seguido_de_adelantado_y_la_situacion_usa_el_inicio_efectivo():
+    from logic.features import fechas_efectivas
+
+    # La 15 tiene un aplazado (acaba en enero) y la 16 un adelantado (empieza antes
+    # que la 15): la 15 no debe tomarse por adelantada.
+    jornadas = [
+        _jornada(14, 14, d(12, 6), d(12, 8)),
+        _jornada(15, 15, d(12, 13), datetime(2027, 1, 20, 19, tzinfo=UTC)),
+        _jornada(16, 16, d(12, 10), datetime(2027, 1, 10, 19, tzinfo=UTC)),
+        _jornada(17, 17, datetime(2027, 1, 7, 19, tzinfo=UTC), None),
+    ]
+    ef = fechas_efectivas(jornadas)
+    assert ef[15][0] == d(12, 13)
+    assert proxima_jornada(jornadas, d(12, 11))["numero"] == 15
