@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -32,13 +33,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values, load_dotenv
 
 from core.api_client import MisterClient, MisterError, TokenCaducado
 from core.config import cargar_config
 from core.database import BaseDatos
 from core.epocas import avisar_epoca, deshacer_epoca
 from core.evaluacion import DIAS_EVALUACION, evaluar_onces, evaluar_recomendaciones
+from core.latido import latir
 from core.liga import Estado, LigaDistinta, cambiar_liga
 from core.liga import estado as estado_liga
 from core.notifier import ErrorTelegram, Notifier
@@ -57,8 +59,10 @@ from core.tareas import (
     guardar_reintentos,
     hacer_pendientes,
     jornadas_conocidas,
+    recoger_a_mano,
     recomendar,
     servicio,
+    soltar_candado,
 )
 from core.tareas import avisar_error as _avisar_error
 from core.tiempo import MADRID, dia_madrid
@@ -488,12 +492,16 @@ def _calibrar(config: dict, bd: BaseDatos, ahora: datetime) -> dict:
     import pandas as pd
 
     from core import backtest_puntos, backtest_rivales
-    from core.backtest_valor import calibrar
+    from core.backtest_valor import calibrar, calibrar_sorpresa, panel
 
     valores = pd.DataFrame(bd.valores_todos(), columns=["jugador_id", "fecha", "valor"])
     modelo = rivales(config, bd, ahora)
+    p = panel(valores, config["features"]["dias_volatilidad"])
     return {
-        "valor": calibrar(valores, config),
+        "valor": calibrar(p, config),
+        "sorpresa": calibrar_sorpresa(
+            p, bd.puntos_hasta(ahora), bd.jornadas_todas(), config
+        ),
         "rivales": backtest_rivales.desde_bd(bd, config, ahora, modelo),
         "puntos": backtest_puntos.comparar(
             lambda corte: cargar_datos(bd, corte), config, ahora
@@ -528,6 +536,21 @@ def texto_calibracion(resultado: dict) -> str:
         if r["pesos_nuevos"]:
             propuesta.append(f"  pesos_{h}d:")
             propuesta += [f"    {k}: {v:.4f}" for k, v in r["pesos_nuevos"].items()]
+    sorpresas = resultado.get("sorpresa") or []
+    if sorpresas:
+        lineas += [
+            "",
+            "Sorpresa de la jornada (€ por punto sobre lo esperado; error medio del"
+            " valor en €, validado jornada a jornada):",
+        ]
+        lineas += [
+            f"  A {c.horizonte} d, {c.dias} d después: {euros(round(c.eur_punto))}/pt"
+            f" (de {euros(round(c.minimo))} a {euros(round(c.maximo))} según las"
+            f" jornadas) · solo inercia {euros(round(c.error_sin))} · con sorpresa"
+            f" {euros(round(c.error_con))} · con la config"
+            f" {euros(round(c.error_config))}"
+            for c in sorpresas
+        ]
     for grupo, c in resultado["puntos"].items():
         if c is None:
             continue
@@ -667,6 +690,7 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
             no_antes = cargar_reintentos(ruta_reintentos)
             hechas = hacer_pendientes(e, no_antes)
             guardar_reintentos(ruta_reintentos, no_antes)
+            latir(e.notifier)
             for tarea, estado in hechas:
                 print(f"{tarea.clave}: {estado}")
             if not hechas:
@@ -744,14 +768,25 @@ def _reinicio(bd: BaseDatos, ahora: datetime, config: dict, deshacer: bool) -> s
 
 
 def _escuchar() -> int:
-    """El menú de Telegram: no necesita el token de Mister (no le pide nada)."""
+    """El menú de Telegram: el token de Mister solo hace falta para recoger ahora."""
     from core.escucha import Escucha
+    from core.recalibracion import proponer
 
     config = cargar_config()
     notifier = Notifier.desde_entorno(config)
     if notifier is None:
         print(MENSAJE_SIN_TELEGRAM, file=sys.stderr)
         return 1
+    candado_ruta = data_dir() / "tareas.lock"
+
+    def recoger_ya() -> str:
+        # Se lee cada vez: este proceso no se reinicia al cambiar la cookie en el .env.
+        token = dotenv_values(RAIZ / ".env").get("MISTER_REFRESH_TOKEN")
+        if not token:
+            return "Falta MISTER_REFRESH_TOKEN en el .env del bot"
+        with _entorno(token, notifier) as e:
+            return recoger_a_mano(e, candado_ruta)
+
     escucha = Escucha(
         notifier,
         lambda: BaseDatos(ruta_bd()),
@@ -759,12 +794,18 @@ def _escuchar() -> int:
         recomendar,
         texto_plan_venta,
         recargar=cargar_config,
+        recoger=recoger_ya,
+        proponer=proponer,
     )
     logging.getLogger(__name__).info("Menú de Telegram: escuchando")
+    # systemd lo para con SIGTERM: como Ctrl+C, para poder soltar el candado.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         escucha.bucle()
     except KeyboardInterrupt:
         pass
+    finally:
+        soltar_candado(candado_ruta)
     return 0
 
 

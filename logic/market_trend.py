@@ -7,7 +7,8 @@ La inercia es un modelo lineal (Fase 7) con pesos propios a 1 y a 7 días
 (`tendencia_valor.pesos_1d` y `pesos_7d`), calibrados con el histórico de valores por
 `python main.py calibrar` (`core/backtest_valor.py`), que usa estas mismas
 `variables_valor` e `inercia`. En Mister el valor tiene mucha inercia, y más al bajar
-que al subir. Encima se suman la sorpresa de la última jornada y los cambios de rol y
+que al subir. Encima se suman la sorpresa de la última jornada (en euros por punto: el
+mercado paga los puntos parecido valga lo que valga el jugador) y los cambios de rol y
 las bajas nuevas, que el histórico de valores solo no ve.
 """
 
@@ -15,8 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from core.tiempo import dia_madrid
 from logic.availability import PrediccionDisponibilidad
-from logic.expected_points import PrediccionPuntos
 from logic.features import Features, FeaturesJugador
 from logic.formato import coma, pct
 from logic.tipos import Factor, principales
@@ -112,22 +113,49 @@ def _tendencia(pct_1d: float, umbrales: dict) -> str:
     return "estancado"
 
 
+def puntos_sorpresa(ultima: float, suma_antes: float, n_antes: int, cfg: dict) -> float:
+    """Puntos de la última jornada menos los que cabía esperar: su media por jornada
+    hasta entonces (no jugar = 0), con unas jornadas ficticias de un jugador medio."""
+    k = cfg["jornadas_previas"]
+    esperados = (suma_antes + k * cfg["media_previa"]) / (n_antes + k)
+    return ultima - esperados
+
+
+def efecto_sorpresa(
+    puntos: float, dias: int, horizonte: int, valor: int, cfg: dict
+) -> float:
+    """Euros que suma la sorpresa al cambio de valor a `horizonte` días (1 o 7),
+    `dias` días después de acabar la jornada. `cfg`: `tendencia_valor.sorpresa`. En los
+    muy caros no se nota; en los baratos, el € por punto se limita a una parte de su
+    valor (35.000 € por punto no caben en uno de 160.000 €)."""
+    tabla = cfg[f"eur_punto_{horizonte}d"]
+    if not 0 <= dias < len(tabla) or valor > cfg["valor_max"]:
+        return 0.0
+    return puntos * min(tabla[dias], cfg["max_fraccion_valor"] * valor)
+
+
 def _sorpresa(
-    j: FeaturesJugador, mu_partido: float | None, contexto: Features, cfg: dict
-) -> tuple[float, float] | None:
-    """(puntos de sorpresa, días desde el fin de la jornada) si aún cuenta."""
+    j: FeaturesJugador, contexto: Features, cfg: dict
+) -> tuple[float, int] | None:
+    """(puntos de sorpresa, días desde el fin de la jornada). None si no hay jornada
+    acabada o si lo último que se sabe del jugador es de otra anterior (su ficha aún no
+    se ha releído)."""
     fin = contexto.ultima_jornada_fin
-    if fin is None or j.puntos_ultima is None or mu_partido is None:
+    if (
+        fin is None
+        or j.puntos_ultima is None
+        or j.media_jornada is None
+        or j.jornada_ultima != contexto.ultima_jornada_id
+    ):
         return None
-    dias = (contexto.fecha_corte - fin).days
-    if dias > cfg["dias_efecto_jornada"]:
-        return None
-    return j.puntos_ultima - mu_partido, dias
+    dias = (dia_madrid(contexto.fecha_corte) - dia_madrid(fin)).days
+    suma_antes = j.media_jornada * j.jornadas_equipo - j.puntos_ultima
+    antes = j.jornadas_equipo - 1
+    return puntos_sorpresa(j.puntos_ultima, suma_antes, antes, cfg), dias
 
 
 def predecir(
     j: FeaturesJugador,
-    mu_partido: float | None,
     disp_hoy: PrediccionDisponibilidad | None,
     disp_ayer: PrediccionDisponibilidad | None,
     estado_ayer: str | None,
@@ -175,21 +203,18 @@ def predecir(
         pesos["volatilidad"] * x["volatilidad"],
     )
 
-    # Sorpresa por día de la semana: decae y se acaba a los `dias_efecto_jornada`.
-    sorpresa_dias = [0.0] * _DIAS_SEMANA
-    sorpresa = _sorpresa(j, mu_partido, contexto, cfg)
-    if sorpresa is not None:
+    sorpresa_1d = sorpresa_7d = 0.0
+    sorpresa = _sorpresa(j, contexto, cfg["sorpresa"])
+    if sorpresa is not None and j.valor > 0:
         puntos, dias = sorpresa
-        sorpresa_dias = [
-            cfg["peso_sorpresa"] * puntos * cfg["decae_efecto_jornada"] ** (dias + k)
-            if dias + k <= cfg["dias_efecto_jornada"]
-            else 0.0
-            for k in range(_DIAS_SEMANA)
-        ]
+        sorpresa_1d, sorpresa_7d = (
+            efecto_sorpresa(puntos, dias, h, j.valor, cfg["sorpresa"]) / j.valor
+            for h in (1, 7)
+        )
         texto = "por encima" if puntos >= 0 else "por debajo"
         sumar(
             f"Jornada {texto} de lo esperado ({coma(puntos, signo=True)} pts)",
-            sorpresa_dias[0],
+            sorpresa_7d,
         )
 
     puntual = 0.0  # cambios de rol y bajas nuevas: un solo golpe, no cada día
@@ -207,9 +232,9 @@ def predecir(
         puntual += sumar(nombre, -cfg["peso_lesion"])
 
     tope = cfg["max_pct_dia"]
-    pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_dias[0] + puntual))
+    pct_1d = max(-tope, min(tope, inercia_1d + sorpresa_1d + puntual))
     tope_7d = cfg["max_pct_7d"]
-    pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sum(sorpresa_dias) + puntual))
+    pct_7d = max(-tope_7d, min(tope_7d, inercia_7d + sorpresa_7d + puntual))
     # Mister no baja a nadie de su valor mínimo: tampoco la predicción.
     minimo = cfg.get("valor_minimo", 0)
     if j.valor > 0 and minimo:
@@ -253,7 +278,6 @@ def predecir(
 def predecir_todos(
     features_hoy: Features,
     features_ayer: Features | None,
-    puntos: dict[int, PrediccionPuntos],
     disp_hoy: dict[int, PrediccionDisponibilidad],
     disp_ayer: dict[int, PrediccionDisponibilidad] | None,
     config: dict,
@@ -265,11 +289,9 @@ def predecir_todos(
         features_ayer, disp_ayer = None, None
     resultado = {}
     for jid, j in features_hoy.jugadores.items():
-        pp = puntos.get(jid)
         ayer = features_ayer.jugadores.get(jid) if features_ayer is not None else None
         resultado[jid] = predecir(
             j,
-            pp.mu_partido if pp is not None else None,
             disp_hoy.get(jid),
             disp_ayer.get(jid) if disp_ayer is not None else None,
             # Sin features de ayer no se puede saber si la baja es nueva.

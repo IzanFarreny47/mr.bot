@@ -5,7 +5,6 @@ from datetime import timedelta
 import pytest
 
 from logic.availability import PrediccionDisponibilidad
-from logic.expected_points import PrediccionPuntos
 from logic.market_trend import pct_en_dias, predecir, predecir_todos, variables_valor
 from tests.builders import CONFIG_MODELOS as CONFIG
 from tests.builders import CORTE, contexto, features_jugador
@@ -22,19 +21,27 @@ def _j(**cambios):
         "volatilidad": 0.0,
         "dist_max": 0.5,
         "valor_min_365": 5_000_000,
+        # 5 jornadas a 5 puntos: se esperan (20 + 2 × 2) / 6 = 4 en la última.
         "puntos_ultima": 5.0,
+        "media_jornada": 5.0,
+        "jornadas_equipo": 5,
+        "jornada_ultima": 7,
     }
     return features_jugador(**{**base, **cambios})
 
 
 def _ctx(j, dias_desde_jornada=10):
-    return contexto([j], ultima_jornada_fin=CORTE - timedelta(days=dias_desde_jornada))
+    fin = CORTE - timedelta(days=dias_desde_jornada)
+    return contexto([j], ultima_jornada_fin=fin, ultima_jornada_id=7)
 
 
-def _predecir(
-    j, mu=None, hoy=None, ayer=None, estado_ayer=None, config=CONFIG, dias=10
-):
-    return predecir(j, mu, hoy, ayer, estado_ayer, _ctx(j, dias), config)
+def _predecir(j, hoy=None, ayer=None, estado_ayer=None, config=CONFIG, dias=10):
+    return predecir(j, hoy, ayer, estado_ayer, _ctx(j, dias), config)
+
+
+def _con_ultima(puntos, **cambios):
+    """El de `_j` con 4 jornadas a 5 puntos y otra última: siempre se esperan 4."""
+    return _j(puntos_ultima=puntos, media_jornada=(20 + puntos) / 5, **cambios)
 
 
 def _disp(p_titular):
@@ -55,30 +62,41 @@ def test_inercia_negativa():
     assert "en rojo hoy (-2,0 %)" in p.factores[0].descripcion
 
 
-def test_sorpresa_positiva_con_decaimiento():
-    # 11 pts contra 5 esperados: +6; 2 días → 0,6² = 0,36
-    p = _predecir(_j(puntos_ultima=11.0), mu=5.0, dias=2)
-    assert p.pct_1d == pytest.approx(0.002 * 6 * 0.36)
+def test_sorpresa_en_euros_por_punto():
+    # 10 puntos contra 4 esperados: +6 × 20.000 € a un día y × 50.000 € a la semana.
+    p = _predecir(_con_ultima(10.0), dias=0)
+    assert (p.delta_1d, p.delta_7d) == (120_000, 300_000)
     assert p.factores[0].descripcion == "Jornada por encima de lo esperado (+6,0 pts)"
+    p = _predecir(_con_ultima(10.0), dias=1)
+    assert (p.delta_1d, p.delta_7d) == (60_000, 180_000)
 
 
-def test_sorpresa_negativa_el_mismo_dia():
-    p = _predecir(_j(puntos_ultima=-1.0), mu=5.0, dias=0)
-    assert p.pct_1d == pytest.approx(-0.012)
+def test_sorpresa_negativa():
+    p = _predecir(_con_ultima(-1.0), dias=0)
+    assert p.delta_1d == -100_000
     assert "por debajo" in p.factores[0].descripcion
 
 
-def test_sorpresa_en_el_ultimo_dia_dentro_y_fuera_de_ventana():
-    j = _j(puntos_ultima=11.0)
-    assert _predecir(j, mu=5.0, dias=3).pct_1d == pytest.approx(0.002 * 6 * 0.6**3)
-    assert _predecir(j, mu=5.0, dias=4).pct_1d == 0
+def test_la_sorpresa_se_acaba_cuando_acaba_su_tabla():
+    j = _con_ultima(10.0)
+    assert (_predecir(j, dias=2).delta_1d, _predecir(j, dias=2).delta_7d) == (0, 60_000)
+    assert _predecir(j, dias=3).delta_7d == 0
 
 
-def test_sin_jornada_terminada_o_sin_mu_no_hay_sorpresa():
-    j = _j(puntos_ultima=11.0)
-    assert _predecir(j, mu=None, dias=0).pct_1d == 0
-    sin_jornada = predecir(j, 5.0, None, None, None, contexto([j]), CONFIG)
-    assert sin_jornada.pct_1d == 0
+def test_la_sorpresa_se_limita_en_los_baratos_y_no_cuenta_en_los_muy_caros():
+    # En uno de 200.000 €, como mucho el 5 % de su valor por punto: 10.000 €.
+    assert _predecir(_con_ultima(6.0, valor=200_000), dias=0).delta_7d == 20_000
+    assert _predecir(_con_ultima(10.0, valor=25_000_000), dias=0).delta_7d == 0
+
+
+def test_sin_sorpresa_si_no_se_conoce_la_ultima_jornada():
+    # Lo último que se sabe de él es de la jornada anterior: su ficha no se ha releído.
+    assert _predecir(_con_ultima(10.0, jornada_ultima=6), dias=0).pct_7d == 0
+    sin_jornada = predecir(
+        _con_ultima(10.0), None, None, None, contexto([_j()]), CONFIG
+    )
+    assert sin_jornada.pct_7d == 0
+    assert _predecir(_j(puntos_ultima=None, media_jornada=None), dias=0).pct_7d == 0
 
 
 def test_cambio_de_titularidad():
@@ -239,10 +257,7 @@ def test_los_parametros_salen_de_config():
 def test_predecir_todos_sin_features_de_ayer():
     j = _j(estado_externo="lesion", delta_pct_1d=0.02)
     hoy = contexto([j], ultima_jornada_fin=CORTE - timedelta(days=10))
-    puntos = {
-        1: PrediccionPuntos(1, 5.0, (), 0.0, 0.0, 0.0, 0.0, 1.0, ()),
-    }
-    r = predecir_todos(hoy, None, puntos, {1: _disp(0.9)}, None, CONFIG)
+    r = predecir_todos(hoy, None, {1: _disp(0.9)}, None, CONFIG)
     # Sin ayer no hay lesión nueva ni cambio de titularidad: solo inercia
     assert r[1].pct_1d == pytest.approx(0.01)
 
@@ -253,7 +268,7 @@ def test_predecir_todos_con_ayer():
     fin = CORTE - timedelta(days=10)
     hoy = contexto([j], ultima_jornada_fin=fin)
     ayer = contexto([ayer_j], ultima_jornada_fin=fin)
-    r = predecir_todos(hoy, ayer, {}, {1: _disp(0.3)}, {1: _disp(0.6)}, CONFIG)
+    r = predecir_todos(hoy, ayer, {1: _disp(0.3)}, {1: _disp(0.6)}, CONFIG)
     assert r[1].pct_1d == pytest.approx(-0.03 - 0.02 * 0.3)
     assert {f.descripcion for f in r[1].factores} >= {"Nueva lesión"}
 
@@ -264,20 +279,13 @@ def test_una_baja_nueva_cuenta_una_sola_vez_en_la_semana():
     assert p.pct_7d == pytest.approx(p.pct_1d) == pytest.approx(-0.03)
 
 
-def test_la_sorpresa_solo_cuenta_los_dias_que_le_quedan_en_la_semana():
-    # +6 pts, 2 días tras la jornada y ventana de 3: cuentan los días 2 y 3.
-    p = _predecir(_j(puntos_ultima=11.0), mu=5.0, dias=2)
-    c = CONFIG["tendencia_valor"]["peso_sorpresa"]
-    assert p.pct_7d == pytest.approx(c * 6 * (0.6**2 + 0.6**3))
-
-
 def test_predecir_todos_sin_datos_externos_ayer_no_hay_cambios():
     # El primer día de la fuente, ayer no hay datos: todo parecería nuevo.
     j = _j(estado_externo="lesion")
     fin = CORTE - timedelta(days=10)
     hoy = contexto([j], ultima_jornada_fin=fin)
     ayer = contexto([_j()], ultima_jornada_fin=fin, fecha_externa=None)
-    r = predecir_todos(hoy, ayer, {}, {1: _disp(0.9)}, {1: _disp(0.1)}, CONFIG)
+    r = predecir_todos(hoy, ayer, {1: _disp(0.9)}, {1: _disp(0.1)}, CONFIG)
     assert r[1].pct_1d == 0
 
 

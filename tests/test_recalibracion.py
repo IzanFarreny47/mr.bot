@@ -4,9 +4,12 @@ from datetime import UTC, date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
+from core import backtest_valor
 from core.recalibracion import (
     Revision,
     _brusco,
+    proponer_rivales,
+    proponer_valor,
     revisar_puntos,
     revisar_rivales,
     revisar_valor,
@@ -113,3 +116,47 @@ def test_el_semanal_dice_modelos_al_dia_o_lo_que_toca():
     texto = "\n".join(mensajes._modelos(toca))
     assert "🔧 <b>M3</b>: baja el error &lt;mucho&gt;" in texto
     assert mensajes._modelos(None) == []
+
+
+# --- Lo que se propone aplicar desde el menú -----------------------------------------
+
+
+def _viejas(n, compradas):
+    antes = datetime(2026, 10, 1, 16, tzinfo=UTC)
+    return [{**o, "fecha_cierre": antes} for o in _ofertas(n, compradas)]
+
+
+def test_m5_propone_solo_con_las_ofertas_nuevas_y_solo_en_su_franja():
+    config = _config_rivales(q_base=[0.1, 0.1, 0.1], franjas_valor=[10**6, 10**7])
+    config["recalibracion"]["cambio_brusco"] = 1000.0
+    nuevas = _ofertas(150, 3)
+    con_viejas = proponer_rivales([*_viejas(400, 390), *nuevas], modelo(), config)
+    assert con_viejas == proponer_rivales(nuevas, modelo(), config)
+    assert con_viejas["q_base"][0] < 0.1 and con_viejas["q_base"][1:] == [0.1, 0.1]
+    assert con_viejas["calibrado_hasta"] == "2026-12-01"
+
+
+def test_m5_no_propone_un_cambio_de_golpe_ni_nada_si_cuadra():
+    config = _config_rivales(q_base=0.3)
+    config["recalibracion"]["cambio_brusco"] = 1.5
+    assert proponer_rivales(_ofertas(150, 3), modelo(), config) == {}
+    config = _config_rivales(q_base=0.0)
+    assert proponer_rivales(_ofertas(150, 0), modelo(), config) == {}
+
+
+def test_m3_un_dia_que_cambia_de_golpe_no_entra_en_la_propuesta():
+    valores = _sintetico()
+    config = _config(str(INICIO + timedelta(days=90)))
+    p = backtest_valor.panel(valores, 14)
+    buenos = {
+        h: backtest_valor.ajustar(backtest_valor.filas_validas(p, h), h) for h in (1, 7)
+    }
+    # Los de 7 días, algo desviados (mejorables); los de 1 día, con el signo cambiado.
+    config["tendencia_valor"]["pesos_7d"] = {k: v * 0.6 for k, v in buenos[7].items()}
+    config["tendencia_valor"]["pesos_1d"] = {k: -v for k, v in buenos[1].items()}
+    cambios = proponer_valor(valores, config)
+    assert set(cambios) == {"pesos_7d", "calibrado_hasta"}
+    config["tendencia_valor"]["pesos_1d"] = {k: v * 0.6 for k, v in buenos[1].items()}
+    assert "pesos_1d" in proponer_valor(valores, config)
+    config["tendencia_valor"]["pesos_7d"] = {k: -v for k, v in buenos[7].items()}
+    assert proponer_valor(valores, config) == {}  # sin los de 7 días, nada

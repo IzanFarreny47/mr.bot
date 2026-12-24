@@ -270,6 +270,9 @@ def recoger(
         )
         lote = por_actualizar[: max(0, max_fichas - de_calendario)]
         fichas, limpio = _descargar_fichas(cliente, bd, lote, ahora)
+        inferidas = bd.inferir_no_jugaron(catalogo, ahora())
+        if inferidas:
+            log.info("%d «no jugó» deducidos de puntos sin cambios", inferidas)
 
     _asegurar_jornadas(cliente, bd, ahora)
     if not ligero:
@@ -349,6 +352,7 @@ def _recoger_fuentes_externas(
     resultado["sin_emparejar"] = _emparejar(
         bd, estados, alineaciones, umbral, ruta_mapeo_manual, ahora
     )
+    bd.completar_jornada_alineaciones()  # necesita los equipos ya emparejados
     return resultado
 
 

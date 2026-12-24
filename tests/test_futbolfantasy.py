@@ -59,7 +59,6 @@ def test_lesionados_trae_los_partidos_de_la_jornada():
     assert len(partidos) == 10
     assert partidos[0] == URL_PARTIDO
     assert partidos[4].endswith("/22526-barcelona-alaves")
-    assert ff.parsear_jornada(pagina("lesionados.html")) == 11
 
 
 def test_lesionados_sin_jugadores_es_html_cambiado():

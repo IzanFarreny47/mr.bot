@@ -237,14 +237,22 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
     dist_max: 0.0509
     dist_min: 0.0002
     constante: -0.0012
-  # Sorpresa de la jornada: a 0 desde el 2026-11-06. Se calibró junto al M3 anterior (que
-  # esperaba un rebote); con la inercia nueva, que ya recoge la subida de después de la
-  # jornada, sumarla la contaría dos veces. Pendiente: calibrarla junto a la inercia.
-  peso_sorpresa: 0.0           # c: fracción por punto sobre lo esperado (antes 0,0022)
+  # Sorpresa de la jornada: euros por cada punto por encima (o por debajo) de lo esperado,
+  # que se suman a la inercia. Una lista por horizonte (el cambio a 1 y a 7 días); la posición
+  # es el día desde que acabó la jornada (0 = el mismo; pasada la lista, nada).
+  # Calibrada el 2026-12-24 con `python main.py calibrar` (jornadas 5-17, sobre lo que la
+  # inercia no explica, validada jornada a jornada): sale casi igual en todas las jornadas y
+  # baja el error a 7 días de 242.000 a 211.000 € el mismo día y de 235.000 a 212.000 € al
+  # siguiente. En fracción de valor (como antes) no era estable: por eso estaba a 0.
+  sorpresa:
+    eur_punto_1d: [4800, 3600, 2200, 1000]
+    eur_punto_7d: [41000, 33000, 26000, 20000, 17000, 13000]
+    max_fraccion_valor: 0.05   # como mucho esta parte de su valor por punto (los baratos)
+    valor_max: 20000000        # por encima no se nota (medido con pocos jugadores)
+    jornadas_previas: 3        # jornadas "ficticias" de un jugador medio al calcular lo esperado
+    media_previa: 2.4          # puntos por jornada de ese jugador medio (no jugar = 0)
   peso_titularidad: 0.02       # d: fracción por 1.0 de cambio en P(titular) (provisional: sin histórico)
   peso_lesion: 0.03            # e: caída por lesión o sanción nueva (provisional: sin histórico)
-  dias_efecto_jornada: 4       # días tras acabar la jornada en que su sorpresa aún cuenta (calibrado)
-  decae_efecto_jornada: 0.9    # el efecto de la sorpresa se multiplica por esto cada día (calibrado)
   max_pct_dia: 0.15            # tope de la variación diaria predicha (fracción)
   max_pct_7d: 0.5              # tope de la variación a 7 días predicha (fracción)
   techo_dist_max: 0.03         # "techo probable": a menos de esta fracción del máximo
@@ -268,6 +276,7 @@ copias:                        # copias de seguridad de la BD (core/copias.py): 
   carpeta: copias              # dentro de DATA_DIR
   diarias: 7                   # las copias más recientes que se guardan
   semanales: 4                 # y de las semanas anteriores, la última de cada una
+  remoto: null                 # además, a la nube con rclone: un remoto cifrado (crypt), p. ej. "copias-mister:" (deploy/README.md)
 
 recalibracion:                 # cada semana, con el informe semanal (core/recalibracion.py): solo propone
   dias_nuevos_valor: 14        # M3: días nuevos (con su resultado a 7 días) para plantearse recalibrar

@@ -35,7 +35,7 @@ def cargar_config() -> dict:
         config = combinar_config(config, propia)
     from core import ajustes
 
-    del_menu = ajustes.leer()
+    del_menu = ajustes.sin_modelos_viejos(config, ajustes.leer())
     for claves in _pisadas(propia, del_menu):
         log.info(
             "%s: manda lo cambiado desde el menú (ajustes.yaml), no config.yaml",

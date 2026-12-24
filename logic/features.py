@@ -91,6 +91,7 @@ class FeaturesJugador:
     desviacion: float | None = None  # por partido jugado (muestral); None con < 2
     tendencia: float | None = None  # puntos/jornada (mínimos cuadrados); None con < 3
     puntos_ultima: float | None = None  # 0 si no jugó la última jornada de su equipo
+    jornada_ultima: int | None = None  # jornada_id de esa última jornada
 
     # Rol y minutos (ventana = max(features.ventanas) últimas jornadas del equipo)
     pct_jugo_ult: float | None = None  # fracción 0-1
@@ -144,8 +145,10 @@ class Features:
     factor_local: dict[str, float]  # por posición; 1 = igual en casa que fuera
     # Día de los datos externos más recientes; None = no hay ninguno (fuente caída).
     fecha_datos_externos: date | None
-    # Fin de la última jornada terminada a `fecha_corte`; None si no hay ninguna.
+    # Fin (efectivo: sin contar un partido aplazado) de la última jornada terminada a
+    # `fecha_corte`, la de número más alto, y su jornada_id; None si no hay ninguna.
     ultima_jornada_fin: datetime | None = None
+    ultima_jornada_id: int | None = None
     # Número de la jornada para la que se decide (`proxima_jornada`): con él se corta
     # el horizonte en el fin del ciclo, igual para todos los jugadores.
     proxima_numero: int | None = None
@@ -159,15 +162,20 @@ class Features:
 
 def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
     """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
+    jornadas = bd.jornadas_todas()
+    proxima = proxima_jornada(jornadas, fecha_corte)
     return DatosMotor(
         jugadores=bd.jugadores_activos(),
-        jornadas=bd.jornadas_todas(),
+        jornadas=jornadas,
         calendario=bd.calendario_todo(),
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
         valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
         estados=bd.estados_externos_en(fecha_corte),
-        alineaciones=bd.alineaciones_externas_en(fecha_corte),
+        # Solo las de la jornada para la que se decide (auditoría 2026-11-19, M1-7).
+        alineaciones=bd.alineaciones_externas_en(
+            fecha_corte, proxima["numero"] if proxima is not None else None
+        ),
     )
 
 
@@ -442,6 +450,7 @@ def _rendimiento(
         "desviacion": _desviacion(jugados),
         "tendencia": _pendiente(secuencia[-max(ventanas) :]),
         "puntos_ultima": secuencia[-1],
+        "jornada_ultima": filas[-1]["jornada_id"],
         "pct_jugo_ult": statistics.fmean(f["jugo"] for f in ultimas),
         "pct_titular_ult": statistics.fmean(
             f["titular"] and f["jugo"] for f in ultimas
@@ -711,6 +720,14 @@ def calcular_features(
         )
 
     fechas_externas = [f["fecha"] for f in estados + alineaciones]
+    # Por la fecha efectiva: el partido aplazado de la 8 se jugó dos días después de
+    # acabar la 15. No por el número: la 1 de una temporada va después de la 38.
+    efectivas = fechas_efectivas(datos.jornadas)
+    ultima = max(
+        (j for j in datos.jornadas if j["jornada_id"] in terminadas),
+        key=lambda j: (efectivas[j["jornada_id"]][1] or j["fin"], j["jornada_id"]),
+        default=None,
+    )
     return Features(
         fecha_corte=fecha_corte,
         jugadores=jugadores,
@@ -722,16 +739,14 @@ def calcular_features(
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
         jornada_en_curso=proxima is not None
-        and (fechas_efectivas(datos.jornadas)[proxima["jornada_id"]][0] or fecha_corte)
-        < fecha_corte,
-        ultima_jornada_fin=max(
-            (
-                j["fin"]
-                for j in datos.jornadas
-                if j["fin"] is not None and j["fin"] <= fecha_corte
-            ),
-            default=None,
-        ),
+        and (efectivas[proxima["jornada_id"]][0] or fecha_corte) < fecha_corte,
+        ultima_jornada_fin=min(
+            ultima["fin"],
+            efectivas[ultima["jornada_id"]][1] or ultima["fin"],
+        )
+        if ultima is not None
+        else None,
+        ultima_jornada_id=ultima["jornada_id"] if ultima is not None else None,
     )
 
 

@@ -515,3 +515,18 @@ def test_si_va_a_la_baja_se_dice_siempre_aunque_pese_poco():
         replace(p, delta_7d=300_000), features_jugador(jugador_id=20, posicion="DEL")
     )
     assert not any("Ojo" in f.descripcion for f in sube.factores)
+
+
+@pytest.mark.parametrize(
+    ("salida", "motivo"),
+    [
+        (3_100_000, "El precio de salida supera lo que vale para ti"),
+        (2_990_000, "Vale poco más que la salida"),  # con el margen, no llega
+    ],
+)
+def test_el_motivo_no_dice_que_vale_menos_si_vale_mas_que_la_salida(salida, motivo):
+    p = _sin_aporte(50, valor=3_000_000)
+    j = features_jugador(jugador_id=50)
+    o = oferta_mercado(50, salida=salida)
+    r = evaluar_oferta(o, p, j, contexto([j]), MIS, PRECIO, 10**9, CONFIG)
+    assert r["motivo"].startswith(motivo)

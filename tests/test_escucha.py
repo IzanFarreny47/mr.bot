@@ -160,7 +160,7 @@ def test_menu_manda_los_submenus():
     ((tipo, texto, botones),) = e.notifier.salida
     assert tipo == "mandar" and "MENÚ" in texto
     datos = {b["callback_data"] for fila in botones for b in fila}
-    assert datos == {"n:hoy", "n:consultar", "n:ajustes", "s:estado"}
+    assert datos == {"n:hoy", "n:consultar", "n:ajustes", "n:bot", "s:estado"}
     assert all(len(fila) <= 2 for fila in botones_menu())
 
 
@@ -443,3 +443,132 @@ def test_elegir_el_estilo_de_juego():
     assert e.config["mercado"]["umbral_compra_clara"] == 2 * base
     e.atender(_boton("v:estilo:kamikaze"))  # uno que no existe: no se guarda
     assert e.config["perfil"] == "conservador"
+
+
+def _datos(e):
+    return [b["callback_data"] for fila in e.notifier.salida[-1][2] for b in fila]
+
+
+def _escucha_directa(**cambios):
+    """Como `_escucha`, pero lo que iría en otro hilo se hace en el momento."""
+    e, _ = _escucha(bd=cambios.pop("bd", None))
+    e.lanzar = lambda trabajo: trabajo()
+    for clave, valor in cambios.items():
+        setattr(e, clave, valor)
+    return e
+
+
+def test_las_reglas_se_ven_y_se_cambian_desde_el_menu():
+    from core import ajustes
+
+    e, _ = _escucha()
+    e.atender(_boton("n:reglas"))
+    assert "REGLAS DE LA LIGA" in e.notifier.textos()[-1]
+    assert {f"e:{k}" for k in ajustes.REGLAS} < set(_datos(e))
+    e.atender(_boton("e:r_capitan"))
+    e.escrito("5M x3, resto")
+    assert e.notifier.textos()[-1].startswith("No lo entiendo")
+    e.escrito("4M x3, resto x1,5")
+    assert e.config["liga"]["capitan"] == [
+        {"valor_max": 4_000_000, "mult": 3.0},
+        {"valor_max": None, "mult": 1.5},
+    ]
+    assert "4M" in e.notifier.textos()[-1] and "n:ajustes" in _datos(e)
+
+
+@pytest.mark.parametrize(
+    ("clave", "malo", "bueno", "valor"),
+    [
+        ("r_punto", "cien", "100k", 100_000),
+        ("r_punto", "", "0", 0),
+        ("r_plantilla", "5", "25", 25),
+        ("r_formaciones", "4-4-3", "4-4-2, 3-4-3, 4-4-2", ["4-4-2", "3-4-3"]),
+        ("r_proteccion", "-1", "0", 0),
+        ("r_bloqueo", "1000", "24", 24),
+        ("r_recibidos", "x", "1", 1),
+        ("r_hechos", "x", "3", 3),
+        ("r_mercados", "25:00", "17:00, 05:00", ["05:00", "17:00"]),
+        ("r_capitan", "resto x1, 5M x3", "resto x2", [{"valor_max": None, "mult": 2}]),
+        ("r_capitan", "10M x2, 5M x3, resto x1", "5M x3 resto x1", None),
+    ],
+)
+def test_cada_regla_valida_lo_escrito(clave, malo, bueno, valor):
+    from core.ajustes import REGLAS
+
+    with pytest.raises(ValueError):
+        REGLAS[clave].convertir(malo, CONFIG)
+    nuevo = REGLAS[clave].convertir(bueno, CONFIG)
+    assert valor is None or nuevo == valor
+    assert REGLAS[clave].mostrar(nuevo)
+
+
+def test_recoger_ahora_edita_el_mensaje_al_acabar_y_va_de_una_en_una():
+    e = _escucha_directa(recoger=lambda: "✅ Datos al día")
+    e.atender(_boton("a:recoger"))
+    assert [t[:1] for t in e.notifier.textos()] == ["⏳", "✅"]
+    trabajos = []
+    e.lanzar = trabajos.append  # se queda en marcha
+    e.atender(_boton("a:recoger"))
+    e.atender(_boton("a:modelos"))
+    assert len(trabajos) == 1 and "Aún estoy con" in e.notifier.textos()[-1]
+    trabajos[0]()
+    assert e._ocupado is None
+
+
+def test_si_la_accion_falla_lo_dice_y_se_puede_repetir():
+    def falla():
+        raise RuntimeError("x")
+
+    e = _escucha_directa(recoger=falla)
+    e.atender(_boton("a:recoger"))
+    assert e.notifier.textos()[-1].startswith("⚠️") and e._ocupado is None
+
+    def sin_hilo(trabajo):
+        raise RuntimeError("no hay hilos")
+
+    e.lanzar = sin_hilo
+    with pytest.raises(RuntimeError):
+        e.atender(_boton("a:recoger"))
+    assert e._ocupado is None
+
+
+def test_la_primera_recogida_se_puede_pedir_con_candado():
+    bd = BdFalsa()
+    bd.liga_bien_segun_recogidas = lambda: None
+    e = _escucha_directa(bd=bd, recoger=lambda: "✅ Datos al día")
+    e.atender(_boton("s:configurar"))
+    assert "a:recoger" in _datos(e)
+    assert not e.bloqueado("a:recoger") and not e.bloqueado("n:reglas")
+    assert e.bloqueado("a:modelos") and e.bloqueado("v:modelos:aplicar")
+
+
+def test_modelos_ver_aplicar_y_deshacer():
+    from core.recalibracion import Revision
+
+    propuesta = {
+        "rivales": {"q_base": [0.1, 0.2, 0.3], "calibrado_hasta": "2026-11-07"}
+    }
+    revisiones = [Revision("M5", "propuesta", "compran más de lo que dice")]
+    e = _escucha_directa(proponer=lambda bd, config, ahora: (revisiones, propuesta))
+    antes = e.config["rivales"]["q_base"]
+    e.atender(_boton("a:modelos"))
+    assert "0.1, 0.2, 0.3" in e.notifier.textos()[-1]
+    assert "v:modelos:aplicar" in _datos(e)
+    assert "v:modelos:deshacer" not in _datos(e)
+    e.atender(_boton("v:modelos:aplicar"))
+    assert e.config["rivales"]["q_base"] == [0.1, 0.2, 0.3]
+    e.atender(_boton("v:modelos:aplicar"))  # doble toque
+    assert "ya no vale" in e.notifier.textos()[-1]
+    e.atender(_boton("a:modelos"))
+    assert "v:modelos:deshacer" in _datos(e)
+    e.atender(_boton("v:modelos:deshacer"))
+    assert e.config["rivales"]["q_base"] == antes
+    e.atender(_boton("v:modelos:deshacer"))
+    assert "No había nada" in e.notifier.textos()[-1]
+
+
+def test_todos_los_botones_caben_en_lo_que_admite_telegram():
+    e, _ = _escucha()
+    for dato in ("m", "n:hoy", "n:bot", "n:reglas", "n:avisos", "o:silenciar"):
+        e.atender(_boton(dato))
+        assert all(len(d.encode()) <= 64 for d in _datos(e))

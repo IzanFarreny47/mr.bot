@@ -162,7 +162,38 @@ def test_sin_datos_externos_la_fecha_es_none(bd):
 def test_ultima_jornada_fin(bd):
     poblar(bd)
     assert _calcular(bd).ultima_jornada_fin == fin(7)
+    assert _calcular(bd).ultima_jornada_id == 107
     assert _calcular(bd, datetime(2026, 9, 1, tzinfo=UTC)).ultima_jornada_fin is None
+
+
+def test_la_ultima_jornada_no_es_una_vieja_con_un_aplazado():
+    def jornada(numero, desde, hasta):
+        return {"jornada_id": 100 + numero, "numero": numero,
+                "inicio": datetime(2026, *desde, 19, tzinfo=UTC),
+                "fin": datetime(2026, *hasta, 20, tzinfo=UTC)}  # fmt: skip
+
+    jornadas = [
+        jornada(8, (10, 9), (12, 9)),  # su aplazado se juega después de la 15
+        jornada(15, (12, 4), (12, 7)),
+        jornada(16, (12, 11), (12, 14)),
+    ]
+    corte = datetime(2026, 12, 10, 8, tzinfo=UTC)
+    f = calcular_features(DatosMotor(jornadas=jornadas), CONFIG, corte)
+    assert (f.ultima_jornada_id, f.ultima_jornada_fin.day) == (115, 7)
+
+
+def test_la_ultima_jornada_es_de_esta_temporada():
+    def jornada(jid, numero, inicio):
+        fin = inicio + timedelta(days=3)
+        return {"jornada_id": jid, "numero": numero, "inicio": inicio, "fin": fin}
+
+    jornadas = [
+        jornada(138, 38, datetime(2027, 5, 22, tzinfo=UTC)),
+        jornada(201, 1, datetime(2027, 8, 14, tzinfo=UTC)),
+    ]
+    corte = datetime(2027, 8, 18, tzinfo=UTC)
+    f = calcular_features(DatosMotor(jornadas=jornadas), CONFIG, corte)
+    assert f.ultima_jornada_id == 201
 
 
 # --- No mirar al futuro ----------------------------------------------------------

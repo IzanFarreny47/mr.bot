@@ -14,7 +14,7 @@ from dataclasses import dataclass, replace
 
 from logic import competencia, rivals
 from logic.features import Features, FeaturesJugador, Situacion
-from logic.formato import coma, mult, pct
+from logic.formato import coma, millones, mult, pct
 from logic.plan import PlanDia
 from logic.risk import PrediccionRiesgo, motivos
 from logic.rivals import ModeloRivales
@@ -328,8 +328,14 @@ def evaluar_oferta(
         oferta, valoracion.valor_justo, puja_maxima, config, modelo, preparada
     )
     if mejor is None:
-        if maxima < salida:
+        if salida >= valoracion.valor_justo:
             motivo = "El precio de salida supera lo que vale para ti"
+        elif maxima < salida:
+            # Vale más que la salida, pero no lo bastante para cubrir los márgenes.
+            motivo = (
+                "Vale poco más que la salida: con los márgenes de seguridad"
+                f" pagarías como mucho {millones(maxima)}"
+            )
         else:
             motivo = "No te llega el saldo o el límite por jugador"
         return {

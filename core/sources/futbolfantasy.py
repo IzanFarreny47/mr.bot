@@ -51,7 +51,6 @@ ESTADO_POR_ICONO = {
 # Partidos de la jornada en curso: columna "Posibles onces jornada" del pie.
 TITULO_PARTIDOS = "Posibles onces"
 RE_PARTIDO = re.compile(r"/partidos/(\d+-[\w-]+)")
-RE_JORNADA = re.compile(r"Posibles alineaciones Jornada (\d+)")
 # Partido: cada jugador probable es un `camiseta-wrapper` con su rol.
 SEL_ALINEACIONES = ".alineaciones-confrontadas"
 SEL_COLUMNA_EQUIPO = ".alineacion_superwrapper"
@@ -128,12 +127,6 @@ def parsear_partidos_jornada(html: str) -> list[str]:
         if lista is not None:
             return [a["href"] for a in lista.find_all("a", href=RE_PARTIDO)]
     return []
-
-
-def parsear_jornada(html: str) -> int | None:
-    """Número de la jornada que anuncia el pie ('Posibles alineaciones Jornada 11')."""
-    coincide = RE_JORNADA.search(_sopa(html).get_text(" "))
-    return int(coincide[1]) if coincide else None
 
 
 def parsear_lesionados(html: str) -> tuple[list[EstadoExterno], list[str]]:
