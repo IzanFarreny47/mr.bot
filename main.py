@@ -39,6 +39,7 @@ from core.config import cargar_config
 from core.database import BaseDatos
 from core.epocas import avisar_epoca, deshacer_epoca
 from core.evaluacion import DIAS_EVALUACION, evaluar_onces, evaluar_recomendaciones
+from core.latido import latir
 from core.liga import Estado, LigaDistinta, cambiar_liga
 from core.liga import estado as estado_liga
 from core.notifier import ErrorTelegram, Notifier
@@ -684,8 +685,13 @@ def _tareas(comando: str, token: str, notifier: Notifier) -> int:
         if comando == "pendientes":
             ruta_reintentos = data_dir() / "reintentos.json"
             no_antes = cargar_reintentos(ruta_reintentos)
-            hechas = hacer_pendientes(e, no_antes)
+            try:
+                hechas = hacer_pendientes(e, no_antes)
+            except Exception:
+                latir(bien=False)
+                raise
             guardar_reintentos(ruta_reintentos, no_antes)
+            latir()
             for tarea, estado in hechas:
                 print(f"{tarea.clave}: {estado}")
             if not hechas:

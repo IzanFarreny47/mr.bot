@@ -43,6 +43,7 @@ from core import copias, epocas, recalibracion, scheduler
 from core.api_client import ContratoRoto, MisterError, TokenCaducado
 from core.database import BaseDatos
 from core.evaluacion import evaluar_onces, evaluar_recomendaciones
+from core.latido import latir
 from core.liga import LigaDistinta
 from core.notifier import Aviso, ErrorTelegram, Notifier
 from core.recogida import ResumenRecogida, recoger, recoger_valores
@@ -498,6 +499,7 @@ def servicio(
                 with candado(ruta_candado, e.ahora) as mio:
                     if mio:
                         hacer_pendientes(e, no_antes)
+                        latir()
                     else:
                         log.info("Otro proceso está haciendo las tareas; se espera")
                 ahora = e.ahora()
@@ -508,6 +510,7 @@ def servicio(
             # Un config.yaml mal escrito o la BD ocupada no pueden parar el servicio:
             # en Termux nadie lo volvería a arrancar.
             log.exception("La vuelta del servicio ha fallado; se reintentará")
+            latir(bien=False)
             espera = _ESPERA_TRAS_FALLO_S
         log.info("Próxima comprobación en %.0f min", espera / 60)
         dormir(espera)
