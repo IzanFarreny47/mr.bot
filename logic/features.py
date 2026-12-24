@@ -159,15 +159,20 @@ class Features:
 
 def cargar_datos(bd: BaseDatos, fecha_corte: datetime) -> DatosMotor:
     """Lee de la BD lo conocido a `fecha_corte`. Única función con acceso a datos."""
+    jornadas = bd.jornadas_todas()
+    proxima = proxima_jornada(jornadas, fecha_corte)
     return DatosMotor(
         jugadores=bd.jugadores_activos(),
-        jornadas=bd.jornadas_todas(),
+        jornadas=jornadas,
         calendario=bd.calendario_todo(),
         puntos=bd.puntos_hasta(fecha_corte),
         estadisticas=bd.estadisticas_hasta(fecha_corte),
         valores=bd.valores_hasta(dia_madrid(fecha_corte), _DIAS_VALOR),
         estados=bd.estados_externos_en(fecha_corte),
-        alineaciones=bd.alineaciones_externas_en(fecha_corte),
+        # Solo las de la jornada para la que se decide (auditoría 2026-11-19, M1-7).
+        alineaciones=bd.alineaciones_externas_en(
+            fecha_corte, proxima["numero"] if proxima is not None else None
+        ),
     )
 
 

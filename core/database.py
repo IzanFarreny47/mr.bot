@@ -425,6 +425,18 @@ _MIGRACION_12 = """
 ALTER TABLE recomendaciones ADD COLUMN detalle_json TEXT
 """
 
+# Datos fiables para medir y decidir (Fase 7, 2026-12-24). `jornada`: el número de la
+# jornada de cada alineación probable (nulo = aún sin averiguar). `visto_en`: cuándo se
+# leyó por primera vez ese resultado (`leido_en` se pisa al releer la ficha); nulo en
+# las filas anteriores: no se sabe. `inferido`: 1 = no se ha leído, se deduce de que
+# sus puntos no han cambiado que no jugó.
+_MIGRACION_13 = """
+ALTER TABLE alineaciones_probables ADD COLUMN jornada INTEGER;
+ALTER TABLE puntos_jornada ADD COLUMN visto_en TEXT;
+ALTER TABLE puntos_jornada ADD COLUMN inferido INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE estadisticas_jornada ADD COLUMN visto_en TEXT
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -438,7 +450,26 @@ MIGRACIONES: list[str] = [
     _MIGRACION_10,
     _MIGRACION_11,
     _MIGRACION_12,
+    _MIGRACION_13,
 ]
+
+# Partidos (jornada, rival) que ya se habían jugado cuando se leyó una ficha antes del
+# fin de la jornada: alguien tenía puntos. Con un partido aplazado, Mister da como
+# "jugado con 0 puntos" el once que se había anunciado (jornada 8 de 2026: 22 titulares
+# de un partido que se jugó dos meses después): esas lecturas no cuentan.
+_CTE_JUGADOS_PRONTO = """
+WITH jugados_pronto AS (
+    SELECT DISTINCT q.jornada_id, q.rival_id
+    FROM puntos_jornada q JOIN jornadas k ON k.jornada_id = q.jornada_id
+    WHERE q.leido_en < k.fin AND q.puntos <> 0
+)
+"""
+_LECTURA_VALIDA = """(p.leido_en >= j.fin OR EXISTS (
+    SELECT 1 FROM jugados_pronto x
+    WHERE x.jornada_id = p.jornada_id AND x.rival_id IS p.rival_id))"""
+# Mister tarda en cerrar los puntos de una jornada: antes de este margen no se deduce
+# de unos puntos iguales que un jugador no jugó.
+_MARGEN_INFERIR = timedelta(hours=12)
 
 # "penalty" es un gol de penalti ("missed_penalty" es el fallado).
 _GOLES = {"goal", "penalty"}
@@ -657,9 +688,13 @@ class BaseDatos:
                 INSERT INTO puntos_jornada
                     (jugador_id, jornada_id, jornada, puntos, jugo, titular,
                      sustituido, goles, asistencias, tarjetas, eventos, rival_id,
-                     lesionado, leido_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     lesionado, leido_en, visto_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    visto_en = CASE WHEN puntos IS excluded.puntos
+                        AND jugo IS excluded.jugo THEN visto_en
+                        ELSE excluded.visto_en END,
+                    inferido = 0,
                     jornada = excluded.jornada, puntos = excluded.puntos,
                     jugo = excluded.jugo, titular = excluded.titular,
                     sustituido = excluded.sustituido, goles = excluded.goles,
@@ -683,6 +718,7 @@ class BaseDatos:
                         ",".join(p.eventos),
                         p.rival_id,
                         int(p.lesionado),
+                        ts,
                         ts,
                     )
                     for p in detalle.puntos_jornadas
@@ -718,9 +754,11 @@ class BaseDatos:
                 INSERT INTO estadisticas_jornada
                     (jugador_id, jornada_id, partido_id, equipo_id, rival_id, local,
                      goles_favor, goles_contra, puntos, valor_inicio, minutos, nota,
-                     estadisticas, sin_datos, leido_en)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                     estadisticas, sin_datos, leido_en, visto_en)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    visto_en = CASE WHEN sin_datos = 0 AND puntos IS excluded.puntos
+                        THEN visto_en ELSE excluded.visto_en END,
                     partido_id = excluded.partido_id, equipo_id = excluded.equipo_id,
                     rival_id = excluded.rival_id, local = excluded.local,
                     goles_favor = excluded.goles_favor,
@@ -734,6 +772,7 @@ class BaseDatos:
                     est.rival_id, int(est.local), est.goles_favor, est.goles_contra,
                     est.puntos, est.valor_inicio, est.minutos, est.nota,
                     json.dumps(est.estadisticas, sort_keys=True), _iso(leido_en),
+                    _iso(leido_en),
                 ),
             )  # fmt: skip
 
@@ -1278,12 +1317,16 @@ class BaseDatos:
     ) -> list[tuple[int, int]]:
         """Pares (jugador_id, jornada_id) en que jugó según `puntos_jornada` y de los
         que aún no hay estadísticas (ni marca de "sin datos"). Primero los más
-        recientes: son los que más pesan en el motor."""
+        recientes: son los que más pesan en el motor. Una marca de "sin datos" puesta
+        antes de que acabara la jornada (partido aplazado) se vuelve a pedir una vez,
+        cuando su ficha ya se ha leído después."""
         sql = (
             "SELECT p.jugador_id, p.jornada_id FROM puntos_jornada p "
             "LEFT JOIN estadisticas_jornada e "
             "ON e.jugador_id = p.jugador_id AND e.jornada_id = p.jornada_id "
-            "WHERE p.jugo = 1 AND e.jugador_id IS NULL "
+            "LEFT JOIN jornadas j ON j.jornada_id = p.jornada_id "
+            "WHERE p.jugo = 1 AND (e.jugador_id IS NULL OR (e.sin_datos = 1 "
+            "AND e.leido_en < j.fin AND p.leido_en >= j.fin)) "
             "ORDER BY p.jornada_id DESC, p.jugador_id"
         )
         params: tuple = ()
@@ -1382,19 +1425,119 @@ class BaseDatos:
         maxima = self._con.execute("SELECT MAX(jornada_id) FROM puntos_jornada")
         return maxima.fetchone()[0]
 
+    def inferir_no_jugaron(
+        self, catalogo: Iterable[JugadorCatalogo], ahora: datetime
+    ) -> int:
+        """Anota como "no jugó" las jornadas acabadas que le faltan a quien tiene los
+        mismos puntos que cuando se leyó su ficha, si su equipo jugó (algún compañero
+        tiene puntos). Su ficha no se relee (sus puntos no cambian) y sin la fila el
+        motor creería que sigue jugando como antes, y las jornadas quedarían a medias
+        para medir a M1 y M2. Un 3-5 % serían "jugó y sacó 0"; al leer la ficha, la
+        fila de verdad la sustituye. Devuelve cuántas anota."""
+        puntos = {j.jugador_id: j.puntos for j in catalogo}
+        limite, ts = _iso(ahora - _MARGEN_INFERIR), _iso(ahora)
+        filas = self._con.execute(
+            _CTE_JUGADOS_PRONTO
+            + f"""
+            , partidos_jugados AS (
+                SELECT DISTINCT p.jornada_id, p.rival_id
+                FROM puntos_jornada p JOIN jornadas j ON j.jornada_id = p.jornada_id
+                WHERE p.puntos <> 0
+            )
+            SELECT a.id, a.puntos_ficha, j.jornada_id, j.numero, c.rival_id
+            FROM jugadores a
+            JOIN calendario c ON c.equipo_id = a.equipo_id
+            JOIN jornadas j ON j.jornada_id = c.jornada_id
+            JOIN partidos_jugados pj
+                ON pj.jornada_id = c.jornada_id AND pj.rival_id = c.rival_id
+            LEFT JOIN puntos_jornada p
+                ON p.jugador_id = a.id AND p.jornada_id = j.jornada_id
+            WHERE a.activo = 1 AND j.fin <= ? AND a.ficha_leida_en < j.fin
+                AND (p.jugador_id IS NULL OR NOT {_LECTURA_VALIDA})
+            """,
+            (limite,),
+        ).fetchall()
+        nuevas = [
+            (f["id"], f["jornada_id"], f["numero"], f["rival_id"], ts, ts)
+            for f in filas
+            if f["puntos_ficha"] is not None
+            and puntos.get(f["id"]) == f["puntos_ficha"]
+        ]
+        with self._con:
+            self._con.executemany(
+                """
+                INSERT INTO puntos_jornada
+                    (jugador_id, jornada_id, jornada, puntos, jugo, titular,
+                     sustituido, goles, asistencias, tarjetas, eventos, rival_id,
+                     lesionado, leido_en, visto_en, inferido)
+                VALUES (?, ?, ?, NULL, 0, 0, 0, 0, 0, 0, '', ?, 0, ?, ?, 1)
+                ON CONFLICT(jugador_id, jornada_id) DO UPDATE SET
+                    puntos = NULL, jugo = 0, titular = 0, sustituido = 0,
+                    eventos = '', lesionado = 0, leido_en = excluded.leido_en,
+                    visto_en = excluded.visto_en, inferido = 1
+                """,
+                nuevas,
+            )
+        return len(nuevas)
+
+    def completar_jornada_alineaciones(self) -> int:
+        """Pone la jornada a las alineaciones probables que no la tienen: la del
+        calendario en que se enfrentan esos dos equipos (de las dos de la temporada,
+        la más cercana al día de la lectura). No depende del texto de la web. Un
+        partido con un equipo sin emparejar se queda sin jornada hasta que lo esté.
+        Devuelve cuántos partidos completa."""
+        partidos: dict[tuple[str, str], tuple[str, set[int]]] = {}
+        for f in self._con.execute(
+            "SELECT a.fuente, a.partido_externo, MAX(a.fecha) AS fecha, m.equipo_id "
+            "FROM alineaciones_probables a JOIN mapeo_equipos m "
+            "ON m.fuente = a.fuente AND m.id_externo = a.equipo_externo "
+            "WHERE a.jornada IS NULL "
+            "GROUP BY a.fuente, a.partido_externo, m.equipo_id"
+        ):
+            clave = (f["fuente"], f["partido_externo"])
+            fecha, equipos = partidos.get(clave, (f["fecha"], set()))
+            partidos[clave] = (max(fecha, f["fecha"]), equipos | {f["equipo_id"]})
+        completados = []
+        for (fuente, partido), (fecha, equipos) in partidos.items():
+            if len(equipos) != 2:
+                continue
+            uno, otro = equipos
+            jornada = self._con.execute(
+                "SELECT j.numero FROM calendario c "
+                "JOIN jornadas j ON j.jornada_id = c.jornada_id "
+                "WHERE c.equipo_id = ? AND c.rival_id = ? AND j.inicio IS NOT NULL "
+                "ORDER BY MIN(ABS(julianday(j.inicio) - julianday(?)), "
+                "ABS(julianday(j.fin) - julianday(?))) LIMIT 1",
+                (uno, otro, fecha, fecha),
+            ).fetchone()
+            if jornada is not None:
+                completados.append((jornada["numero"], fuente, partido))
+        with self._con:
+            self._con.executemany(
+                "UPDATE alineaciones_probables SET jornada = ? "
+                "WHERE fuente = ? AND partido_externo = ? AND jornada IS NULL",
+                completados,
+            )
+        return len(completados)
+
     # --- Lecturas para el motor (logic/features.py) -------------------------------
     # Todas devuelven solo lo conocido a `fecha_corte` (nada posterior).
 
     def puntos_hasta(self, fecha_corte: datetime) -> list[dict]:
-        """`puntos_jornada` de las jornadas terminadas (`fin` <= corte)."""
+        """`puntos_jornada` de las jornadas terminadas (`fin` <= corte), con lo que ya
+        se había leído entonces y sin las lecturas de un partido sin jugar."""
+        ts = _iso(fecha_corte)
         filas = self._con.execute(
-            "SELECT p.jugador_id, p.jornada_id, p.jornada, p.puntos, "
+            _CTE_JUGADOS_PRONTO
+            + "SELECT p.jugador_id, p.jornada_id, p.jornada, p.puntos, "
             "COALESCE(p.jugo, p.puntos IS NOT NULL) AS jugo, p.titular, "
             "p.lesionado, p.rival_id "
             "FROM puntos_jornada p JOIN jornadas j ON j.jornada_id = p.jornada_id "
             "WHERE j.fin IS NOT NULL AND j.fin <= ? "
+            "AND (p.visto_en IS NULL OR p.visto_en <= ?) "
+            f"AND {_LECTURA_VALIDA} "
             "ORDER BY p.jornada_id, p.jugador_id",
-            (_iso(fecha_corte),),
+            (ts, ts),
         )
         return [
             {
@@ -1412,15 +1555,17 @@ class BaseDatos:
 
     def estadisticas_hasta(self, fecha_corte: datetime) -> list[dict]:
         """`estadisticas_jornada` de las jornadas terminadas, sin las marcadas como
-        "sin datos". El JSON de estadísticas viene decodificado."""
+        "sin datos" ni las leídas después. El JSON viene decodificado."""
+        ts = _iso(fecha_corte)
         filas = self._con.execute(
             "SELECT e.jugador_id, e.jornada_id, e.rival_id, e.local, e.puntos, "
             "e.valor_inicio, e.minutos, e.nota, e.estadisticas "
             "FROM estadisticas_jornada e "
             "JOIN jornadas j ON j.jornada_id = e.jornada_id "
             "WHERE e.sin_datos = 0 AND j.fin IS NOT NULL AND j.fin <= ? "
+            "AND (e.visto_en IS NULL OR e.visto_en <= ?) "
             "ORDER BY e.jornada_id, e.jugador_id",
-            (_iso(fecha_corte),),
+            (ts, ts),
         )
         return [
             {
@@ -1478,17 +1623,26 @@ class BaseDatos:
             for f in filas
         ]
 
-    def alineaciones_externas_en(self, fecha_corte: datetime) -> list[dict]:
-        """Igual que `estados_externos_en`, para las alineaciones probables."""
+    def alineaciones_externas_en(
+        self, fecha_corte: datetime, jornada: int | None = None
+    ) -> list[dict]:
+        """Igual que `estados_externos_en`, para las alineaciones probables de la
+        `jornada` (número): en cuanto empieza una, la fuente ya da las de la siguiente,
+        y tras unos días apagado las últimas guardadas son de una anterior. Las que no
+        tienen jornada averiguada cuentan como si fueran de la pedida."""
         ts = _iso(fecha_corte)
         filas = self._con.execute(
             "SELECT m.jugador_id, a.fuente, a.fecha, a.rol, a.probabilidad "
             "FROM alineaciones_probables a JOIN mapeo_jugadores m "
             "ON m.fuente = a.fuente AND m.id_externo = a.id_externo "
-            "WHERE a.leido_en <= ? AND a.fecha = (SELECT MAX(x.fecha) "
+            "WHERE a.leido_en <= :ts "
+            "AND (:jornada IS NULL OR a.jornada IS NULL OR a.jornada = :jornada) "
+            "AND a.fecha = (SELECT MAX(x.fecha) "
             "FROM alineaciones_probables x WHERE x.fuente = a.fuente "
-            "AND x.leido_en <= ?) ORDER BY a.fuente, m.jugador_id",
-            (ts, ts),
+            "AND x.leido_en <= :ts "
+            "AND (:jornada IS NULL OR x.jornada IS NULL OR x.jornada = :jornada)) "
+            "ORDER BY a.fuente, m.jugador_id",
+            {"ts": ts, "jornada": jornada},
         )
         return [
             {
