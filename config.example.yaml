@@ -154,8 +154,12 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   # el 2026-11-06 con `python main.py calibrar` (198 ofertas, 27-oct a 4-nov): en esta liga
   # casi nadie puja por los baratos (compran el 4 % de los de < 1M, el 18 % de 1-5M y el
   # 34 % de 5-15M; el 0,35 anterior predecía el 85 %). Sin ofertas ≥ 15M aún: la de 5-15M.
-  q_base: [0.008, 0.043, 0.093, 0.093]
-  calibrado_hasta: "2026-11-04"  # último día de las ofertas con que se calibró q_base
+  # Recalibrado el 2026-12-24 con la calibración arreglada (auditoría 2026-11-19, M5-5:
+  # solo ofertas de Mister y cortada en el feed leído): 481 ofertas hasta el 23-dic. En
+  # diciembre se compra menos: < 1M 1,4 % (el modelo decía 3,5 %), 1-5M 9,6 % (17,7 %),
+  # 5-15M 25,4 % (35,7 %). Sin ofertas ≥ 15M aún: la de 5-15M.
+  q_base: [0.003, 0.023, 0.063, 0.063]
+  calibrado_hasta: "2026-12-23"  # último día de las ofertas con que se calibró q_base
   q_max: 0.9
   # Puja de un rival = mezcla (auditoría 2026-11-19, M5-1): en esta liga más de la mitad
   # de las compras van al precio de salida exacto o con unos euros más (salida + 3/5/10/20 €).
@@ -206,27 +210,32 @@ tendencia_valor:               # M3: predicción del cambio de valor (logic/mark
   # (a = -0,26 por el salto de ayer, que esperaba un rebote): a 7 días acierta la dirección
   # el 82,4 % (antes 78,6 %), error medio 10,4 pp (antes 14,9), R² 0,47 (antes 0,14).
   # La inercia es fuerte y mayor al bajar (d1 + d1_sube); los volátiles tienden a bajar.
-  calibrado_hasta: "2026-11-05"  # último día de los datos con que se calibraron los pesos
+  # Recalibrados el 2026-12-24 (valores hasta el 23-dic) tras la auditoría del 2026-11-19:
+  # la racha va escalada por la volatilidad (M3-1: a los caros les atribuía ±3 %/semana
+  # fantasma) y sin el día exacto los cambios de 1 y 3 días se estiman (M3-2). Fuera de
+  # muestra (ajuste < 1-sep, prueba sep-dic), error a 7 días en €: > 20M 610k → 91k ("no
+  # cambia" 129k), 10-20M 382k → 236k, total 256k → 235k. Mes a mes: 10,55 → 10,36 pp.
+  calibrado_hasta: "2026-12-23"  # último día de los datos con que se calibraron los pesos
   pesos_1d:
-    d1: 0.3766
-    d3: 0.1864
-    d7: 0.0453
-    d1_sube: -0.5634
-    racha: 0.0035
-    volatilidad: -0.6017
-    dist_max: 0.0185
-    dist_min: 0.0
-    constante: 0.0038
+    d1: 0.2259
+    d3: 0.1663
+    d7: 0.0213
+    d1_sube: -0.3733
+    racha: 0.7757
+    volatilidad: -0.7197
+    dist_max: 0.0131
+    dist_min: 0.0001
+    constante: 0.0042
   pesos_7d:
-    d1: 0.8147
-    d3: 0.6183
-    d7: 0.2391
-    d1_sube: -0.6833
-    racha: 0.0458
-    volatilidad: -1.7230
-    dist_max: 0.0689
-    dist_min: -0.0001
-    constante: -0.0043
+    d1: 0.6377
+    d3: 0.6173
+    d7: 0.287
+    d1_sube: -0.3999
+    racha: 1.1829
+    volatilidad: -2.0539
+    dist_max: 0.0509
+    dist_min: 0.0002
+    constante: -0.0012
   # Sorpresa de la jornada: a 0 desde el 2026-11-06. Se calibró junto al M3 anterior (que
   # esperaba un rebote); con la inercia nueva, que ya recoge la subida de después de la
   # jornada, sumarla la contaría dos veces. Pendiente: calibrarla junto a la inercia.

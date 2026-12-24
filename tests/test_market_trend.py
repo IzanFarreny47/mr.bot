@@ -146,7 +146,7 @@ def test_variables_valor():
             "d3": -0.05,
             "d7": 0.0,
             "d1_sube": 0.0,
-            "racha": -1.0,  # acotada a 10 días
+            "racha": -1.0 * 0.03,  # acotada a 10 días y escalada por la volatilidad
             "volatilidad": 0.03,
             "dist_max": 0.2,
             "dist_min": 0.2,

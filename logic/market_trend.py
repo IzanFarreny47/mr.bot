@@ -71,7 +71,13 @@ def variables_valor(
         "d3": d3 or 0.0,
         "d7": d7 or 0.0,
         "d1_sube": max(d1, 0.0),
-        "racha": max(-_RACHA_MAX, min(_RACHA_MAX, racha or 0)) / _RACHA_MAX,
+        # Escalada por lo que suele moverse al día (su volatilidad): sin escala, a un
+        # jugador de 25M que sube un 0,05 % al día le atribuía lo mismo que a uno de
+        # 300k que sube un 10 % (±3 %/semana fantasma en los caros; auditoría
+        # 2026-11-19, M3-1).
+        "racha": max(-_RACHA_MAX, min(_RACHA_MAX, racha or 0))
+        / _RACHA_MAX
+        * (volatilidad or 0.0),
         "volatilidad": volatilidad or 0.0,
         "dist_max": dist_max or 0.0,
         "dist_min": valor / valor_min - 1 if valor and valor_min else 0.0,
