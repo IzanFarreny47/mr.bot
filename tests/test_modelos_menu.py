@@ -45,3 +45,17 @@ def test_se_puede_aplicar_solo_una_parte():
     aplicar_modelos({"tendencia_valor": {"pesos_7d": {}, "calibrado_hasta": "x"}})
     assert set(leer()["tendencia_valor"]) == {"pesos_7d", "calibrado_hasta"}
     assert modelos_cambiados() == ["tendencia_valor"]
+
+
+def test_los_pesos_por_franjas_se_resumen_y_los_sueltos_se_ven():
+    from logic import mensajes
+
+    propuesta = {
+        "tendencia_valor": {"pesos_7d": [{"d1": 0.1, "d3": 0.2}] * 5},
+        "rivales": {"q_base": [0.1, 0.2], "calibrado_hasta": "2026-12-23"},
+    }
+    config = {"tendencia_valor": {}, "rivales": {**CONFIG["rivales"]}}
+    texto = mensajes.modelos([], propuesta, config)
+    assert "<b>pesos_7d</b>: 10 números nuevos" in texto and "d1" not in texto
+    assert "[0.1] → [0.1, 0.2]" in texto
+    assert "calibrado_hasta" not in texto  # no cambia

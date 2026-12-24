@@ -502,6 +502,16 @@ _NOMBRE_MODELO = {
 }
 
 
+def _numeros_dentro(x: Any) -> int:
+    """Cuántos números hay en unos pesos anidados (por franjas o grupos), que uno a uno
+    no dicen nada en el móvil; 0 si es un valor suelto o una lista sencilla."""
+    if isinstance(x, dict):
+        return sum(_numeros_dentro(v) or 1 for v in x.values())
+    if isinstance(x, list):
+        return sum(_numeros_dentro(v) for v in x)
+    return 0
+
+
 def modelos(revisiones: list, propuesta: dict[str, dict], config: dict) -> str:
     """🧪 Cómo va cada modelo y, si hay propuesta, qué números cambiarían."""
     lineas = ["🧪 <b>MODELOS</b>"]
@@ -515,7 +525,10 @@ def modelos(revisiones: list, propuesta: dict[str, dict], config: dict) -> str:
     for seccion, valores in propuesta.items():
         for clave, nuevo in valores.items():
             antes = config[seccion].get(clave)
-            cambios.append(f"<b>{e(clave)}</b>: {e(str(antes))} → {e(str(nuevo))}")
+            if n := _numeros_dentro(nuevo):
+                cambios.append(f"<b>{e(clave)}</b>: {n} números nuevos")
+            elif nuevo != antes:
+                cambios.append(f"<b>{e(clave)}</b>: {e(str(antes))} → {e(str(nuevo))}")
     if cambios:
         lineas += ["", _plegable("🔢 Qué cambiaría", cambios)]
     elif any(r.estado == "revisar" for r in revisiones):
