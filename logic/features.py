@@ -492,10 +492,26 @@ def _estadisticas(
     return resultado
 
 
+DIAS_HUECO_MAX = 7  # con un hueco más largo no se estiman los cambios de 1 y 3 días
+
+
+def _ritmo_diario(por_dia: dict[date, int], ultima: date, valor: int) -> float | None:
+    """Cambio medio por día desde el último día con dato de la semana anterior."""
+    for hueco in range(1, DIAS_HUECO_MAX + 1):
+        base = por_dia.get(ultima - timedelta(days=hueco))
+        if base is not None:
+            return (valor / base) ** (1 / hueco) - 1 if base > 0 else None
+    return None
+
+
 def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, object]:
     """Variables de valor de una serie (fecha, valor) ordenada y ya acotada. Los
-    deltas comparan con el valor de exactamente k días antes de la última fecha:
-    si falta ese día, quedan en None en vez de comparar con uno más antiguo."""
+    deltas comparan con el valor de exactamente k días antes de la última fecha. Si
+    falta ese día (el equipo estaba apagado), los de 1 y 3 días se estiman con el
+    último día con dato de la semana: su cambio medio por día, escalado a k días
+    (antes quedaban en None y el modelo los tomaba como 0: con un hueco, a 1 día
+    acertaba la dirección como "no cambia", auditoría 2026-11-19, M3-2). El de 7
+    días, sin estimar (sin él no hay inercia que medir)."""
     if not serie:
         return {}
     ultima, valor = serie[-1]
@@ -507,6 +523,11 @@ def _valor(serie: list[tuple[date, int]], dias_volatilidad: int) -> dict[str, ob
             resultado[f"delta_{k}d"] = valor - base
             if base > 0:
                 resultado[f"delta_pct_{k}d"] = (valor - base) / base
+        elif k in (1, 3):
+            ritmo = _ritmo_diario(por_dia, ultima, valor)
+            if ritmo is not None:
+                resultado[f"delta_pct_{k}d"] = (1 + ritmo) ** k - 1
+                resultado[f"delta_{k}d"] = round(valor * resultado[f"delta_pct_{k}d"])
 
     # Variaciones entre días consecutivos (la racha se corta si falta un día).
     variaciones = [
