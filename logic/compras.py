@@ -241,16 +241,17 @@ def _factores_rivales(
 ) -> tuple[Factor, ...]:
     """Factores de M5: sobrepago típico, rivales que probablemente pujan y defensiva."""
     factores: list[Factor] = []
-    referencia = oferta.get("valor") or oferta["precio_salida"]
+    referencia = oferta["precio_salida"] or oferta.get("valor")
     sobrepago = rivals.sobrepago_tipico(oferta, modelo, config)
     if sobrepago is not None:
-        factores.append(
-            Factor(
-                f"Los rivales suelen pagar un {sobrepago * 100:+.0f} % sobre el valor "
-                "por jugadores así",
-                -sobrepago * referencia,
+        if sobrepago < 0.005:
+            texto = "Los rivales suelen pagar el precio de salida (o unos euros más)"
+        else:
+            texto = (
+                f"Los rivales suelen pagar un {sobrepago * 100:+.0f} % sobre el "
+                "precio de salida por jugadores así"
             )
-        )
+        factores.append(Factor(texto, -sobrepago * referencia))
     n = round(rivals.rivales_esperados(oferta, modelo, config, preparada))
     if n >= 1:
         texto = (

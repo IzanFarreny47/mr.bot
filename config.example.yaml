@@ -157,6 +157,11 @@ rivales:                       # M5: competencia en las pujas (logic/rivals.py)
   q_base: [0.008, 0.043, 0.093, 0.093]
   calibrado_hasta: "2026-11-04"  # último día de las ofertas con que se calibró q_base
   q_max: 0.9
+  # Puja de un rival = mezcla (auditoría 2026-11-19, M5-1): en esta liga más de la mitad
+  # de las compras van al precio de salida exacto o con unos euros más (salida + 3/5/10/20 €).
+  umbral_masa: 0.005           # una compra a menos de esto sobre la salida cuenta como "a la salida"
+  masa_previa: 0.5             # parte "a la salida" que se supone sin datos
+  margen_masa: 1000            # para ganar a quien puja la salida hay que poner al menos esto más (el paso de 10.000 € ya lo cumple)
   peso_necesidad: 0.6          # cuánto pesa la necesidad de la posición en esa probabilidad
   distancia_rival_directo: 40  # puntos (o menos) de diferencia: rival directo
   factor_defensivo: 0.3        # cuánto vale para mí un punto que le quito a un rival directo

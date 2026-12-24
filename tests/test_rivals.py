@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import math
 import sqlite3
@@ -321,8 +322,9 @@ def test_distancia_en_puntos_con_signo():
 
 
 def test_las_franjas_de_valor_desvian_el_sobrepago():
+    # Todas por encima de la salida (en la cola): las baratas un +50 %, las caras +5 %.
     eventos = [evento(jid=1, precio=750_000)] * 5 + [
-        evento(jid=2, precio=20_000_000)
+        evento(jid=2, precio=21_000_000)
     ] * 5
     series = valores(1, {date(2026, 1, 1): 500_000}) + valores(
         2, {date(2026, 1, 1): 20_000_000}
@@ -340,9 +342,8 @@ def test_las_franjas_de_valor_desvian_el_sobrepago():
     sin_franjas["rivales"]["franjas_valor"] = []
     m2 = modelo_de(eventos=eventos, valores_=series, config=sin_franjas)
     assert m2.ajustes_franja == ()
-    assert rivals.sobrepago_tipico(barato, m2, sin_franjas) == pytest.approx(
-        m2.liga_mediana - 1
-    )
+    # La mediana de la mezcla: entre la salida (la masa) y la mediana de la cola.
+    assert 0 < rivals.sobrepago_tipico(barato, m2, sin_franjas) < m2.liga_mediana - 1
 
 
 def test_sobrepago_tipico_es_none_sin_subastas():
@@ -409,7 +410,8 @@ def test_p_ganar_en_la_mediana_de_un_unico_rival():
     m = modelo(perfil(1, mediana=1.1))
     q = probabilidad_puja(m.perfiles[1], None, m, CONFIG)
     esperado = 1 - q + q * 0.5
-    assert rivals.p_ganar(OFERTA, 1_100_000, m, CONFIG) == pytest.approx(esperado)
+    # Los rivales pujan contra el precio de salida (900.000), no contra el valor.
+    assert rivals.p_ganar(OFERTA, 990_000, m, CONFIG) == pytest.approx(esperado)
 
 
 def test_quien_vende_el_jugador_no_puja_por_el():
@@ -448,9 +450,10 @@ def test_pujas_rivales_p50_y_p80_a_mano():
     oferta = {**OFERTA, "posicion": "DEL"}
     p50, p80 = pujas_rivales_esperadas(oferta, m, cfg)
     # Condicionado a que puje: G(x) = 0,5 + 0,5 F(x); p50 → F = 0,5; p80 → F = 0,8.
-    assert p50 == pytest.approx(1_000_000, rel=1e-6)
+    # Sobre el precio de salida (900.000).
+    assert p50 == pytest.approx(900_000, rel=1e-6)
     z = NormalDist().inv_cdf(0.8)
-    assert p80 == pytest.approx(1_000_000 * math.exp(0.1 * z), rel=1e-6)
+    assert p80 == pytest.approx(900_000 * math.exp(0.1 * z), rel=1e-6)
     assert p50 <= p80
 
 
@@ -792,3 +795,25 @@ def test_q_base_por_franja_de_valor():
     assert probabilidad_puja(p, "DEL", m, config, 20_000_000) == pytest.approx(0.1)
     # Sin valor de referencia, la franja más baja.
     assert probabilidad_puja(p, "DEL", m, config) == pytest.approx(0.01)
+
+
+def test_la_puja_rival_es_una_mezcla_a_la_salida_mas_una_cola():
+    # Más de la mitad de las compras de esta liga van al precio de salida exacto o con
+    # unos euros más: pujar la salida exacta no les gana; salida + 10.000 sí.
+    m = modelo(dataclasses.replace(perfil(1, mediana=1.2, sigma=0.1), masa=0.6))
+    salida = OFERTA["precio_salida"]
+    q = probabilidad_puja(m.perfiles[1], None, m, CONFIG)
+    assert rivals.p_ganar(OFERTA, salida, m, CONFIG) == pytest.approx(1 - q)
+    gana_a_la_masa = rivals.p_ganar(OFERTA, salida + 10_000, m, CONFIG)
+    # Gana a la masa (0,6) y a la poca cola que queda por debajo (mediana +20 %).
+    assert 1 - q + q * 0.6 <= gana_a_la_masa < 1 - q + q * 0.65
+
+
+def test_la_masa_se_estima_con_las_compras_a_la_salida():
+    a_la_salida = [evento(comprador=2, precio=1_000_010)] * 6
+    con_sobreprecio = [evento(comprador=2, precio=1_300_000)] * 2
+    m = modelo_de(eventos=a_la_salida + con_sobreprecio)
+    assert m.perfiles[2].masa > 0.6
+    assert m.perfiles[2].mediana_ratio > 1.1  # la cola, solo con las de sobreprecio
+    # Con la mayoría a la salida, el sobrepago típico es 0 (antes, un +10 %).
+    assert rivals.sobrepago_tipico(OFERTA, m, CONFIG) == 0
