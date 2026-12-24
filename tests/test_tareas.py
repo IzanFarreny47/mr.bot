@@ -498,19 +498,22 @@ def test_el_reinicio_se_avisa_una_vez_tras_recoger(mundo):
 # --- Mister caído, orden de las tareas y avisos (2026-12-24) -------------------------
 
 
-def caido(mundo, horas):
-    mundo.reloj = AHORA + timedelta(hours=horas)
-    with pytest.raises(Reintentar):
-        ejecutar(vigilar(), mundo.e)
+def caido(mundo, *horas):
+    for h in horas:
+        mundo.reloj = AHORA + timedelta(hours=h)
+        with pytest.raises(Reintentar):
+            ejecutar(vigilar(), mundo.e)
+
+
+def cada_media_hora(desde, hasta):
+    return [desde + i / 2 for i in range(int(2 * (hasta - desde)) + 1)]
 
 
 def test_si_mister_sigue_sin_contestar_se_avisa_una_vez_al_dia(mundo):
     mundo.fallo = MisterNoDisponible("sin red")
-    for horas in (0, 1, 5):
-        caido(mundo, horas)
+    caido(mundo, *cada_media_hora(0, 5.5))
     assert mundo.titulos() == []  # un corte suelto no molesta
-    for horas in (6, 7, 9):
-        caido(mundo, horas)
+    caido(mundo, *cada_media_hora(6, 17.5))
     (aviso,) = mundo.titulos()
     assert "no contesta desde el mié 28/10 a las 14:00" in aviso
     caido(mundo, 18)  # las 08:00 del día siguiente
@@ -519,9 +522,23 @@ def test_si_mister_sigue_sin_contestar_se_avisa_una_vez_al_dia(mundo):
     mundo.fallo = None
     ejecutar(vigilar(), mundo.e)
     mundo.fallo = MisterNoDisponible("sin red")
-    caido(mundo, 20)
-    caido(mundo, 25)
+    caido(mundo, *cada_media_hora(20, 25))
     assert len(mundo.titulos()) == 2
+
+
+def test_dos_cortes_sueltos_con_el_equipo_apagado_en_medio_no_son_una_caida(mundo):
+    mundo.fallo = MisterNoDisponible("sin red")
+    caido(mundo, 0, 11)
+    assert mundo.titulos() == []
+
+
+def test_una_recogida_buena_entre_medias_empieza_la_cuenta(mundo, monkeypatch):
+    mundo.fallo = MisterNoDisponible("sin red")
+    caido(mundo, *cada_media_hora(0, 5.5))
+    buena = AHORA + timedelta(hours=5.75)
+    monkeypatch.setattr(mundo.e.bd, "ultima_recogida_buena", lambda: buena)
+    caido(mundo, 6, 6.5)
+    assert mundo.titulos() == []
 
 
 def test_con_la_jornada_cerca_se_avisa_antes(mundo, monkeypatch):

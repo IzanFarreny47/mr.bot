@@ -153,6 +153,8 @@ def _es_su_partido(j: FeaturesJugador, jornada: int, fin: datetime) -> bool:
     if not j.proximos:
         return True
     p = j.proximos[0]
+    if p.jugado:  # adelantado: ya se sabía, no había nada que predecir
+        return False
     return p.jornada_id == jornada and (p.inicio is None or p.inicio <= fin)
 
 

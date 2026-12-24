@@ -474,8 +474,12 @@ class Escucha:
 
                 return texto_semanal(bd, self.config, self.ahora())
             r = self.resultado(bd)
-        if cual == "informe":
-            return mensajes.informe(r, self.config)
+            if cual == "informe":
+                from core.tareas import ventas_dichas
+
+                return mensajes.informe(
+                    r, self.config, **ventas_dichas(bd, r, self.config)
+                )
         if cual == "radar":
             return mensajes.radar(r)
         if cual == "mercado":
@@ -785,15 +789,22 @@ class Escucha:
         que lo vuelva a decir). `cambiar`: el que se acaba de pulsar."""
         ahora = self.ahora()
         with self.abrir_bd() as bd:
-            if cambiar is not None:
-                dias = self.config["notificaciones"]["callar_venta_dias"]
-                ya = cambiar in bd.ventas_calladas(ahora)
-                bd.callar_venta(cambiar, None if ya else ahora + timedelta(days=dias))
-            calladas = bd.ventas_calladas(ahora)
             r = self.resultado(bd)
+            pendientes = mensajes.ventas_pendientes(r)
+            calladas = bd.ventas_calladas(ahora)
+            dias = self.config["notificaciones"]["callar_venta_dias"]
+            for jid, _, accion in pendientes:
+                if jid == cambiar:
+                    ya = mensajes.callada(jid, accion, calladas)
+                    hasta = None if ya else ahora + timedelta(days=dias)
+                    bd.callar_venta(jid, accion, hasta)
+                    calladas = bd.ventas_calladas(ahora)
         botones = [
-            _boton(f"{'🔔' if jid in calladas else '🔕'} {nombre}", f"c:{jid}")
-            for jid, nombre in mensajes.ventas_pendientes(r)
+            _boton(
+                f"{'🔔' if mensajes.callada(jid, accion, calladas) else '🔕'} {nombre}",
+                f"c:{jid}",
+            )
+            for jid, nombre, accion in pendientes
         ]
         volver = boton_volver(_submenu_de("s:ventas"))
         return mensajes.ventas(r, calladas), [*_en_filas(botones), *volver]

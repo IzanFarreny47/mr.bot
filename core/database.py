@@ -455,6 +455,7 @@ CREATE TABLE catalogo_cambios (
 _MIGRACION_15 = """
 CREATE TABLE ventas_calladas (
     jugador_id INTEGER PRIMARY KEY,
+    accion TEXT NOT NULL,
     hasta TEXT NOT NULL
 )
 """
@@ -2231,19 +2232,21 @@ class BaseDatos:
 
     # --- Menú de Telegram (core/menu.py) ------------------------------------------
 
-    def ventas_repetidas(self, ahora: datetime, dias: int) -> set[int]:
-        """Jugadores que ya se recomendó vender en `dias` días distintos de la última
-        semana (sin contar hoy): decirlo otra vez arriba no aporta."""
+    def ventas_repetidas(self, ahora: datetime, dias: int) -> set[tuple[int, str]]:
+        """(jugador, acción) de las ventas ya recomendadas en `dias` días distintos de
+        la última semana (sin contar hoy): decirlas otra vez arriba no aporta."""
         hoy = dia_madrid(ahora)
         filas = self._con.execute(
-            "SELECT jugador_id FROM recomendaciones WHERE tipo = 'venta' "
-            "AND fecha >= ? AND fecha < ? GROUP BY jugador_id "
+            "SELECT jugador_id, accion FROM recomendaciones WHERE tipo = 'venta' "
+            "AND fecha >= ? AND fecha < ? GROUP BY jugador_id, accion "
             "HAVING COUNT(DISTINCT fecha) >= ?",
             ((hoy - timedelta(days=7)).isoformat(), hoy.isoformat(), dias),
         )
-        return {f["jugador_id"] for f in filas}
+        return {(f["jugador_id"], f["accion"]) for f in filas}
 
-    def callar_venta(self, jugador_id: int, hasta: datetime | None) -> None:
+    def callar_venta(
+        self, jugador_id: int, accion: str, hasta: datetime | None
+    ) -> None:
         """No recomendar su venta en el informe hasta entonces (None: se quita)."""
         with self._con:
             if hasta is None:
@@ -2252,15 +2255,16 @@ class BaseDatos:
                 )
             else:
                 self._con.execute(
-                    "INSERT OR REPLACE INTO ventas_calladas VALUES (?, ?)",
-                    (jugador_id, _iso(hasta)),
+                    "INSERT OR REPLACE INTO ventas_calladas VALUES (?, ?, ?)",
+                    (jugador_id, accion, _iso(hasta)),
                 )
 
-    def ventas_calladas(self, ahora: datetime) -> set[int]:
+    def ventas_calladas(self, ahora: datetime) -> set[tuple[int, str]]:
         filas = self._con.execute(
-            "SELECT jugador_id FROM ventas_calladas WHERE hasta > ?", (_iso(ahora),)
+            "SELECT jugador_id, accion FROM ventas_calladas WHERE hasta > ?",
+            (_iso(ahora),),
         )
-        return {f["jugador_id"] for f in filas}
+        return {(f["jugador_id"], f["accion"]) for f in filas}
 
     def buscar_jugadores(self, texto: str, limite: int = 8) -> list[dict]:
         """Jugadores activos cuyo nombre contiene `texto` (sin tildes ni mayúsculas),

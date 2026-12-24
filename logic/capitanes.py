@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 
 from logic.features import Features, Situacion
 from logic.optimizer import multiplicador_capitan
-from logic.valuation import PerfilJugador, ep_marginal, mejor_once
+from logic.valuation import PerfilJugador, ep_marginal, jornadas_que_cuentan, mejor_once
 
 
 def _extra(p: PerfilJugador, k: int, config: dict) -> float:
@@ -53,12 +53,18 @@ def capitanes_que_faltan(
     consiguen: lo que sumarían a mi once por jornada (`capitanes.mejora_minima`), de más
     a menos, como mucho `capitanes.maximo`."""
     cfg = config.get("capitanes")
-    once = mejor_once(mios, 0, config)
-    if not cfg or once is None or once.capitan_id is None:
+    if not cfg:
         return []
-    horizonte = range(config["horizonte_jornadas"])
+    # Con la jornada empezada, un fichaje ya no puntúa en ella.
+    horizonte = jornadas_que_cuentan(features, config)
+    if horizonte is None:
+        horizonte = range(config["horizonte_jornadas"])
+    k = horizonte[0]
+    once = mejor_once(mios, k, config)
+    if once is None or once.capitan_id is None:
+        return []
     por_id = {p.jugador_id: p for p in mios}
-    actual = _extra(por_id[once.capitan_id], 0, config)
+    actual = _extra(por_id[once.capitan_id], k, config)
     maximo = max(multiplicador_capitan(v, config) for v in (1, 10**9))
     minimo_p = config["disponibilidad"]["umbral_alinear"]
     candidatos = []
@@ -70,18 +76,18 @@ def capitanes_que_faltan(
             p is None
             or not p.valor
             or not p.eps
-            or p.p_juega < minimo_p
-            or multiplicador_capitan(p.valor_inicio, config) < maximo
+            or p.p_en(k) < minimo_p
+            or multiplicador_capitan(p.valor_en(k), config) < maximo
         ):
             continue
-        extra = _extra(p, 0, config)
+        extra = _extra(p, k, config)
         if extra > actual:
             candidatos.append((extra, p))
     candidatos.sort(key=lambda c: (-c[0], c[1].jugador_id))
-    pesos = sum(config["descuento_jornadas"] ** k for k in horizonte)
+    pesos = sum(config["descuento_jornadas"] ** i for i in horizonte)
     salida = []
     for extra, p in candidatos[: 3 * cfg["maximo"]]:
-        mejora = ep_marginal(p, mios, config) / pesos
+        mejora = ep_marginal(p, mios, config, horizonte) / pesos
         if mejora < cfg["mejora_minima"]:
             continue
         dueno, como = _donde(p.jugador_id, situacion)

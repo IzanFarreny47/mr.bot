@@ -46,10 +46,20 @@ libre() {
 from dotenv import load_dotenv; load_dotenv(".env")
 from core.candado import candado
 from core.paths import data_dir
-with candado(data_dir() / "tareas.lock") as mio: sys.exit(0 if mio else 1)'
+with candado(data_dir() / "tareas.lock") as mio: sys.exit(0 if mio else 75)'
+}
+# 75 = ocupado; cualquier otro fallo (un .venv roto) no se arregla esperando.
+ocupado() {
+    codigo=0
+    libre || codigo=$?
+    case "$codigo" in
+        0) return 1 ;;
+        75) return 0 ;;
+        *) echo "No se puede mirar el candado: ¿está bien el .venv?" >&2; exit 1 ;;
+    esac
 }
 while [ "$(systemctl --user is-active mister-bot.service || true)" = activating ] ||
-    ! libre; do
+    ocupado; do
     echo "Esperando a que acabe la tarea en marcha..."
     sleep 5
 done

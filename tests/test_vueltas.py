@@ -8,8 +8,16 @@ import pytest
 from core.api_client import _parsear_catalogo
 from logic.availability import _parte_de_sano
 from logic.features import PartidoFuturo, cargar_datos
+from logic.valuation import ep_marginal
 from logic.vueltas import fecha_vuelta, jornada_de_baja
-from tests.builders import features_jugador
+from tests.builders import (
+    CONFIG_MODELOS,
+    features_jugador,
+    mi_plantilla,
+    mini_liga,
+    motor,
+    perfil,
+)
 from tests.util import datos
 
 HOY = date(2026, 12, 24)
@@ -74,3 +82,32 @@ def test_el_catalogo_solo_guarda_cambios_y_su_estado_es_la_reserva(bd):
     assert cargar_datos(bd, ahora + timedelta(hours=1)).estados == []
     (estado,) = cargar_datos(bd, ahora + timedelta(hours=3)).estados
     assert (estado["fuente"], estado["estado"]) == ("mister", "lesion")
+
+
+def test_quien_vuelve_pronto_entra_en_los_onces_de_despues():
+    """Sancionado o lesionado para la próxima, pero no para las siguientes: antes no
+    contaba en ninguna y salía como prescindible."""
+    mios = mi_plantilla()
+    vuelve = dataclasses.replace(
+        perfil(50, "DEL", 8.0), p_juega=0.0, eps=(0.0, 8.0, 8.0, 8.0)
+    )
+    nunca = ep_marginal(vuelve, mios, CONFIG_MODELOS)
+    vuelve = dataclasses.replace(vuelve, p_juega_ks=(0.0, 0.9, 0.9, 0.9))
+    assert nunca == 0
+    assert ep_marginal(vuelve, mios, CONFIG_MODELOS) > 5
+    assert ep_marginal(vuelve, mios, CONFIG_MODELOS, range(1)) == 0
+
+
+def test_un_sancionado_una_jornada_puntua_en_las_siguientes():
+    sancion = {
+        "jugador_id": 13,
+        "fuente": "f",
+        "fecha": date(2026, 10, 18),
+        "estado": "sancion",
+        "probabilidad": None,
+        "vuelta": None,
+    }
+    sano, r = motor(), motor(mini_liga(estados=[sancion]))
+    assert 13 in sano.once.titulares and 13 not in r.once.titulares
+    ventas = {x.jugador_id for x in r.recomendaciones if x.tipo == "venta"}
+    assert 13 not in ventas  # es mi mejor delantero y vuelve en una semana

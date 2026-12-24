@@ -129,6 +129,28 @@ def test_la_lista_de_las_que_casi_compensan(maximo, sale):
     assert "<hoy>" not in texto  # escapado
 
 
+def test_sin_dinero_la_ficha_no_dice_que_el_jugador_no_vale():
+    r = motor(liga_con_fichable(), con_mercado(oferta_fichable(), saldo=0))
+    texto = mensajes.veredicto(r, 16)
+    assert "no te aporta nada" not in texto
+    assert texto.startswith("🤏 hasta ") and "No te llega el saldo" in texto
+
+
+def test_el_veredicto_mira_tambien_las_ventas_por_el_saldo():
+    r = motor()
+    plan = {"plan": {"jugadores": [13]}}
+    cubrir = Recomendacion(
+        "saldo", "cubrir_saldo", None, 1, 1.0, 1.0, (), {**plan, "urgente": True}
+    )
+    pagar = replace(cubrir, accion="vender_para_pujar", detalle=plan)
+    urgente = replace(r, recomendaciones=(cubrir,))
+    assert mensajes.veredicto(urgente, 13).startswith("🚨 Véndelo")
+    assert "pagar las pujas" in mensajes.veredicto(
+        replace(r, recomendaciones=(pagar,)), 13
+    )
+    assert mensajes.veredicto(urgente, 12) == "👍 Quédatelo"
+
+
 def test_una_oferta_sin_precio_no_rompe_la_lista():
     r = _con_valorada(motor(), 1_000_000, salida=0)
     assert "🤏" not in mensajes.mercado(r, CONFIG_CASI)
@@ -174,6 +196,9 @@ def test_el_recordatorio_esta_apagado_salvo_que_se_ponga_hora():
 # --- Ventas repetidas y calladas ----------------------------------------------------
 
 
+MERCADO = "poner_en_mercado"
+
+
 def _venta(jid, nombre, accion="poner_en_mercado", ya=False):
     detalle = {"nombre": nombre, "ya_en_mercado": ya}
     factores = (Factor("No entra en tu once", 1.0),)
@@ -192,16 +217,31 @@ def test_las_ventas_repetidas_van_plegadas_y_las_calladas_no_salen():
     normal = mensajes.informe(r, CONFIG_MOTOR)
     assert "Uno ➜ a la venta" in normal and "🔁" not in normal
     assert "Tres" not in normal
-    texto = mensajes.informe(r, CONFIG_MOTOR, repetidas={50, 51}, calladas={51})
+    texto = mensajes.informe(
+        r,
+        CONFIG_MOTOR,
+        repetidas={(50, MERCADO), (51, MERCADO)},
+        calladas={(51, MERCADO)},
+    )
     assert "🔁 Siguen por vender (1)" in texto
     assert texto.index("ONCE") < texto.index("Uno ➜ a la venta")
     assert "Dos" not in texto
 
 
+def test_pasar_a_vendelo_ya_se_dice_aunque_lo_otro_se_callara():
+    r = motor()
+    r = replace(r, recomendaciones=(*r.recomendaciones, _venta(50, "Uno", "vender")))
+    antes = {(50, MERCADO)}
+    texto = mensajes.informe(r, CONFIG_MOTOR, repetidas=antes, calladas=antes)
+    assert "Uno ➜ véndelo ya" in texto and "🔁" not in texto
+    callado = {(50, "vender")}
+    assert "Uno" not in mensajes.informe(r, CONFIG_MOTOR, calladas=callado)
+
+
 def test_en_el_menu_salen_todas_con_las_calladas_marcadas():
     r = _con_ventas()
-    assert mensajes.ventas_pendientes(r) == [(50, "Uno"), (51, "Dos")]
-    texto = mensajes.ventas(r, {51})
+    assert mensajes.ventas_pendientes(r) == [(50, "Uno", MERCADO), (51, "Dos", MERCADO)]
+    texto = mensajes.ventas(r, {(51, MERCADO)})
     assert "Dos ➜ a la venta" in texto and "🔕 Sin repetir: Dos" in texto
 
 
@@ -211,12 +251,12 @@ def test_ventas_repetidas_y_calladas_en_la_base_de_datos(bd):
         bd.guardar_recomendaciones([_venta(50, "Uno")], hoy - timedelta(days=dias), {})
     bd.guardar_recomendaciones([_venta(51, "Dos")], hoy - timedelta(days=1), {})
     assert bd.ventas_repetidas(hoy, 3) == set()  # el día 1 lo pisó el de "Dos"
-    assert bd.ventas_repetidas(hoy, 2) == {50}
+    assert bd.ventas_repetidas(hoy, 2) == {(50, MERCADO)}
     assert bd.ventas_repetidas(hoy - timedelta(days=30), 1) == set()
-    bd.callar_venta(50, hoy + timedelta(days=14))
-    assert bd.ventas_calladas(hoy) == {50}
+    bd.callar_venta(50, MERCADO, hoy + timedelta(days=14))
+    assert bd.ventas_calladas(hoy) == {(50, MERCADO)}
     assert bd.ventas_calladas(hoy + timedelta(days=15)) == set()
-    bd.callar_venta(50, None)
+    bd.callar_venta(50, MERCADO, None)
     assert bd.ventas_calladas(hoy) == set()
 
 

@@ -61,8 +61,8 @@ def informe(
     config: dict,
     titulo: str = "⚽ MISTER",
     nuevo: list[str] | None = None,
-    repetidas: Set[int] = frozenset(),
-    calladas: Set[int] = frozenset(),
+    repetidas: Set[tuple[int, str]] = frozenset(),
+    calladas: Set[tuple[int, str]] = frozenset(),
 ) -> str:
     """⚽ El informe del día (HU-01, HU-04) en un solo mensaje. Los de las tareas
     programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA... `nuevo`: lo
@@ -82,7 +82,9 @@ def informe(
         return "\n".join(lineas + [f"• {e(a)}" for a in resultado.alertas])
     lineas += _saldo(resultado)
     porques: list[str] = []
-    ocultas = set(repetidas) | set(calladas)
+    en_silencio = _ventas_dichas(resultado, calladas)
+    ya_dichas = _ventas_dichas(resultado, repetidas) - en_silencio
+    ocultas = en_silencio | ya_dichas
     secciones = [
         ("🚨", "URGENTE", _urgente(resultado, config, porques)),
         ("🛒", "FICHAJES", _fichajes(resultado, config, porques)),
@@ -100,7 +102,7 @@ def informe(
         plegables.append(_plegable("🧩 Once completo", _once_completo(resultado)))
     if porques:
         plegables.append(_plegable("🔎 Por qué", porques))
-    siguen = _filas_venta(resultado, [], set(repetidas) - set(calladas))
+    siguen = _filas_venta(resultado, [], ya_dichas)
     if siguen:
         plegables.append(_plegable(f"🔁 Siguen por vender ({len(siguen)})", siguen))
     ofertas = _ofertas_rivales(resultado)
@@ -288,6 +290,20 @@ def _clausulazos(resultado: ResultadoMotor, porques: list[str]) -> list[str]:
             )
             _porque(porques, d["nombre"], _motivo(r))
     return filas
+
+
+def _ventas_dichas(resultado: ResultadoMotor, dichas: Set[tuple[int, str]]) -> set[int]:
+    """Los jugadores cuya venta de hoy ya está en `dichas` (jugador, acción). Pasar de
+    «a la venta» a «véndelo ya» es nuevo, aunque lo otro ya se dijera o se callara."""
+    return {
+        r.jugador_id
+        for r in _de_tipo(resultado, "venta")
+        if callada(r.jugador_id, r.accion, dichas)
+    }
+
+
+def callada(jugador_id: int, accion: str, dichas: Set[tuple[int, str]]) -> bool:
+    return (jugador_id, accion) in dichas or (jugador_id, "vender") in dichas
 
 
 def _filas_venta(
@@ -798,9 +814,9 @@ def _casi(resultado: ResultadoMotor, config: dict) -> list[str]:
     cerca = [
         c
         for c in _valoradas(resultado).values()
-        if c["precio_salida"] and c["puja_maxima"] >= minimo * c["precio_salida"]
+        if c["precio_salida"] and _hasta(c) >= minimo * c["precio_salida"]
     ]
-    cerca.sort(key=lambda c: -c["puja_maxima"] / c["precio_salida"])
+    cerca.sort(key=lambda c: -_hasta(c) / c["precio_salida"])
     return [
         f"<b>{_nombre(c['nombre'])}</b> <i>{c['posicion']}</i>: "
         f"{_no_compensa(c, resultado.fecha_corte)}"
@@ -814,15 +830,20 @@ def _valoradas(resultado: ResultadoMotor) -> dict[int, dict]:
     return {c["jugador_id"]: c for c in evaluadas.get("valoradas", [])}
 
 
+def _hasta(c: dict) -> int:
+    """Lo máximo que merece la pena pagar por él, haya dinero o no."""
+    return max(c["puja_maxima"], c.get("maximo_valor", 0))
+
+
 def _no_compensa(c: dict, ahora: datetime) -> str:
     """Por qué no se puja por alguien del mercado, y hasta cuándo se puede."""
-    maximo, salida = corto(c["puja_maxima"]), corto(c["precio_salida"])
-    if c["puja_maxima"] <= 0:
+    maximo, salida = corto(_hasta(c)), corto(c["precio_salida"])
+    if _hasta(c) <= 0:
         texto = f"no te aporta nada (sale por {salida})"
-    elif c["puja_maxima"] < c["precio_salida"]:
+    elif _hasta(c) < c["precio_salida"]:
         texto = f"como mucho {maximo}, y sale por {salida}"
     else:
-        texto = f"hasta {maximo} (sale por {salida}). {e(c['motivo'])}"
+        texto = f"hasta {maximo} (sale por {salida}). {e(acortar(c['motivo']))}"
     cierre = cierre_corto(c.get("cierra"), ahora)
     return texto + (f" · cierra {cierre}" if cierre else "")
 
@@ -915,6 +936,12 @@ def veredicto(resultado: ResultadoMotor, jugador_id: int) -> str | None:
             f"🤝 Podrías ofrecer {corto(r.importe, exacto=True)}"
         ),
     }
+    for r in _de_tipo(resultado, "saldo"):  # sus jugadores van dentro del plan
+        if jugador_id in (r.detalle.get("plan") or {}).get("jugadores", ()):
+            if r.detalle.get("urgente"):
+                return "🚨 Véndelo: si no, empiezas la jornada en negativo"
+            if r.accion == "vender_para_pujar":
+                return "🏷️ Ponlo a la venta para pagar las pujas"
     suyas = [r for r in resultado.recomendaciones if r.jugador_id == jugador_id]
     for r in suyas:
         texto = textos.get((r.tipo, r.accion))
@@ -927,7 +954,7 @@ def veredicto(resultado: ResultadoMotor, jugador_id: int) -> str | None:
         return "🏷️ Ponlo a la venta" + (f". {e(acortar(motivo))}" if motivo else "")
     valorada = _valoradas(resultado).get(jugador_id)
     if valorada is not None:
-        cabe = valorada["puja_maxima"] >= valorada["precio_salida"]
+        cabe = _hasta(valorada) >= valorada["precio_salida"]
         signo = "🤏" if cabe else "❌ No pujes:"
         return f"{signo} {_no_compensa(valorada, resultado.fecha_corte)}"
     if jugador_id in resultado.inputs.get("jugadores", {}):
@@ -940,18 +967,20 @@ def _cierra(cierra: str | None, ahora: datetime) -> str:
     return f" · cierra {cierre}" if cierre else ""
 
 
-def ventas_pendientes(resultado: ResultadoMotor) -> list[tuple[int, str]]:
-    """(id, apellido) de cada venta recomendada que aún no está en el mercado."""
+def ventas_pendientes(resultado: ResultadoMotor) -> list[tuple[int, str, str]]:
+    """(id, apellido, acción) de cada venta que aún no está en el mercado."""
     if resultado.precio is None:
         return []
     return [
-        (r.jugador_id, (r.detalle["nombre"].split() or ["?"])[-1])
+        (r.jugador_id, (r.detalle["nombre"].split() or ["?"])[-1], r.accion)
         for r in _de_tipo(resultado, "venta")
         if not r.detalle["ya_en_mercado"]
     ]
 
 
-def ventas(resultado: ResultadoMotor, calladas: Set[int] = frozenset()) -> str:
+def ventas(
+    resultado: ResultadoMotor, calladas: Set[tuple[int, str]] = frozenset()
+) -> str:
     """🏷️ Ventas, ofertas recibidas y lo que haya que vender por el saldo. Las
     `calladas` también: aquí se ha venido a mirar."""
     if resultado.precio is None:
@@ -964,7 +993,8 @@ def ventas(resultado: ResultadoMotor, calladas: Set[int] = frozenset()) -> str:
     )
     if ventas_pendientes(resultado):
         texto += "\n<i>🔕 = que el informe no me lo repita en un tiempo</i>"
-    en_silencio = [n for jid, n in ventas_pendientes(resultado) if jid in calladas]
+    mudas = _ventas_dichas(resultado, calladas)
+    en_silencio = [n for jid, n, _ in ventas_pendientes(resultado) if jid in mudas]
     if en_silencio:
         texto += f"\n🔕 Sin repetir: {e(', '.join(en_silencio))}"
     return texto

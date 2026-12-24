@@ -92,11 +92,14 @@ class BdFalsa:
     def jornadas_todas(self):
         return []
 
-    def callar_venta(self, jid, hasta):
+    def callar_venta(self, jid, accion, hasta):
         if hasta is None:
-            self.calladas.pop(jid)
+            self.calladas.pop((jid, accion))
         else:
-            self.calladas[jid] = hasta
+            self.calladas[jid, accion] = hasta
+
+    def ventas_repetidas(self, ahora, dias):
+        return set()
 
     def ventas_calladas(self, ahora):
         return {j for j, hasta in self.calladas.items() if hasta > ahora}
@@ -617,7 +620,7 @@ def test_todos_los_botones_caben_en_lo_que_admite_telegram():
 def test_no_me_lo_repitas_se_pone_y_se_quita(monkeypatch):
     from logic import mensajes
 
-    monkeypatch.setattr(mensajes, "ventas_pendientes", lambda r: [(7, "Uno")])
+    monkeypatch.setattr(mensajes, "ventas_pendientes", lambda r: [(7, "Uno", "vender")])
     bd = BdFalsa()
     e, _ = _escucha(bd=bd)
     e.atender(_boton("s:ventas"))
@@ -626,7 +629,7 @@ def test_no_me_lo_repitas_se_pone_y_se_quita(monkeypatch):
         "callback_data": "c:7",
     }
     e.atender(_boton("c:7"))
-    assert bd.calladas == {7: AHORA + timedelta(days=14)}
+    assert bd.calladas == {(7, "vender"): AHORA + timedelta(days=14)}
     assert e.notifier.salida[-1][2][0][0]["text"] == "🔔 Uno"
     e.atender(_boton("c:7"))
     assert bd.calladas == {}
@@ -649,3 +652,14 @@ def test_el_radar_sin_datos_no_rompe():
     e, _ = _escucha()
     e.atender(_boton("s:radar"))
     assert "Aún no hay datos" in e.notifier.textos()[-1]
+
+
+def test_el_informe_del_menu_tampoco_repite_lo_callado(monkeypatch):
+    from logic import mensajes
+
+    bd, visto = BdFalsa(), {}
+    bd.calladas = {(7, "vender"): AHORA + timedelta(days=1)}
+    monkeypatch.setattr(mensajes, "informe", lambda r, c, **k: str(visto.update(k)))
+    e, _ = _escucha(bd=bd)
+    e.atender(_boton("s:informe"))
+    assert visto == {"repetidas": set(), "calladas": {(7, "vender")}}

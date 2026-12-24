@@ -201,11 +201,15 @@ class Notifier:
         silenciar = config["notificaciones"].get("silenciar_hasta")
         return cls(token, chat_id, silencio, silenciar_hasta=silenciar, **kwargs)
 
-    def enviar(self, texto: str, *, urgente: bool = False) -> int:
+    def enviar(
+        self, texto: str, *, urgente: bool = False, sin_sonido: bool = False
+    ) -> int:
         """Manda `texto` (HTML de Telegram) troceado si hace falta. Devuelve cuántos
-        mensajes ha mandado."""
-        sin_sonido = self.silenciado() or (
-            not urgente and en_silencio(self._ahora(), self._silencio)
+        mensajes ha mandado. `sin_sonido`: a cualquier hora."""
+        sin_sonido = (
+            sin_sonido
+            or self.silenciado()
+            or (not urgente and en_silencio(self._ahora(), self._silencio))
         )
         trozos = trocear(texto)
         for i, trozo in enumerate(trozos):

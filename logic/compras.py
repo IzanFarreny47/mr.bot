@@ -349,6 +349,7 @@ def evaluar_oferta(
             "precio_salida": salida,
             "valor_justo": valoracion.valor_justo,
             "puja_maxima": puja_maxima,
+            "maximo_valor": int(maxima),
             "cierra": cierre.isoformat() if cierre else None,
             "motivo": motivo,
         }

@@ -47,6 +47,15 @@ class PerfilJugador:
     # deja de ser capitán ×3. Vacío = el de la próxima.
     valores_despues: tuple[int, ...] = ()
     ya_jugadas: frozenset[int] = frozenset()  # k cuyo partido se adelantó y ya se jugó
+    # P(juega) en cada jornada (vacío = la de la próxima). Con la de la próxima para
+    # todas, un sancionado un partido o un lesionado que vuelve en dos semanas no
+    # entraba en ningún once del horizonte.
+    p_juega_ks: tuple[float, ...] = ()
+
+    def p_en(self, k: int) -> float:
+        if k >= len(self.eps) or k in self.ya_jugadas:
+            return 0.0  # sin partido (o ya lo jugó): no puede puntuar
+        return self.p_juega_ks[k] if k < len(self.p_juega_ks) else self.p_juega
 
     def valor_en(self, k: int) -> int:
         if k <= 0 or not self.valores_despues:
@@ -164,6 +173,7 @@ def perfil_jugador(
         confianza=min(disp.confianza, pts.confianza),
         valores_despues=valores_despues,
         ya_jugadas=frozenset(k for k, e in enumerate(pts.ep_jornadas) if e.jugado),
+        p_juega_ks=tuple(e.p_juega for e in pts.ep_jornadas),
     )
 
 
@@ -175,7 +185,7 @@ def candidatos_jornada(perfiles: list[PerfilJugador], k: int) -> list[CandidatoO
             p.jugador_id,
             p.posicion,
             p.eps[k] if k < len(p.eps) else 0.0,
-            p.p_juega if k < len(p.eps) and k not in p.ya_jugadas else 0.0,
+            p.p_en(k),
             p.p20,
             p.valor_en(k),
         )

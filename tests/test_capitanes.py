@@ -69,6 +69,18 @@ def test_solo_los_mejores_y_ordenados():
     assert [c["jugador_id"] for c in _faltan(varios)] == [53, 52]
 
 
+def test_con_la_jornada_empezada_cuenta_desde_la_siguiente():
+    """Hoy ya no puntuaría para mí, y en la siguiente pasa de 5M: no será x3."""
+    sube = dataclasses.replace(
+        perfil(50, "DEL", 6.0, 4_800_000), valores_despues=(5_200_000,) * 3
+    )
+    mis = mi_plantilla()
+    feats = contexto_de([*mis, sube])
+    assert capitanes_que_faltan(situacion(mis), mis, feats, {50: sube}.get, CFG)
+    empezada = dataclasses.replace(feats, jornada_en_curso=True)
+    assert not capitanes_que_faltan(situacion(mis), mis, empezada, {50: sube}.get, CFG)
+
+
 def test_dice_de_quien_es_y_como_se_consigue():
     suyo = {
         "jugador_id": 50,

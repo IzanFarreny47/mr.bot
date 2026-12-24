@@ -66,6 +66,7 @@ MENSAJE_TOKEN_CADUCADO = (
 ORDEN_MISTER = "mister"
 ORDEN_CAIDO = "mister sin contestar"  # horas sin poder leer nada
 _FALLO_DESDE = "fallo:mister"  # desde cuándo falla (en `avisos_enviados`)
+_FALLOS_SEGUIDOS = timedelta(hours=1)  # más separados, no es la misma caída
 ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
 ORDEN_SUBIDA = "copia fuera del equipo"
 SIN_MISTER = {"semanal", "copia", "recordatorio"}  # tareas que no piden nada a Mister
@@ -109,6 +110,17 @@ def guardar_recomendaciones(bd: BaseDatos, resultado: ResultadoMotor) -> None:
         )
 
 
+def ventas_dichas(
+    bd: BaseDatos, resultado: ResultadoMotor, config: dict
+) -> dict[str, set[tuple[int, str]]]:
+    """Las ventas que el informe no repite: las ya dichas varios días y las calladas."""
+    dias = config["notificaciones"]["repetida_tras_dias"]
+    return {
+        "repetidas": bd.ventas_repetidas(resultado.fecha_corte, dias),
+        "calladas": bd.ventas_calladas(resultado.fecha_corte),
+    }
+
+
 def enviar_telegram(
     resultado: ResultadoMotor,
     config: dict,
@@ -130,10 +142,7 @@ def enviar_telegram(
             config,
             titulo,
             nuevo,
-            repetidas=bd.ventas_repetidas(
-                resultado.fecha_corte, config["notificaciones"]["repetida_tras_dias"]
-            ),
-            calladas=bd.ventas_calladas(resultado.fecha_corte),
+            **ventas_dichas(bd, resultado, config),
         )
         notifier.enviar(texto, urgente=urgente)
     except ErrorTelegram as e:
@@ -398,7 +407,7 @@ def _recordatorio(tarea: Tarea, e: Entorno) -> str:
     texto = mensajes.recordatorio(resultado, tarea.caduca, e.config)
     if texto is None:
         return "sin_novedad"
-    e.notifier.enviar(texto, urgente=False)
+    e.notifier.enviar(texto, sin_sonido=True)
     return "enviado"
 
 
@@ -521,10 +530,15 @@ def _avisar_si_sigue_caido(e: Entorno, error: str) -> None:
     `horarios.aviso_sin_datos_h` (o `_cerca_h`, con la jornada a menos de un día) y una
     vez al día mientras siga."""
     ahora, horarios = e.ahora(), e.config["horarios"]
-    desde = e.bd.aviso_desde(_FALLO_DESDE)
-    if desde is None:
-        e.bd.guardar_aviso(_FALLO_DESDE, error, ahora)
-        return
+    # Se guarda el primer fallo (en la firma) y el último: con el equipo apagado un rato
+    # o una recogida buena entre medias (también a mano), se empieza a contar otra vez.
+    primero, ultimo = e.bd.firma_aviso(_FALLO_DESDE), e.bd.aviso_desde(_FALLO_DESDE)
+    buena = e.bd.ultima_recogida_buena()
+    seguido = ultimo is not None and ahora - ultimo <= _FALLOS_SEGUIDOS
+    if not seguido or (buena is not None and buena > ultimo):
+        primero = ahora.isoformat()
+    e.bd.guardar_aviso(_FALLO_DESDE, primero, ahora)
+    desde = datetime.fromisoformat(primero)
     un_dia = timedelta(days=1)
     cerca = any(ahora <= i <= ahora + un_dia for _, i in jornadas_conocidas(e.bd))
     horas = horarios["aviso_sin_datos_cerca_h" if cerca else "aviso_sin_datos_h"]

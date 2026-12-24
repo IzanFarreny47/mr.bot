@@ -29,6 +29,7 @@ class EPJornada:
     mu: float  # puntos si juega
     ep: float  # p_juega × mu
     jugado: bool = False  # partido adelantado que ya se jugó (ep = 0)
+    p_juega: float = 0.0  # la de esa jornada (un sancionado vuelve a la siguiente)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +185,14 @@ def predecir(
             p_k = disp.p_juega_despues
         jornadas.append(
             EPJornada(
-                p.jornada_id, p.numero, p.rival_id, p.local, mu_k, p_k * mu_k, p.jugado
+                p.jornada_id,
+                p.numero,
+                p.rival_id,
+                p.local,
+                mu_k,
+                p_k * mu_k,
+                p.jugado,
+                p_k,
             )
         )
         if i == 0 and not p.jugado:

@@ -411,9 +411,9 @@ def _repartir_dinero(
     las pujas elegían primero y una mediana podía dejar sin dinero a un clausulazo mucho
     mejor."""
 
-    def compras_con(p: PlanDia) -> ResultadoCompras:
+    def compras_con(p: PlanDia, config: dict) -> ResultadoCompras:
         return recomendar_compras(
-            e.situacion, e.mercado, mi_plantilla, e.features, e.precio, e.config, p,
+            e.situacion, e.mercado, mi_plantilla, e.features, e.precio, config, p,
             e.modelo, e.riesgos,
         )  # fmt: skip
 
@@ -423,7 +423,7 @@ def _repartir_dinero(
             e.precio, e.modelo, p, e.config,
         )  # fmt: skip
 
-    compras = compras_con(plan)
+    compras = compras_con(plan, e.config)
     ataque = ataque_con(plan)
     if not ataque or not compras.pujas:
         return compras
@@ -434,10 +434,18 @@ def _repartir_dinero(
     despues = ataque_con(plan.con(compras.recomendaciones))
     if {a.jugador_id for a in despues} == {a.jugador_id for a in ataque}:
         return compras  # caben los dos
+    # Con dinero apartado no se financian pujas vendiendo: ese cálculo parte del saldo
+    # entero y se gastaría lo apartado.
+    mercado = e.config["mercado"]
+    sin_financiar = {
+        **e.config,
+        "mercado": {**mercado, "financiar": {**mercado["financiar"], "activo": False}},
+    }
     con_reserva = compras_con(
-        plan.apartar(sum(a.clausula for a in ataque), len(ataque))
+        plan.apartar(sum(a.clausula for a in ataque), len(ataque)), sin_financiar
     )
-    gana = total(con_reserva, ataque) > total(compras, despues)
+    seguro = ataque_con(plan.con(con_reserva.recomendaciones))
+    gana = total(con_reserva, seguro) > total(compras, despues)
     return con_reserva if gana else compras
 
 

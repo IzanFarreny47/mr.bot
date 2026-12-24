@@ -75,3 +75,30 @@ def test_silencio_con_valores_raros():
 def test_cero_no_es_un_importe_para_vender():
     with pytest.raises(ValueError):
         ajustes.a_euros("0M")
+
+
+def test_una_calibracion_del_menu_sin_un_peso_nuevo_lo_deja_a_cero():
+    """Sus pesos se ajustaron sin él: con el de serie, las estrellas valdrían de más."""
+    serie = {"log_valor": 0.41, "millon_caro": 0.43, "DEF": 0.03}
+    config = {
+        "puntos_esperados": {"calibrado_hasta": "2026-11-23", "previa_precio": serie}
+    }
+    menu = {
+        "puntos_esperados": {
+            "calibrado_hasta": "2026-12-14",
+            "previa_precio": {"log_valor": 0.58, "DEF": 0.1},
+        }
+    }
+    limpio = ajustes.sin_modelos_viejos(config, menu)["puntos_esperados"]
+    assert limpio["previa_precio"] == {
+        "log_valor": 0.58,
+        "millon_caro": 0.0,
+        "DEF": 0.1,
+    }
+    viejo = {
+        "puntos_esperados": {
+            **menu["puntos_esperados"],
+            "calibrado_hasta": "2026-11-01",
+        }
+    }
+    assert ajustes.sin_modelos_viejos(config, viejo)["puntos_esperados"] == {}
