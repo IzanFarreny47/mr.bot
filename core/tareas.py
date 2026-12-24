@@ -71,6 +71,10 @@ ORDEN_LIGA = "liga"  # la sesión está en otra liga (`core.liga`)
 ORDEN_SUBIDA = "copia fuera del equipo"
 SIN_MISTER = {"semanal", "copia", "recordatorio"}  # tareas que no piden nada a Mister
 _CON_INFORME = {"informe", "prejornada", "prejornada_cambios"}  # mandan el informe
+_CUBRE_UN_INFORME = {"vigilar", "prejornada", "prejornada_cambios"}
+# El planificador del sistema pasa cada 15 min, unos segundos antes o después: sin
+# margen, un reintento a los 15 se hacía a los 30.
+_MARGEN_REINTENTO = timedelta(minutes=2)
 # Si una vuelta del servicio falla fuera de las tareas (config, BD), se espera esto.
 _ESPERA_TRAS_FALLO_S = 15 * 60
 
@@ -184,6 +188,10 @@ def avisar_error(
 # --- Las tareas ---------------------------------------------------------------------
 
 
+class Caducada(Exception):
+    """La recogida ha acabado cuando la tarea ya no sirve (la jornada ha empezado)."""
+
+
 class Reintentar(Exception):
     """La tarea no se ha podido hacer ahora: se intenta otra vez dentro de `en`."""
 
@@ -223,6 +231,33 @@ def recoger_registrado(e: Entorno, tipo: str, *, ligero: bool) -> ResumenRecogid
         e.bd.terminar_ejecucion(inicio, e.ahora(), estado, cliente.peticiones, error)
         # Aunque la recogida falle después de verlo: el reinicio ya está anotado.
         epocas.avisar_epoca(e.notifier, e.bd, e.ahora(), e.config)
+
+
+# Si la recogida de esta misma tarea acabó bien hace menos de esto, no se repite: lo que
+# falló fue lo de después (Telegram).
+_RECOGIDA_VALE = timedelta(hours=1)
+# Una recogida son unos 5 minutos: si tarda esto, el equipo se ha dormido a medias (pasó
+# el 28-nov, dos días) y mezcla datos de antes y de después.
+_RECOGIDA_CORTADA = timedelta(minutes=30)
+
+
+def _ya_recogido(tarea: Tarea, e: Entorno) -> bool:
+    fin = e.bd.ultima_recogida_buena(tarea.tipo)
+    return fin is not None and fin >= max(tarea.momento, e.ahora() - _RECOGIDA_VALE)
+
+
+def _recoger_para(tarea: Tarea, e: Entorno, *, ligero: bool) -> None:
+    if _ya_recogido(tarea, e):
+        log.info("%s: ya recogido hace un rato", tarea.clave)
+        return
+    inicio = e.ahora()
+    recoger_registrado(e, tarea.tipo, ligero=ligero)
+    if e.ahora() - inicio > _RECOGIDA_CORTADA:
+        log.warning("%s: la recogida se cortó a medias, se repite", tarea.clave)
+        if e.ahora() < tarea.caduca:
+            recoger_registrado(e, tarea.tipo, ligero=ligero)
+    if e.ahora() >= tarea.caduca:
+        raise Caducada
 
 
 ENTRE_RECOGIDAS_A_MANO = timedelta(minutes=15)
@@ -284,14 +319,25 @@ def firma_prejornada(resultado: ResultadoMotor) -> dict:
 def _informe(tarea: Tarea, e: Entorno) -> str:
     horarios = e.config["horarios"]
     espera = timedelta(minutes=horarios["informe_reintento_min"])
-    if not recoger_valores(e.cliente(), e.bd, ahora=e.ahora):
+    if not _ya_recogido(tarea, e) and not recoger_valores(
+        e.cliente(), e.bd, ahora=e.ahora
+    ):
         if e.ahora() < tarea.momento + espera * horarios["informe_reintentos"]:
             raise Reintentar("Mister aún no ha actualizado los valores de hoy", espera)
         log.warning("Mister no ha actualizado los valores: informe con los de ayer")
-    recoger_registrado(e, "informe", ligero=False)
+    _recoger_para(tarea, e, ligero=False)
     _evaluar(e)
     resultado = recomendar(e.config, e.bd, e.ahora())
-    enviar_telegram(resultado, e.config, e.bd, e.notifier)
+    titulo = "⚽ MISTER"
+    # Entre la prejornada y el primer partido, el repaso compara con este informe, que
+    # es lo último que se ha dicho.
+    jornada = scheduler.en_prejornada(e.ahora(), jornadas_conocidas(e.bd), e.config)
+    if jornada is not None:
+        clave = f"prejornada:{jornada}"
+        if clave not in e.bd.tareas_hechas(e.ahora() - scheduler.VENTANA_PENDIENTES):
+            titulo = "⏱️ PREJORNADA"
+        e.notifier.anotar(e.bd, Aviso(clave, firma=firma_prejornada(resultado)))
+    enviar_telegram(resultado, e.config, e.bd, e.notifier, titulo=titulo)
     return "enviado"
 
 
@@ -305,7 +351,7 @@ def _evaluar(e: Entorno) -> None:
 
 
 def _vigilar(tarea: Tarea, e: Entorno) -> str:
-    recoger_registrado(e, "vigilar", ligero=True)
+    _recoger_para(tarea, e, ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora(), guardar=False)
     avisos = mensajes.avisos(resultado)
     nuevos = {
@@ -340,7 +386,7 @@ def _vigilar(tarea: Tarea, e: Entorno) -> str:
 
 
 def _prejornada(tarea: Tarea, e: Entorno) -> str:
-    recoger_registrado(e, "prejornada", ligero=True)
+    _recoger_para(tarea, e, ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora())
     # La firma antes de mandar: si Telegram la corta a medias, el repaso ya compara
     # con esta (si falla entera, la prejornada se reintenta y la vuelve a anotar).
@@ -351,7 +397,7 @@ def _prejornada(tarea: Tarea, e: Entorno) -> str:
 
 
 def _prejornada_cambios(tarea: Tarea, e: Entorno) -> str:
-    recoger_registrado(e, "prejornada_cambios", ligero=True)
+    _recoger_para(tarea, e, ligero=True)
     resultado = recomendar(e.config, e.bd, e.ahora(), guardar=False)
     aviso = Aviso(f"prejornada:{tarea.jornada_id}", firma=firma_prejornada(resultado))
     if not e.notifier.es_nuevo(e.bd, aviso):
@@ -479,6 +525,8 @@ def ejecutar(tarea: Tarea, e: Entorno) -> str:
     reintento = timedelta(minutes=horarios["reintento_error_min"])
     try:
         estado = _TAREAS[tarea.tipo](tarea, e)
+    except Caducada:
+        estado = "caducada"
     except TokenCaducado:
         # Hasta que el usuario copie otro token no hay nada que hacer: se avisa una
         # vez al día y se sigue intentando por si ya lo ha cambiado.
@@ -576,10 +624,12 @@ def hacer_pendientes(
     claves = {t.clave for t in tareas}
     resultado: list[tuple[Tarea, str]] = []
     informe_hecho = False
-    # Vigilar, la última: si en esta vuelta sale un informe, ya lo dice todo (al
-    # encender por la mañana salían dos mensajes seguidos).
-    for tarea in sorted(tareas, key=lambda t: t.tipo == "vigilar"):
-        if no_antes.get(tarea.clave, ahora) > ahora:
+    # El informe, el primero y vigilar, la última: si en esta vuelta sale un informe, ya
+    # lo dice todo (al encender por la mañana salían dos mensajes seguidos).
+    for tarea in sorted(
+        tareas, key=lambda t: (t.tipo != "informe", t.tipo == "vigilar")
+    ):
+        if no_antes.get(tarea.clave, ahora) > ahora + _MARGEN_REINTENTO:
             continue
         if tarea.caduca <= e.ahora():
             continue  # las anteriores han tardado y ya no sirve
@@ -590,7 +640,7 @@ def hacer_pendientes(
             and previa not in hechas
         ):
             continue  # la prejornada aún no ha salido: el repaso, a la próxima vuelta
-        if tarea.tipo == "vigilar" and informe_hecho:
+        if tarea.tipo in _CUBRE_UN_INFORME and informe_hecho:
             estado = "cubierta"  # el informe recién mandado ya lo dice todo
         else:
             try:

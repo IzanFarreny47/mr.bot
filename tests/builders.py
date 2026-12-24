@@ -129,7 +129,7 @@ CONFIG_MODELOS = {
         "max_ventas_plan": 4,
         "candidatos_plan": 12,
     },
-    "saldo": {"mercados_aviso": 1},
+    "saldo": {"mercados_alarma": 3, "mercados_aviso": 1},
     "ofertas": {
         "umbral_aceptar": 0,
         "factor_trueque": 0.9,

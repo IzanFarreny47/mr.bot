@@ -11,4 +11,6 @@ Description=Mister Bot: tareas pendientes
 [Service]
 Type=oneshot
 WorkingDirectory=%h/mister_bot
+# Si Mister o la red se quedan colgados, que no bloquee las tareas de mañana.
+TimeoutStartSec=45min
 ExecStart=%h/mister_bot/.venv/bin/python main.py pendientes

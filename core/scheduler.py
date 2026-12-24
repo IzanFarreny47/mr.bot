@@ -184,6 +184,20 @@ def _de_jornada(jornada_id: int, inicio: datetime, config: dict) -> list[Tarea]:
     return tareas
 
 
+def en_prejornada(
+    ahora: datetime, jornadas: list[tuple[int, datetime]], config: dict
+) -> int | None:
+    """La jornada que está entre su prejornada y su primer partido: un informe que sale
+    en ese rato es el último antes de jugar."""
+    for jornada_id, inicio in jornadas:
+        if ahora < inicio and any(
+            t.tipo == "prejornada" and t.momento <= ahora
+            for t in _de_jornada(jornada_id, inicio, config)
+        ):
+            return jornada_id
+    return None
+
+
 def tareas_entre(
     desde: datetime,
     hasta: datetime,

@@ -460,6 +460,13 @@ CREATE TABLE ventas_calladas (
 )
 """
 
+# Cuándo se juega de verdad cada partido (`calendario.inicio` es el de la jornada: en la
+# 23, con cuatro equipos adelantados a diciembre, dice diciembre para todos). Solo se
+# sabe del próximo de cada equipo.
+_MIGRACION_16 = """
+ALTER TABLE calendario ADD COLUMN fecha_partido TEXT
+"""
+
 MIGRACIONES: list[str] = [
     _MIGRACION_1,
     _MIGRACION_2,
@@ -476,6 +483,7 @@ MIGRACIONES: list[str] = [
     _MIGRACION_13,
     _MIGRACION_14,
     _MIGRACION_15,
+    _MIGRACION_16,
 ]
 
 # De los estados del catálogo de Mister solo se ha visto "injury"; los demás son los
@@ -924,16 +932,18 @@ class BaseDatos:
         self._con.executemany(
             """
             INSERT INTO calendario
-                (jornada_id, jornada, equipo_id, rival_id, inicio, local)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (jornada_id, jornada, equipo_id, rival_id, inicio, local,
+                 fecha_partido)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(jornada_id, equipo_id) DO UPDATE SET
-                rival_id = excluded.rival_id, local = excluded.local
+                rival_id = excluded.rival_id, local = excluded.local,
+                fecha_partido = excluded.fecha_partido
             """,
             [
                 (partido.jornada_id, numero, partido.local_id, partido.visitante_id,
-                 inicio, 1),
+                 inicio, 1, _iso(partido.fecha)),
                 (partido.jornada_id, numero, partido.visitante_id, partido.local_id,
-                 inicio, 0),
+                 inicio, 0, _iso(partido.fecha)),
             ],
         )  # fmt: skip
 
@@ -1820,12 +1830,20 @@ class BaseDatos:
         filas = self._con.execute(
             "SELECT jornada_id, numero, inicio, fin FROM jornadas ORDER BY jornada_id"
         )
+        partidos: dict[int, list[datetime]] = {}
+        for c in self._con.execute(
+            "SELECT DISTINCT jornada_id, fecha_partido FROM calendario "
+            "WHERE fecha_partido IS NOT NULL ORDER BY fecha_partido"
+        ):
+            fecha = datetime.fromisoformat(c["fecha_partido"])
+            partidos.setdefault(c["jornada_id"], []).append(fecha)
         return [
             {
                 "jornada_id": f["jornada_id"],
                 "numero": f["numero"],
                 "inicio": _fecha_o_none(f["inicio"]),
                 "fin": _fecha_o_none(f["fin"]),
+                "partidos": partidos.get(f["jornada_id"], []),
             }
             for f in filas
         ]
@@ -2065,11 +2083,13 @@ class BaseDatos:
             )
         return eventos
 
-    def ultima_recogida_buena(self) -> datetime | None:
-        """Cuándo acabó la última recogida que fue bien (leyó el feed entero)."""
+    def ultima_recogida_buena(self, tipo: str | None = None) -> datetime | None:
+        """Cuándo acabó la última recogida que fue bien (leyó el feed entero), de ese
+        `tipo` si se dice."""
         f = self._con.execute(
             "SELECT MAX(fin) AS fin FROM ejecuciones "
-            "WHERE estado IN ('ok', 'incompleta')"
+            "WHERE estado IN ('ok', 'incompleta') AND (? IS NULL OR tipo = ?)",
+            (tipo, tipo),
         ).fetchone()
         return datetime.fromisoformat(f["fin"]) if f["fin"] else None
 

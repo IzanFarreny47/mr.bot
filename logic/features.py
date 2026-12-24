@@ -961,7 +961,14 @@ def fechas_efectivas(
         if en_su_sitio:  # el suelto es el del final (aplazado)
             efectivas[j["jornada_id"]] = (inicio, inicio + _DURACION_TIPICA)
         else:  # el suelto es el del principio (adelantado)
-            efectivas[j["jornada_id"]] = (fin - _DURACION_TIPICA, fin)
+            # El primer partido de verdad, si ya se sabe; si no, un fin de semana.
+            suyos = [
+                p for p in j.get("partidos", ()) if fin - _DURACION_MAXIMA <= p <= fin
+            ]
+            efectivas[j["jornada_id"]] = (
+                min(suyos, default=fin - _DURACION_TIPICA),
+                fin,
+            )
         if j["numero"] is not None:
             inicio_de[j["numero"]] = efectivas[j["jornada_id"]][0]
     return efectivas

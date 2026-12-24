@@ -149,9 +149,28 @@ def gestionar_saldo(
             )
         )
     elif proyectado < 0:
+        # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
+        sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
+        venta = vender_para(
+            reserva, sin_pujas, perfiles, features, precio, config, plan.cobrados
+        )
+        mejor = venta[0]
+        # Si solo falta por pujas que a lo mejor no se ganan, hay ventas que lo cubren y
+        # quedan mercados para hacerlas, no es una alarma (sonaba a diario). Las que ya
+        # están puestas en Mister son lo que va del saldo al saldo futuro.
+        puestas = max(0, (situacion.saldo or 0) - (situacion.saldo_futuro or 0))
+        if situacion.saldo is None or situacion.saldo_futuro is None:
+            puestas = 0
+        urgente = (
+            mercados is None
+            or mercados <= config["saldo"]["mercados_alarma"]
+            or proyectado + plan.pujas + puestas < 0
+            or not mejor.suficiente
+        )
         texto = (
-            f"URGENTE: tu saldo al empezar la jornada sería {euros(proyectado)} y "
-            "con saldo negativo no puntúas"
+            f"{'URGENTE: tu' if urgente else 'Si ganas todas tus pujas, tu'} saldo al "
+            f"empezar la jornada sería {euros(proyectado)} y con saldo negativo no "
+            "puntúas"
         )
         if mercados is not None and mercados <= config["saldo"]["mercados_aviso"]:
             texto += ". " + (
@@ -159,13 +178,8 @@ def gestionar_saldo(
                 if mercados
                 else "Ya no queda ningún mercado antes de la jornada: actúa hoy"
             )
-        alertas.append(texto)
-        # El plan parte del saldo ya sin las pujas y busca dejar la reserva.
-        sin_pujas = replace(situacion, saldo=proyectado, saldo_futuro=proyectado)
-        venta = vender_para(
-            reserva, sin_pujas, perfiles, features, precio, config, plan.cobrados
-        )
-        mejor = venta[0]
+        if urgente:  # si no, ya va con las ventas
+            alertas.append(texto)
         factores = [Factor(texto, float(proyectado)), *mejor.factores]
         recomendaciones.append(
             Recomendacion(
@@ -177,7 +191,7 @@ def gestionar_saldo(
                 confianza=1.0,
                 factores=tuple(factores),
                 detalle={
-                    "urgente": True,
+                    "urgente": urgente,
                     "saldo_proyectado": proyectado,
                     "mercados_antes_de_jornada": mercados,
                     "plan": _plan_a_dict(mejor),

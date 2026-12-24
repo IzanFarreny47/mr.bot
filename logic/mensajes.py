@@ -340,6 +340,16 @@ def _ventas(
                     f"<i>(~{corto(plan['ingreso'])})</i>"
                 )
             porques.append(f"<b>Pujas</b>: {e(acortar(_motivo(r) or ''))}")
+        if r.accion == "cubrir_saldo" and not r.detalle.get("urgente"):
+            plan = r.detalle["plan"]
+            falta = corto(-r.detalle["saldo_proyectado"])
+            quienes = [_nombre(nombres[j]["nombre"]) for j in plan["jugadores"]]
+            remedio = (
+                "vende " + ", ".join(f"<b>{n}</b>" for n in quienes)
+                if quienes
+                else "no hay ventas que lo cubran"
+            )
+            filas.append(f"Si ganas todas tus pujas te faltan {falta} ➜ {remedio}")
         if r.accion == "reponer_reserva":
             filas.append(
                 f"Reserva ➜ quedarías en {corto(r.detalle['saldo_proyectado'])}"
@@ -941,6 +951,7 @@ def veredicto(resultado: ResultadoMotor, jugador_id: int) -> str | None:
                 return "🚨 Véndelo: si no, empiezas la jornada en negativo"
             if r.accion == "vender_para_pujar":
                 return "🏷️ Ponlo a la venta para pagar las pujas"
+            return "🏷️ Véndelo si ganas todas tus pujas: te faltaría dinero"
     suyas = [r for r in resultado.recomendaciones if r.jugador_id == jugador_id]
     for r in suyas:
         texto = textos.get((r.tipo, r.accion))

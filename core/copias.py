@@ -38,8 +38,12 @@ _NIVEL_GZIP = (
 )
 
 
+_MINIMO_DE_LA_ANTERIOR = 0.5  # la BD solo crece
+
+
 class CopiaDefectuosa(Exception):
-    """La copia recién hecha no pasa la comprobación: se borra y se avisa."""
+    """La copia recién hecha no pasa la comprobación, o pesa mucho menos que la
+    anterior: se borra y se avisa."""
 
 
 def nombre(dia: date) -> str:
@@ -80,6 +84,14 @@ def hacer_copia(bd: BaseDatos, carpeta: Path, dia: date) -> Path:
             gzip.open(comprimida, "wb", compresslevel=_NIVEL_GZIP) as g,
         ):
             shutil.copyfileobj(f, g)
+        previas = copias(carpeta)
+        ultima = previas[max(previas)].stat().st_size if previas else 0
+        if comprimida.stat().st_size < _MINIMO_DE_LA_ANTERIOR * ultima:
+            raise CopiaDefectuosa(
+                "la copia pesa menos de la mitad que la anterior: ¿se han perdido "
+                "datos? No se sustituye ni se borra ninguna. Si es normal, mueve la "
+                "última a otra carpeta"
+            )
         comprimida.replace(destino)  # solo sustituye a la anterior si todo ha ido bien
     finally:
         temporal.unlink(missing_ok=True)

@@ -100,3 +100,13 @@ def test_copia_del_dia_hace_y_rota(tmp_path):
     dias = set(copias.copias(carpeta))
     assert HOY in dias
     assert len(dias) <= 7 + 4
+
+
+def test_una_copia_mucho_mas_pequena_no_sustituye_ni_borra(tmp_path):
+    carpeta = tmp_path / "copias"
+    carpeta.mkdir()
+    grande = carpeta / copias.nombre(date(2026, 11, 1))
+    grande.write_bytes(b"x" * 1_000_000)
+    with BaseDatos(":memory:") as bd, pytest.raises(copias.CopiaDefectuosa):
+        copias.hacer_copia(bd, carpeta, date(2026, 11, 2))
+    assert [r.name for r in carpeta.iterdir()] == [grande.name]

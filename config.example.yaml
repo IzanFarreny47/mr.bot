@@ -82,6 +82,7 @@ venta:                         # D2 (logic/ventas.py)
   candidatos_plan: 12          # ... elegidos entre los de menor aporte a mi once
 
 saldo:                         # D6 (logic/saldo.py)
+  mercados_alarma: 3           # quedando más mercados que estos, que falte dinero por pujas sin resolver se dice sin sonar
   mercados_aviso: 1            # con este número de mercados (o menos) antes de la jornada, alerta urgente
 
 ofertas:                       # D5 (logic/ofertas.py)

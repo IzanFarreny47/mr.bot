@@ -881,3 +881,23 @@ def test_catalogo_con_un_jugador_sin_valor_no_falla():
     jugadores = _parsear_catalogo(contenido)
     assert len(jugadores) == len(contenido["players"]) - 1
     assert jugadores[0].valor_anterior == jugadores[0].valor
+
+
+def test_catalogo_un_jugador_ilegible_se_omite_y_muchos_son_un_cambio():
+    base = datos("lista_jugadores.json")["players"]
+    filas = [copy.deepcopy(base[0]) for _ in range(100)]
+    for campo, fila in zip(("points", "name", "position"), filas, strict=False):
+        del fila[campo]
+    assert len(_parsear_catalogo({"players": filas})) == 97
+    del filas[3]["points"]
+    with pytest.raises(KeyError):
+        _parsear_catalogo({"players": filas})
+
+
+def test_en_una_plantilla_un_valor_vacio_es_el_de_ayer():
+    perfil = copy.deepcopy(datos("perfil_manager.json"))
+    uno, otro = perfil["team_now"][:2]
+    uno["value"], otro["prev_value"], otro["points"] = None, None, None
+    a, b = _parsear_plantilla(perfil).jugadores[:2]
+    assert a.valor == a.valor_anterior == round(float(uno["prev_value"]))
+    assert b.valor_anterior == b.valor and b.puntos == 0
