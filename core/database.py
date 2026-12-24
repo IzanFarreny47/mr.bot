@@ -1221,13 +1221,16 @@ class BaseDatos:
         jornada_acabada: datetime | None = None,
     ) -> list[int]:
         """Ids del catálogo cuya ficha falta (nunca leída) o está desfasada (su total
-        de puntos ha cambiado). Primero las nunca leídas y después las más antiguas,
-        para que el tope por ejecución no deje siempre fuera a los mismos.
+        de puntos ha cambiado), y los `relevantes` (los míos, los de los rivales y los
+        del mercado) leídos antes del fin de la última jornada acabada
+        (`jornada_acabada`): quien no juega no cambia de puntos y su ficha no se
+        relee, así que no quedaría que su equipo jugó y él no.
 
-        Quien no juega no cambia de puntos y su ficha no se relee: no quedaría que su
-        equipo jugó y él no, y M1 lo seguiría viendo jugar. Por eso, al final, los
-        `relevantes` (los míos, los de los rivales y los del mercado) leídos antes del
-        fin de la última jornada acabada (`jornada_acabada`)."""
+        Orden: las nunca leídas, después las de los relevantes (desfasadas o tras la
+        jornada) y al final las demás desfasadas; dentro de cada grupo, las más
+        antiguas primero. Antes los relevantes iban al final y, con 40 fichas por
+        recogida, a un día de la jornada a 85 de 125 les faltaba la anterior
+        (auditoría 2026-11-19, M1-2)."""
         guardadas = {
             f["id"]: (f["puntos_ficha"], f["ficha_leida_en"])
             for f in self._con.execute(
@@ -1236,19 +1239,21 @@ class BaseDatos:
         }
         relevantes = set(relevantes)
         limite = _iso(jornada_acabada) if jornada_acabada is not None else None
-        nunca, desfasadas, tras_jornada = [], [], []
+        nunca, de_relevantes, desfasadas = [], [], []
         for j in catalogo:
             puntos, leida = guardadas.get(j.jugador_id, (None, None))
             if leida is None:
                 nunca.append(j.jugador_id)
+            elif j.jugador_id in relevantes and (
+                puntos != j.puntos or (limite is not None and leida < limite)
+            ):
+                de_relevantes.append((leida, j.jugador_id))
             elif puntos != j.puntos:
                 desfasadas.append((leida, j.jugador_id))
-            elif limite is not None and j.jugador_id in relevantes and leida < limite:
-                tras_jornada.append((leida, j.jugador_id))
         return (
             nunca
+            + [i for _, i in sorted(de_relevantes)]
             + [i for _, i in sorted(desfasadas)]
-            + [i for _, i in sorted(tras_jornada)]
         )
 
     def estadisticas_pendientes(
