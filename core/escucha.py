@@ -8,6 +8,7 @@ escribes al bot y los botones que pulsas, y contesta.
 - Hasta que el bot está listo (liga fijada y una recogida), los submenús salen con 🔒
   y solo funcionan ⚙️ Configurar y ℹ️ Estado: Telegram no tiene botones en gris, así
   que al pulsar uno con candado sale un aviso pequeño.
+- `/start` (el botón Iniciar de Telegram) y ⚙️ Configurar enseñan los primeros pasos.
 - Lo que necesita un dato (el jugador, el importe) lo pide y espera tu respuesta.
 - 🔧 Bot ▸: recoger ahora y los modelos (ver la propuesta, aplicarla y deshacerla).
   Tardan: se hacen en otro hilo, de uno en uno, y el menú sigue contestando.
@@ -44,6 +45,7 @@ from logic.recommender import ResultadoMotor
 log = logging.getLogger(__name__)
 
 ESPERA_S = 50  # long polling: lo que espera Telegram con la conexión abierta
+SALUDO_VALE = timedelta(minutes=10)  # un /start de hace menos se contesta al arrancar
 PAUSA_ERROR_S = 15  # sin conexión: se vuelve a probar al rato
 VIGENCIA_MOTOR = timedelta(minutes=15)
 MIN_NOMBRE = 3  # letras para buscar a un jugador sin pulsar nada
@@ -170,6 +172,12 @@ def botones_submenu(clave: str) -> list[list[dict]]:
     return [*filas, [_boton("◀ Atrás", MENU)]]
 
 
+# Lo que un usuario nuevo tiene que mirar (los primeros pasos).
+_BOTONES_REVISAR = [
+    _boton(_AJUSTES[k], f"n:{k}") for k in ("reglas", "juego", "avisos")
+]
+
+
 def boton_volver(atras: str = MENU) -> list[list[dict]]:
     """Volver: al submenú de donde se vino (`n:<submenú>`) y al menú."""
     if atras == MENU:
@@ -259,12 +267,24 @@ class Escucha:
 
     def _descartar_pendientes(self) -> int | None:
         """Lo que llegó con el proceso parado no se contesta: devuelve desde dónde
-        seguir."""
+        seguir. Salvo que lo último sea un /start o /menu recién escrito: quien acaba
+        de instalarlo lo manda mientras el proceso aún está arrancando."""
         pendientes = self.notifier.actualizaciones(None, 0)
         if not pendientes:
             return None
-        log.info("Descartados %s mensajes de cuando estaba parado", len(pendientes))
-        return pendientes[-1]["update_id"] + 1
+        ultima = pendientes[-1]
+        saludo = self._saludo_reciente(ultima)
+        descartados = len(pendientes) - saludo
+        if descartados:
+            log.info("Descartados %s mensajes de cuando estaba parado", descartados)
+        return ultima["update_id"] + (0 if saludo else 1)
+
+    def _saludo_reciente(self, novedad: dict) -> bool:
+        mensaje = novedad.get("message") or {}
+        if (mensaje.get("text") or "").strip() not in ("/start", "/menu"):
+            return False
+        escrito = datetime.fromtimestamp(mensaje.get("date", 0), UTC)
+        return self.ahora() - escrito < SALUDO_VALE
 
     def _mandar_seguro(self, texto: str) -> None:
         try:
@@ -313,8 +333,10 @@ class Escucha:
         if texto.startswith("/"):
             comando = texto[1:].split()[0].split("@")[0].lower() if texto[1:] else ""
             self.esperando = None
-            if comando in ("menu", "start"):
+            if comando == "menu":
                 self._mandar_menu()
+            elif comando == "start":
+                self.notifier.mandar(*self._configurar())
             else:
                 self.notifier.mandar(AYUDA, [[_boton("🏠 Menú", MENU)]])
             return
@@ -379,9 +401,10 @@ class Escucha:
             self.responder(mensaje_id, *self._ventas(int(valor)))
         elif tipo == "s" and valor in _SECCIONES:
             self.esperando = None
-            botones = boton_volver(_submenu_de(dato))
             if valor == "configurar":
-                botones = [[_boton(_ACCIONES["recoger"], "a:recoger")], *botones]
+                self.responder(mensaje_id, *self._configurar())
+                return
+            botones = boton_volver(_submenu_de(dato))
             self.responder(mensaje_id, self.seccion(valor), botones)
         elif tipo == "p" and valor in _PEDIR:
             self.esperando = valor
@@ -404,7 +427,8 @@ class Escucha:
     def pendiente(self, bd: BaseDatos) -> list[str]:
         """Lo que falta para que el bot pueda recomendar, en el orden de hacerlo."""
         liga = self.estado_liga(bd)
-        if liga is True:
+        # El backfill también deja la liga bien, pero no baja nada de ella.
+        if liga is True and bd.ultima_recogida_buena() is not None:
             return []
         if liga is False:
             return [
@@ -467,8 +491,6 @@ class Escucha:
         with self.abrir_bd() as bd:
             if cual == "estado":
                 return self._estado(bd)
-            if cual == "configurar":
-                return mensajes.configurar(self.pendiente(bd))
             if cual == "voy":
                 from core.tareas import texto_semanal
 
@@ -487,6 +509,15 @@ class Escucha:
         if cual == "clausulas":
             return mensajes.clausulas(r, self.config)
         return mensajes.once(r)
+
+    def _configurar(self) -> tuple[str, list[list[dict]]]:
+        """⚙️ Los primeros pasos: lo que falta y lo que conviene revisar, con un botón
+        para cada cosa."""
+        with self.abrir_bd() as bd:
+            pendiente = self.pendiente(bd)
+        recoger = [[_boton(_ACCIONES["recoger"], "a:recoger")]] if pendiente else []
+        botones = [*recoger, *_en_filas(_BOTONES_REVISAR), *boton_volver()]
+        return mensajes.configurar(pendiente), botones
 
     def _estado(self, bd: BaseDatos) -> str:
         from core.tareas import jornadas_conocidas
@@ -540,7 +571,17 @@ class Escucha:
     def _recoger_ahora(self) -> tuple[str, list[list[dict]]]:
         if self.recoger is None:
             return "Desde aquí no se puede recoger", []
-        return self.recoger(), []
+        with self.abrir_bd() as bd:
+            faltaba = bool(self.pendiente(bd))
+        texto = self.recoger()
+        if not faltaba:
+            return texto, []
+        with self.abrir_bd() as bd:
+            if self.pendiente(bd):  # no ha ido bien: el texto ya dice por qué
+                return texto, []
+        # La primera recogida: lo siguiente es revisar los ajustes.
+        texto += "\n\n" + mensajes.configurar([])
+        return texto, _en_filas(_BOTONES_REVISAR)
 
     def _ver_modelos(self) -> tuple[str, list[list[dict]]]:
         if self.proponer is None:

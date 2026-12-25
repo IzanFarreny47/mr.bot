@@ -325,13 +325,14 @@ def recoger_a_mano(e: Entorno, ruta_candado: Path) -> str:
             return f"⚠️ Mister no ha contestado bien ({type(ex).__name__}): prueba luego"
     if _cortada(e):
         return "⚠️ La recogida se ha cortado a medias: vuelve a pedirla en un rato"
-    pendientes = resumen.fichas_pendientes + resumen.estadisticas_pendientes
+    # Sin las estadísticas por partido: son opcionales (`backfill.estadisticas`).
+    pendientes = resumen.fichas_pendientes
     texto = (
         f"✅ Datos al día: {resumen.mercado} ofertas en el mercado, "
         f"{resumen.plantillas} plantillas y {resumen.fichas} fichas"
     )
     if pendientes:
-        texto += f"\n<i>Quedan {pendientes} lecturas de detalle para las siguientes</i>"
+        texto += f"\n<i>Quedan {pendientes} fichas para las siguientes recogidas</i>"
     return texto
 
 

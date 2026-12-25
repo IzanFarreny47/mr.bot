@@ -5,7 +5,7 @@ Pasos para trabajar en el proyecto desde un equipo nuevo (Windows o Linux, p. ej
 ## 1. Clonar
 
 ```sh
-git clone <url-del-repo>
+git clone https://github.com/IzanFarreny47/mr.bot.git mister_bot
 cd mister_bot
 ```
 

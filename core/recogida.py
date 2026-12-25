@@ -95,14 +95,21 @@ def recoger_valores(
 
 
 def backfill(
-    cliente, bd: BaseDatos, *, ahora: Callable[[], datetime] = _ahora
+    cliente,
+    bd: BaseDatos,
+    *,
+    con_estadisticas: bool = True,
+    ahora: Callable[[], datetime] = _ahora,
 ) -> ResumenBackfill:
+    """El histórico de los jugadores (fichas) y, si se pide, las estadísticas de cada
+    partido, que son casi todas las peticiones. No baja nada de la liga: eso es
+    `recoger`."""
     comprobar_liga(cliente, bd, ahora())
     catalogo = _guardar_catalogo(cliente, bd, ahora)
     pendientes = bd.fichas_pendientes(catalogo)
     descargados, _ = _descargar_fichas(cliente, bd, pendientes, ahora)
     _asegurar_jornadas(cliente, bd, ahora)
-    pares = bd.estadisticas_pendientes()
+    pares = bd.estadisticas_pendientes() if con_estadisticas else []
     estadisticas, _ = _descargar_estadisticas(cliente, bd, pares, ahora)
     return ResumenBackfill(
         descargados,

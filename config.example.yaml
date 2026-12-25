@@ -21,7 +21,11 @@ api:                           # ritmo con Mister (B, Fase 2)
 backfill:                      # descarga inicial del histórico (python main.py backfill)
   pausa_min_s: 2.0
   pausa_max_s: 4.0
-  max_peticiones: 4000         # ~535 fichas + ~3.100 estadísticas de la temporada; se reanuda si se corta
+  max_peticiones: 4000         # si se llega, se para: al volver a lanzarlo sigue donde iba
+  # Las estadísticas de SofaScore de cada partido: horas de descarga (unas 5.000 peticiones
+  # a mitad de temporada). Medido el 2026-12-24 con 5.358 casos: M1 y M2 aciertan igual sin
+  # ellas (error 1,84 y 2,12 puntos en los dos casos). Con false solo bajan las fichas (~30 min).
+  estadisticas: false
 
 recogida:                      # pasada diaria (python main.py recoger)
   # Con las ~26 peticiones fijas caben en `api.max_peticiones`. Las estadísticas no mejoran
@@ -108,6 +112,7 @@ features:                      # variables del motor (logic/features.py)
   dias_volatilidad: 14         # ventana de la volatilidad del valor
   min_partidos_media_posicion: 3
   suavizado_rival: 20          # partidos "ficticios" con la media de la posición
+  suavizado_local: 20          # lo mismo para la ventaja de jugar en casa (con pocas estadísticas, ninguna)
   estadisticas:                # de SofaScore, por 90 minutos
     [expectedGoals, expectedAssists, keyPass, bigChanceCreated, onTargetScoringAttempt,
      duelWon, totalTackle, interceptionWon, accuratePass, saves, goalsPrevented]

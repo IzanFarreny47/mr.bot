@@ -2116,8 +2116,11 @@ class BaseDatos:
         self, tipos: tuple[str, ...] | None = None
     ) -> datetime | None:
         """Cuándo acabó la última recogida que fue bien (leyó el feed entero), de uno de
-        esos `tipos` si se dicen."""
-        de_tipo = f"AND tipo IN ({', '.join('?' * len(tipos))})" if tipos else ""
+        esos `tipos` si se dicen. El `backfill` no cuenta: solo baja jugadores."""
+        if tipos:
+            de_tipo = f"AND tipo IN ({', '.join('?' * len(tipos))})"
+        else:
+            de_tipo = "AND tipo <> 'backfill'"
         f = self._con.execute(
             "SELECT MAX(fin) AS fin FROM ejecuciones "
             f"WHERE estado IN ('ok', 'incompleta') {de_tipo}",

@@ -1,7 +1,8 @@
 """Línea de órdenes del bot.
 
 - `setup`: asistente de configuración (claves, Telegram y reglas de la liga).
-- `backfill`: fichas y estadísticas por jornada (se reanuda si se corta).
+- `backfill`: lo primero tras `setup`: el histórico de los jugadores (se reanuda si se
+  corta) y, al acabar, una recogida de tu liga.
 - `recoger`: la pasada diaria de datos.
 - `recomendar`: motor sobre lo ya guardado (sin red); con --telegram manda el informe.
 - `vender <importe>`: plan de venta para llegar a un saldo.
@@ -46,7 +47,7 @@ from core.liga import Estado, LigaDistinta, cambiar_liga
 from core.liga import estado as estado_liga
 from core.notifier import ErrorTelegram, Notifier
 from core.paths import RAIZ, data_dir, ruta_bd
-from core.recogida import backfill, recoger
+from core.recogida import ResumenBackfill, backfill, recoger
 from core.scheduler import Tarea
 from core.tareas import (
     MENSAJE_TOKEN_CADUCADO,
@@ -76,11 +77,11 @@ from logic.rivals import ModeloRivales, construir_modelo
 from logic.tipos import Recomendacion
 
 MENSAJE_SIN_TOKEN = (
-    "Falta MISTER_REFRESH_TOKEN: copia la cookie refresh-token de Mister en .env"
+    "Falta MISTER_REFRESH_TOKEN, la cookie refresh-token de Mister: "
+    "`python main.py setup` explica cómo copiarla"
 )
 MENSAJE_SIN_TELEGRAM = (
-    "Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID en .env "
-    "(python scripts/configurar_telegram.py)"
+    "Falta TELEGRAM_BOT_TOKEN o TELEGRAM_CHAT_ID en .env: `python main.py setup`"
 )
 
 
@@ -90,6 +91,30 @@ def _crear_cliente(config: dict, token: str, comando: str) -> MisterClient:
         for clave in ("pausa_min_s", "pausa_max_s", "max_peticiones"):
             ajustes[clave] = config["backfill"][clave]
     return MisterClient(token, **ajustes)
+
+
+MENSAJE_OCUPADO = (
+    "El bot ya está recogiendo datos de la liga (sus tareas o el menú): no hace falta "
+    "repetirlo ahora"
+)
+_TEXTO_BAJAR = {
+    "backfill": "Bajando el histórico de los jugadores, despacio para no cargar a "
+    "Mister (la primera vez, una media hora). Si se corta, vuelve a lanzarlo: sigue "
+    "donde iba.",
+    "recoger": "Recogiendo los datos de tu liga (unos minutos)...",
+}
+
+
+def texto_backfill(r: ResumenBackfill) -> str:
+    texto = f"Histórico: {r.descargados} fichas bajadas"
+    if r.estadisticas:
+        texto += f" y {r.estadisticas} estadísticas de partidos"
+    if r.completo:
+        return texto + ". Completo."
+    return (
+        f"{texto}. Quedan {r.pendientes + r.estadisticas_pendientes}: vuelve a lanzar "
+        "`python main.py backfill` para seguir."
+    )
 
 
 def _de_tipo(resultado: ResultadoMotor, *tipos: str) -> list[Recomendacion]:
@@ -704,8 +729,10 @@ def _recomendar_telegram(config: dict, notifier: Notifier) -> int:
     return 0
 
 
-def _configurar_log() -> None:
-    """A la consola y a `DATA_DIR/logs/bot.log` (rotativo: 5 archivos de 1 MB). Los
+def _configurar_log(comando: str) -> None:
+    """A la consola y a `DATA_DIR/logs/bot.log` (rotativo: 5 archivos de 1 MB). El menú,
+    siempre en marcha, tiene el suyo (`menu.log`): Windows no deja renombrar un archivo
+    que otro proceso tiene abierto, y los demás no podrían rotar el de todos. Los
     secretos nunca llegan al log: ni el cliente de Mister ni el notifier los
     escriben. Si ya hay dónde escribir (p. ej. pytest), no se toca nada."""
     if logging.getLogger().handlers:
@@ -713,7 +740,10 @@ def _configurar_log() -> None:
     carpeta = data_dir() / "logs"
     carpeta.mkdir(exist_ok=True)
     archivo = RotatingFileHandler(
-        carpeta / "bot.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8"
+        carpeta / ("menu.log" if comando == "escuchar" else "bot.log"),
+        maxBytes=1_000_000,
+        backupCount=5,
+        encoding="utf-8",
     )
     logging.basicConfig(
         level=logging.INFO,
@@ -954,7 +984,7 @@ def main(argv: list[str] | None = None) -> int:
         return asistente()
 
     load_dotenv(RAIZ / ".env")  # DATA_DIR y, para las demás órdenes, el token
-    _configurar_log()
+    _configurar_log(args.comando)
     if args.telegram:
         if args.comando != "recomendar":
             parser.error("--telegram solo sirve con recomendar")
@@ -1015,17 +1045,40 @@ def main(argv: list[str] | None = None) -> int:
         except MisterError as e:
             print(f"{type(e).__name__}: {e}", file=sys.stderr)
             return 1
+    if args.comando == "backfill":
+        # Sin el candado de las tareas: puede durar horas y dejaría sin informe.
+        codigo = _bajar("backfill", cliente, config, notifier)
+        if codigo != 0:
+            return codigo
+        # El histórico no trae nada de la liga: sin esto no hay qué recomendar.
+        cliente = _crear_cliente(config, token, "recoger")
+    with candado(data_dir() / "tareas.lock") as mio:
+        if not mio:
+            print(MENSAJE_OCUPADO, file=sys.stderr)
+            return 1
+        return _bajar("recoger", cliente, config, notifier)
+
+
+def _bajar(
+    comando: str, cliente: MisterClient, config: dict, notifier: Notifier | None
+) -> int:
+    """`backfill` o `recoger`, con su fila en `ejecuciones` y su aviso si falla."""
+    print(_TEXTO_BAJAR[comando], flush=True)
     with BaseDatos(ruta_bd()) as bd:
-        ejecucion = bd.iniciar_ejecucion(args.comando, datetime.now(UTC))
+        ejecucion = bd.iniciar_ejecucion(comando, datetime.now(UTC))
         estado, error, codigo = "error", None, 1
         try:
-            if args.comando == "backfill":  # el primero tarda más de media hora
-                resumen = backfill(cliente, bd)
+            if comando == "backfill":
+                resumen = backfill(
+                    cliente, bd, con_estadisticas=config["backfill"]["estadisticas"]
+                )
                 estado = "ok" if resumen.completo else "incompleta"
+                texto = texto_backfill(resumen)
             else:
                 empezo = datetime.now(UTC)
                 resumen = recoger(cliente, bd, config)
                 estado = estado_recogida(resumen, datetime.now(UTC) - empezo)
+                texto = str(resumen)
             codigo = 0
         except TokenCaducado:
             error, codigo = MENSAJE_TOKEN_CADUCADO, 2
@@ -1049,12 +1102,12 @@ def main(argv: list[str] | None = None) -> int:
                 ejecucion, datetime.now(UTC), estado, cliente.peticiones, error
             )
             if codigo != 3:
-                _avisar_error(notifier, bd, args.comando, error)
+                _avisar_error(notifier, bd, comando, error)
             if codigo == 0:
                 _avisar_error(notifier, bd, ORDEN_LIGA, None)
             avisar_epoca(notifier, bd, datetime.now(UTC), config)
         if codigo == 0:
-            print(resumen)
+            print(texto)
         else:
             print(error, file=sys.stderr)
         return codigo

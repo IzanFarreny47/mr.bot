@@ -256,12 +256,30 @@ def test_solo_contesta_a_su_chat():
 
 
 def test_lo_de_cuando_estaba_parado_se_descarta():
-    viejo = {**_mensaje("/menu"), "update_id": 7}
+    hace_rato = AHORA - timedelta(hours=1)
+    viejo = {**_mensaje("/menu", cuando=hace_rato), "update_id": 7}
     telegram = TelegramFalso([{**_mensaje("/ayuda"), "update_id": 8}], [viejo])
     e, _ = _escucha(telegram)
     vueltas = iter([False, True])
     e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
     assert len(telegram.salida) == 1 and "MENÚ" not in telegram.textos()[0]
+
+
+def test_un_start_escrito_mientras_arrancaba_si_se_contesta():
+    class Telegram(TelegramFalso):
+        def actualizaciones(self, desde, espera):
+            if espera:
+                self.desde = desde
+            return super().actualizaciones(desde, espera)
+
+    boton = {**_boton("v:reinicio:si"), "update_id": 6}
+    start = {**_mensaje("/start"), "update_id": 7}
+    telegram = Telegram([start], [boton, start])
+    e, _ = _escucha(telegram)
+    vueltas = iter([False, True])
+    e.bucle(parar=lambda: next(vueltas), dormir=lambda s: None)
+    assert telegram.desde == 7  # el botón de antes no se obedece; el /start, sí
+    assert len(telegram.salida) == 1 and "CONFIGURACIÓN" in telegram.textos()[0]
 
 
 def test_si_falla_quitar_el_relojito_el_boton_funciona_igual():
@@ -663,3 +681,46 @@ def test_el_informe_del_menu_tampoco_repite_lo_callado(monkeypatch):
     e, _ = _escucha(bd=bd)
     e.atender(_boton("s:informe"))
     assert visto == {"repetidas": set(), "calladas": {(7, "vender")}}
+
+
+def test_tras_el_backfill_sigue_faltando_la_primera_recogida():
+    bd = BdFalsa()
+    bd.ultima_recogida_buena = lambda: None  # la liga está bien, pero no hay datos
+    e, _ = _escucha(bd=bd)
+    assert e.bloqueado("s:once")
+    e.atender(_boton("s:configurar"))
+    assert "primera recogida" in e.notifier.textos()[-1]
+
+
+def test_start_guia_los_primeros_pasos():
+    bd = BdFalsa()
+    bd.ultima_recogida_buena = lambda: None
+    hecha = []
+
+    def recoger():
+        hecha.append(1)
+        bd.ultima_recogida_buena = lambda: AHORA
+        return "✅ Datos al día"
+
+    e = _escucha_directa(bd=bd, recoger=recoger)
+    e.atender(_mensaje("/start"))
+    revisar = {"n:reglas", "n:juego", "n:avisos"}
+    assert "Falta" in e.notifier.textos()[-1]
+    assert {"a:recoger", *revisar} <= set(_datos(e))
+    # La primera recogida enseña lo siguiente; las demás, no.
+    e.atender(_boton("a:recoger"))
+    assert hecha and revisar <= set(_datos(e))
+    assert "Datos al día" in e.notifier.textos()[-1]
+    assert "Reglas" in e.notifier.textos()[-1]
+    e.atender(_boton("a:recoger"))
+    assert not revisar & set(_datos(e))
+    e.atender(_mensaje("/start"))  # ya listo: sin pedir otra recogida
+    assert "a:recoger" not in _datos(e) and revisar <= set(_datos(e))
+
+
+def test_si_la_primera_recogida_falla_no_dice_que_esta_listo():
+    bd = BdFalsa()
+    bd.ultima_recogida_buena = lambda: None
+    e = _escucha_directa(bd=bd, recoger=lambda: "⚠️ Mister no ha contestado bien")
+    e.atender(_boton("a:recoger"))
+    assert e.notifier.textos()[-1] == "⚠️ Mister no ha contestado bien"

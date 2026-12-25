@@ -222,3 +222,14 @@ def test_fin_ciclo_acepta_una_jornada_o_ninguna():
     assert a_jornada_o_ninguna("-") is None
     with pytest.raises(ValueError):
         a_jornada_o_ninguna("0")
+
+
+def test_explica_como_conseguir_los_tokens_y_que_viene_despues(raiz):
+    consola = Consola()
+    assert ejecutar(raiz, consola) == 0
+    texto = "\n".join(consola.lineas)
+    for clave in ("refresh-token", "F12", "@BotFather", "/newbot"):
+        assert clave in texto
+    siguiente = texto.split("Siguientes pasos")[1]
+    for orden in ("backfill", "servicio", "escuchar", "/start"):
+        assert orden in siguiente

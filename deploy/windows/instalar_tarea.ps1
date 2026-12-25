@@ -1,5 +1,5 @@
-# Registra una tarea programada de Windows que ejecuta `python main.py pendientes`
-# cada 15 minutos. Uso (PowerShell, no hace falta ser administrador):
+# Registra dos tareas programadas de Windows: la que ejecuta `python main.py pendientes`
+# cada 15 minutos y la que deja en marcha el menu de Telegram (`escuchar`). Uso (PowerShell, no hace falta ser administrador):
 #   .\deploy\windows\instalar_tarea.ps1
 #   .\deploy\windows\instalar_tarea.ps1 -Proyecto "D:\mister_bot"
 param(
@@ -33,6 +33,21 @@ $ajustes = New-ScheduledTaskSettingsSet `
 Register-ScheduledTask -TaskName $Nombre -Action $accion -Trigger $disparador `
     -Settings $ajustes -Description "Mister Bot: ejecuta las tareas pendientes" -Force | Out-Null
 Write-Host "Tarea '$Nombre' registrada: ejecuta 'pendientes' cada 15 minutos."
+
+# El menu de Telegram: un proceso que no termina. Se lanza cada 15 minutos y, si ya esta
+# en marcha, no pasa nada (IgnoreNew): asi arranca con el equipo y vuelve si se cae, sin
+# necesitar permisos de administrador (el disparador "al iniciar sesion" puede pedirlos).
+$accionMenu = New-ScheduledTaskAction -Execute $python -Argument "main.py escuchar" `
+    -WorkingDirectory $Proyecto
+$ajustesMenu = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName "$Nombre-menu" -Action $accionMenu -Trigger $disparador `
+    -Settings $ajustesMenu -Description "Mister Bot: menu de Telegram" -Force | Out-Null
+Start-ScheduledTask -TaskName "$Nombre-menu"
+Write-Host "Tarea '$Nombre-menu' en marcha: escribe /start a tu bot en Telegram."
 
 # --- Alternativa: un proceso permanente (`servicio`) que arranca al iniciar sesión ---
 # Úsala en lugar de lo anterior (no instales las dos cosas a la vez).

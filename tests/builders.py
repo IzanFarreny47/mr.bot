@@ -50,6 +50,7 @@ CONFIG = {
         "dias_volatilidad": 3,
         "min_partidos_media_posicion": 3,
         "suavizado_rival": 20,
+        "suavizado_local": 0,
         "estadisticas": ["keyPass", "saves"],
     },
     "disponibilidad": {"minutos_titular": 82, "minutos_suplente": 22},

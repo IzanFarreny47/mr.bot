@@ -1,5 +1,6 @@
 import sqlite3
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
@@ -451,3 +452,77 @@ def test_recomendar_por_telegram_si_el_motor_falla_avisa_del_error(
     ((texto, urgente),) = notifier.enviados
     assert texto.startswith("⚠️ <b>Error del bot</b> en <code>recomendar</code>")
     assert urgente
+
+
+# --- backfill y recoger ---------------------------------------------------------------
+
+
+@pytest.fixture
+def bajadas(monkeypatch, tmp_path):
+    """Las órdenes que bajan datos, sin Mister: devuelve lo que se ha llamado."""
+    llamadas = []
+    config = {**CONFIG_TELEGRAM, "backfill": {"estadisticas": False}}
+    monkeypatch.setattr(main, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MISTER_REFRESH_TOKEN", "x")
+    monkeypatch.setattr(main, "cargar_config", lambda: config)
+    monkeypatch.setattr(main.Notifier, "desde_entorno", lambda config: None)
+    monkeypatch.setattr(main, "avisar_epoca", lambda *a: None)
+    monkeypatch.setattr(
+        main, "_crear_cliente", lambda c, t, orden: SimpleNamespace(peticiones=1)
+    )
+
+    def backfill(cliente, bd, *, con_estadisticas):
+        llamadas.append(("backfill", con_estadisticas))
+        return main.ResumenBackfill(548, 0)
+
+    def recoger(cliente, bd, config):
+        llamadas.append("recoger")
+        return SimpleNamespace(completo=True)
+
+    monkeypatch.setattr(main, "backfill", backfill)
+    monkeypatch.setattr(main, "recoger", recoger)
+    return llamadas
+
+
+def test_backfill_acaba_recogiendo_la_liga(bajadas, tmp_path, capsys):
+    assert main.main(["backfill"]) == 0
+    assert bajadas == [("backfill", False), "recoger"]
+    assert "548 fichas bajadas. Completo." in capsys.readouterr().out
+    with main.BaseDatos(tmp_path / "mister.db") as bd:
+        assert bd.ultima_recogida_buena() is not None
+
+
+def test_si_el_backfill_falla_no_sigue(bajadas, monkeypatch, capsys):
+    def falla(*a, **k):
+        raise main.TokenCaducado("x")
+
+    monkeypatch.setattr(main, "backfill", falla)
+    assert main.main(["backfill"]) == 2
+    assert bajadas == [] and "sesión de Mister" in capsys.readouterr().err
+
+
+def test_no_baja_datos_a_la_vez_que_las_tareas(bajadas, tmp_path, capsys):
+    with main.candado(tmp_path / "tareas.lock") as mio:
+        assert mio and main.main(["recoger"]) == 1
+    assert bajadas == [] and "ya está recogiendo" in capsys.readouterr().err
+
+
+def test_un_backfill_a_medias_dice_como_seguir():
+    texto = main.texto_backfill(main.ResumenBackfill(300, 248))
+    assert "Quedan 248" in texto and "backfill" in texto
+
+
+def test_el_menu_tiene_su_propio_log(monkeypatch, tmp_path):
+    import logging
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    raiz = logging.getLogger()
+    for comando, nombre in (("escuchar", "menu.log"), ("pendientes", "bot.log")):
+        with monkeypatch.context() as m:
+            m.setattr(raiz, "handlers", [])
+            m.setattr(raiz, "level", raiz.level)
+            main._configurar_log(comando)
+            (_, archivo) = raiz.handlers
+            archivo.close()
+            assert archivo.baseFilename.endswith(nombre)

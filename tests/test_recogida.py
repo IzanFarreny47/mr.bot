@@ -256,6 +256,13 @@ def test_backfill_baja_las_estadisticas_pendientes(bd):
     assert not bd.faltan_jornadas()
 
 
+def test_backfill_sin_estadisticas_solo_baja_fichas(bd):
+    cliente = ClienteFalso()
+    resumen = backfill(cliente, bd, con_estadisticas=False, ahora=lambda: AHORA)
+    assert cliente.fichas_pedidas and cliente.estadisticas_pedidas == []
+    assert resumen.completo and resumen.descargados > 0
+
+
 def test_backfill_de_estadisticas_se_corta_y_se_reanuda_sin_repetir(bd):
     primero = ClienteFalso()
     primero.estadisticas_maximas = 2
