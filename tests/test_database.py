@@ -1275,3 +1275,13 @@ def test_liga_bien_segun_recogidas(bd):
     i = bd.iniciar_ejecucion("vigilar", T1 + timedelta(hours=1))
     bd.terminar_ejecucion(i, T1 + timedelta(hours=1), "ok", 5, None)
     assert bd.liga_bien_segun_recogidas() is True
+
+
+def test_el_backfill_no_cuenta_como_recogida(bd):
+    """Solo baja jugadores: con él, el menú decía "todo listo" sin datos de la liga."""
+    hora = datetime(2026, 12, 25, 10, tzinfo=UTC)
+    bd.terminar_ejecucion(bd.iniciar_ejecucion("backfill", hora), hora, "ok", 1)
+    assert bd.ultima_recogida_buena() is None
+    assert bd.liga_bien_segun_recogidas() is True  # la liga sí la ha comprobado
+    bd.terminar_ejecucion(bd.iniciar_ejecucion("recoger", hora), hora, "ok", 1)
+    assert bd.ultima_recogida_buena() == hora

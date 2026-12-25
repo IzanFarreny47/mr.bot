@@ -798,11 +798,24 @@ def submenu(titulo: str, explicacion: str) -> str:
 
 
 def configurar(pendiente: list[str]) -> str:
-    """⚙️ Lo que falta para que el bot esté listo, en orden."""
-    if not pendiente:
-        return "⚙️ <b>CONFIGURACIÓN</b>\n✅ Todo listo: ya puedes usar el menú entero"
-    filas = [f"▫️ {texto}" for texto in pendiente]
-    return "\n".join(["⚙️ <b>CONFIGURACIÓN</b>", "Falta:", *filas])
+    """⚙️ Los primeros pasos: lo que falta para que el bot esté listo y lo que conviene
+    revisar (las reglas de serie son las de una liga concreta)."""
+    lineas = ["⚙️ <b>CONFIGURACIÓN</b>"]
+    if pendiente:
+        lineas += ["Falta:", *(f"▫️ {texto}" for texto in pendiente), ""]
+    else:
+        lineas += ["✅ Ya tengo los datos de tu liga: puedes usar el menú entero", ""]
+    lineas += [
+        "Revisa, porque los cálculos dependen de ello:",
+        "📜 <b>Reglas</b>: que sean las de tu liga (dinero por punto, capitán, "
+        "cláusulas, horas del mercado…)",
+        "🎮 <b>Cómo juega</b>: tu estilo y el dinero que no quieres gastar",
+        "🔔 <b>Avisos</b>: a qué hora quieres el informe y cuándo no hacer ruido",
+        "",
+        "<i>Después no hay que hacer nada: el informe llega solo cada día. Con /menu "
+        "preguntas cuando quieras.</i>",
+    ]
+    return "\n".join(lineas)
 
 
 def _con_porques(

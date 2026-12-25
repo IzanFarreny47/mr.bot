@@ -307,6 +307,11 @@ def test_factor_local_por_posicion():
     ]
     assert factor_local(est, jugadores) == pytest.approx({"DEL": 8 / 6, "POR": 1.0})
     assert factor_local([], jugadores) == {}
+    # Con un puñado de partidos, casi nada; con muchos, lo que digan.
+    assert factor_local(est, jugadores, 100)["DEL"] == pytest.approx(1, abs=0.01)
+    assert factor_local(est * 1000, jugadores, 100)["DEL"] == pytest.approx(
+        8 / 6, abs=0.02
+    )
 
 
 def test_fuerza_y_factor_local_en_la_mini_liga(f):

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- El menú de Telegram (/menu y botones), siempre en marcha. Va junto a
+     com.misterbot.pendientes.plist: este solo contesta, no hace las tareas.
+     Instalación (cambia /Users/usuario/mister_bot por tu ruta):
+       cp com.misterbot.escucha.plist ~/Library/LaunchAgents/
+       launchctl load ~/Library/LaunchAgents/com.misterbot.escucha.plist
+     Desinstalación:
+       launchctl unload ~/Library/LaunchAgents/com.misterbot.escucha.plist -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.misterbot.escucha</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/usuario/mister_bot/.venv/bin/python</string>
+        <string>main.py</string>
+        <string>escuchar</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/usuario/mister_bot</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <!-- Si se cierra, launchd lo vuelve a arrancar (como mucho cada 30 s). -->
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+</dict>
+</plist>

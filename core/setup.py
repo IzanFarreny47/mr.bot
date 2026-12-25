@@ -27,6 +27,20 @@ CABECERA_CONFIG = (
     "# Solo contiene lo que difiere de config.example.yaml "
     "(generado por `python main.py setup`).\n"
 )
+COMO_COPIAR_LA_COOKIE = (
+    "  El bot entra en Mister con tu sesión, sin tu contraseña. Para copiarla:",
+    "    a) En el ordenador, abre https://mister.mundodeportivo.com en Chrome o Edge",
+    "       con tu sesión iniciada y en la liga que quieras vigilar.",
+    "    b) Pulsa F12 → pestaña Application (Aplicación) → Cookies → la web de Mister.",
+    "       En Firefox: F12 → Almacenamiento → Cookies.",
+    "    c) Copia el valor de `refresh-token` (empieza por ey) y pégalo aquí.",
+    "  Vale como tu contraseña: no la compartas. Si cierras sesión en la web deja de",
+    "  valer y hay que copiarla otra vez.",
+)
+COMO_CREAR_EL_BOT = (
+    "  En Telegram, escribe a @BotFather, manda /newbot y sigue los pasos: al final te",
+    "  da un token (123456:ABC...). Lo que pegues aquí no se ve en pantalla.",
+)
 API_TELEGRAM = "https://api.telegram.org/bot{token}/getUpdates"
 
 
@@ -193,6 +207,8 @@ def _paso_mister(entrada, secreto, salida, env, config, probar_mister):
     salida("\n1. Sesión de Mister")
     guardado = env.get("MISTER_REFRESH_TOKEN", "")
     marca = "ya guardado, Enter para mantenerlo" if guardado else "sin guardar"
+    for linea in COMO_COPIAR_LA_COOKIE:
+        salida(linea)
     token = secreto(f"Cookie refresh-token de Mister [{marca}]: ").strip()
     token = token or guardado
     if not token:
@@ -215,7 +231,9 @@ def _paso_mister(entrada, secreto, salida, env, config, probar_mister):
 
 
 def _paso_telegram(entrada, secreto, salida, env, chat_telegram):
-    salida("\n2. Telegram (opcional)")
+    salida("\n2. Telegram")
+    for linea in COMO_CREAR_EL_BOT:
+        salida(linea)
     guardado = env.get("TELEGRAM_BOT_TOKEN", "")
     marca = "ya guardado, Enter para mantenerlo" if guardado else "Enter para saltar"
     while True:
@@ -306,6 +324,7 @@ PREGUNTAS_LIGA = (
 
 def _paso_reglas(entrada, salida, config, activos):
     salida("\n3. Reglas de la liga (Enter conserva el valor entre corchetes)")
+    salida("  También se cambian después desde Telegram: /menu → Ajustes → Reglas.")
     liga = config["liga"]
     liga["managers"] = _preguntar(
         entrada,
@@ -404,6 +423,10 @@ def asistente(
     salida(f"  Telegram: {'configurado' if token_tg and chat_id else 'sin configurar'}")
     salida(f"  Cambios respecto a config.example.yaml: {len(propias)} secciones")
     salida("\nSiguientes pasos:")
-    salida("  1. python main.py backfill   (descarga el histórico; tarda un rato)")
-    salida("  2. python main.py servicio   (o programa `pendientes`: ver deploy/)")
+    salida(
+        "  1. python main.py backfill   (el histórico y los datos de tu liga; ~30 min)"
+    )
+    salida("  2. Déjalo funcionando solo: deploy/README.md. Para probarlo ya, en dos")
+    salida("     terminales: python main.py servicio  y  python main.py escuchar")
+    salida("  3. Escribe /start a tu bot en Telegram: ahí se ajusta el resto")
     return 0

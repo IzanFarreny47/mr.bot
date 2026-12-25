@@ -477,8 +477,12 @@ def fuerza_rivales(
     return factores
 
 
-def factor_local(estadisticas: list[dict], jugadores: list[dict]) -> dict[str, float]:
-    """Por posición: media por partido en casa / media global. 1,0 sin datos."""
+def factor_local(
+    estadisticas: list[dict], jugadores: list[dict], suavizado: float = 0
+) -> dict[str, float]:
+    """Por posición: media por partido en casa / media global. 1,0 sin datos.
+    `suavizado`: partidos en casa "ficticios" con la media; quien no baja las
+    estadísticas tiene un puñado, y con dos delanteros el factor salía 1,7."""
     posicion = {j["jugador_id"]: j["posicion"] for j in jugadores}
     todos: dict[str, list[float]] = defaultdict(list)
     en_casa: dict[str, list[float]] = defaultdict(list)
@@ -492,9 +496,12 @@ def factor_local(estadisticas: list[dict], jugadores: list[dict]) -> dict[str, f
     factores = {}
     for pos, pts in todos.items():
         media = statistics.fmean(pts)
-        factores[pos] = (
-            statistics.fmean(en_casa[pos]) / media if en_casa[pos] and media else 1.0
-        )
+        casa = en_casa[pos]
+        if not casa or not media:
+            factores[pos] = 1.0
+            continue
+        suavizada = (sum(casa) + suavizado * media) / (len(casa) + suavizado)
+        factores[pos] = suavizada / media
     return factores
 
 
@@ -876,7 +883,9 @@ def calcular_features(
         fuerza_rival=fuerza_rivales(
             puntos, datos.jugadores, medias, cfg["suavizado_rival"]
         ),
-        factor_local=factor_local(estadisticas, datos.jugadores),
+        factor_local=factor_local(
+            estadisticas, datos.jugadores, cfg["suavizado_local"]
+        ),
         fecha_datos_externos=max(fechas_externas, default=None),
         proxima_numero=proxima["numero"] if proxima is not None else None,
         jornada_en_curso=en_curso,
