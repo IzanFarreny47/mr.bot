@@ -1,4 +1,4 @@
-"""Cliente de solo lectura de Mister Fantasy (ver docs/endpoints.md).
+"""Cliente de solo lectura de Mister Fantasy.
 
 Única pieza que habla con Mister. Traduce sus respuestas (JSON o HTML) a los
 modelos de `core/models.py`. Nunca implementa endpoints de escritura.

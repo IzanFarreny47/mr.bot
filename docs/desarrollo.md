@@ -2,15 +2,12 @@
 
 Pasos para trabajar en el proyecto desde un equipo nuevo (Windows o Linux, p. ej. Arch).
 
-## 1. Clonar y activar los hooks de git
+## 1. Clonar
 
 ```sh
 git clone <url-del-repo>
 cd mister_bot
-git config core.hooksPath .githooks
 ```
-
-Git no activa los hooks de un repo por sí solo (por seguridad), así que este paso hay que hacerlo en cada clon. Los hooks de `.githooks/` mantienen actualizado el índice de graphify tras cada commit, merge o checkout.
 
 ## 2. Entorno virtual de Python (≥ 3.11)
 
@@ -43,21 +40,11 @@ ruff format --check .
 pytest
 ```
 
-## 3. graphify (opcional)
-
-Índice del código para Claude Code. Necesita Node.js:
-
-```sh
-npm install -g graphify-ts
-```
-
-Si no está instalado, los hooks no hacen nada y no dan error.
-
-## 4. Secretos y configuración
+## 3. Secretos y configuración
 
 Copiar `.env.example` a `.env` y rellenarlo. `.env` no se sube nunca al repo.
 
-## 5. Ramas
+## 4. Ramas
 
 `main` está siempre estable y solo recibe fases terminadas. Cada fase se trabaja en su propia rama:
 

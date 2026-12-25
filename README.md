@@ -46,4 +46,8 @@ compartas, porque el token de Mister da acceso a tu cuenta.
 ## Desarrollo
 
 `pip install -e ".[dev]"`, `ruff check .` y `pytest` (sin red). Más en
-[`docs/desarrollo.md`](docs/desarrollo.md) y [`docs/endpoints.md`](docs/endpoints.md).
+[`docs/desarrollo.md`](docs/desarrollo.md).
+
+## Licencia
+
+[MIT](LICENSE).
