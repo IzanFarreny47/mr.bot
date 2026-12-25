@@ -1,0 +1,26 @@
+{
+ "status": "ok",
+ "data": {
+  "id_player": 53098,
+  "id_gameweek": 4051,
+  "id_match": 38026,
+  "id": 53098,
+  "name": "Leo Delmas",
+  "id_team": 20,
+  "position": 3,
+  "type": "regular",
+  "match_team_id": 20,
+  "id_home": 19,
+  "id_away": 20,
+  "goals_home": 1,
+  "goals_away": 2,
+  "status": "played",
+  "stats": "{\"expectedGoals\": 0.2103, \"goals\": 0, \"keyPass\": 1, \"minutesPlayed\": 25, \"rating\": 7, \"saves\": 0}",
+  "points": 5,
+  "mainProvider": {
+   "rating": 7,
+   "points": 5
+  },
+  "value": 13156000
+ }
+}

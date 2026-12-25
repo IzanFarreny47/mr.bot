@@ -1,0 +1,8 @@
+{
+ "status": "ok",
+ "data": {
+  "current": 3000000,
+  "future": 3000000,
+  "maxDebt": 25000000
+ }
+}

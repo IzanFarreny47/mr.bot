@@ -1048,13 +1048,13 @@ def _estado(id_externo: str, estado: str = "lesion", **extra) -> EstadoExterno:
 
 
 def test_guardar_estados_externos_idempotente_y_rehace_el_dia(bd):
-    kounde = _estado("jules-kounde", "disponible", probabilidad=0.6, vuelta="octubre")
-    bd.guardar_estados_externos([kounde, _estado("pedri")], T0)
-    bd.guardar_estados_externos([kounde, _estado("pedri")], T0)
+    galdane = _estado("nil-galdane", "disponible", probabilidad=0.6, vuelta="octubre")
+    bd.guardar_estados_externos([galdane, _estado("pedri")], T0)
+    bd.guardar_estados_externos([galdane, _estado("pedri")], T0)
     assert contar(bd, "estado_jugador") == 2
 
     fila = bd._con.execute(
-        "SELECT * FROM estado_jugador WHERE id_externo = 'jules-kounde'"
+        "SELECT * FROM estado_jugador WHERE id_externo = 'nil-galdane'"
     ).fetchone()
     assert (fila["fecha"], fila["estado"], fila["probabilidad"]) == (
         "2026-10-27",
@@ -1065,12 +1065,12 @@ def test_guardar_estados_externos_idempotente_y_rehace_el_dia(bd):
     assert fila["leido_en"] == "2026-10-27T05:10:00+00:00"
 
     # Pedri se recupera y ya no sale en la lista del mismo día: su fila desaparece.
-    bd.guardar_estados_externos([kounde], T1)
+    bd.guardar_estados_externos([galdane], T1)
     ids = [f[0] for f in bd._con.execute("SELECT id_externo FROM estado_jugador")]
-    assert ids == ["jules-kounde"]
+    assert ids == ["nil-galdane"]
 
     # Otro día: el histórico se conserva.
-    bd.guardar_estados_externos([kounde], T1 + timedelta(days=1))
+    bd.guardar_estados_externos([galdane], T1 + timedelta(days=1))
     assert contar(bd, "estado_jugador") == 2
 
 

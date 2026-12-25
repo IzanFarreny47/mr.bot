@@ -1,0 +1,135 @@
+{
+ "status": "ok",
+ "data": {
+  "player": {
+   "id": 59415,
+   "name": "Bruno Redal",
+   "position": 3,
+   "points": 59,
+   "avg": 6.6,
+   "status": "injury",
+   "injury": {
+    "category": "injury",
+    "description": "Rotura fibrilar"
+   },
+   "value": 14661000,
+   "previousValue": 14800000,
+   "team": {
+    "id": 3,
+    "name": "Barcelona"
+   },
+   "owner": {
+    "id": null,
+    "id_community": null,
+    "name": null
+   },
+   "transfer": {
+    "date": false,
+    "price": null
+   },
+   "clause": {
+    "floor": 14661000,
+    "multiplier": 1.5,
+    "default": 0,
+    "shield": 0,
+    "value": 21991500
+   },
+   "bid": {
+    "barter": [],
+    "type": null,
+    "days": null
+   },
+   "loan": []
+  },
+  "id": 59415,
+  "points": [
+   {
+    "id": 4050,
+    "number": 9,
+    "startDate": "2026-10-16 21:00:00",
+    "endDate": "2026-10-19 21:00:00",
+    "points": {
+     "points": 14
+    },
+    "events": [
+     "sub_in",
+     "goal"
+    ],
+    "injury": null,
+    "teamPlayed": true,
+    "rivalId": 4
+   },
+   {
+    "id": 4051,
+    "number": 10,
+    "startDate": "2026-10-23 21:00:00",
+    "endDate": "2026-10-26 21:00:00",
+    "points": {
+     "points": null
+    },
+    "events": null,
+    "injury": {
+     "id": 310386,
+     "id_player": 59415,
+     "category": "injury",
+     "description": "Rotura fibrilar",
+     "status": "Lesionado"
+    },
+    "teamPlayed": true,
+    "rivalId": 15
+   },
+   {
+    "id": 4052,
+    "number": 11,
+    "startDate": "2026-10-30 21:00:00",
+    "endDate": "2026-11-02 21:00:00",
+    "points": {
+     "points": null
+    },
+    "events": null,
+    "injury": null,
+    "teamPlayed": false,
+    "rivalId": 48
+   }
+  ],
+  "values_chart": {
+   "points": [
+    {
+     "value": 15107000,
+     "date": "22 oct 2026"
+    },
+    {
+     "value": 15024000,
+     "date": "23 oct 2026"
+    },
+    {
+     "value": 14940000,
+     "date": "24 oct 2026"
+    },
+    {
+     "value": 14800000,
+     "date": "25 oct 2026"
+    },
+    {
+     "value": 14661000,
+     "date": "26 oct 2026"
+    }
+   ]
+  },
+  "next_match": {
+   "59415": {
+    "id": 59415,
+    "id_team": 3,
+    "id_match": 38030,
+    "id_gameweek": 4052,
+    "id_home": 3,
+    "id_away": 48,
+    "date": {
+     "ts": 1793476800,
+     "text": "sáb 21:00"
+    },
+    "status": "fixture"
+   }
+  }
+ }
+}

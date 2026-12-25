@@ -1,0 +1,61 @@
+{
+ "status": "ok",
+ "data": {
+  "count": {
+   "total": 1,
+   "pending": 1
+  },
+  "offers": {
+   "48657": {
+    "id": 48657,
+    "name": "Enzo Planell",
+    "position": 4,
+    "id_team": 3,
+    "points": 120,
+    "avg": 13.3,
+    "status": null,
+    "value": 21318000,
+    "prev_value": 21279000,
+    "owner": 900001,
+    "price": 21318000,
+    "id_market": 700020,
+    "public": 0,
+    "id_bid": 700021,
+    "bid": 21318000,
+    "id_uc": 900006,
+    "date": "hace 2 horas",
+    "bid_status": "pending",
+    "type": "normal",
+    "days": null,
+    "expiration_date": null,
+    "barter": [],
+    "offers": [
+     {
+      "id": 48657,
+      "name": "Enzo Planell",
+      "position": 4,
+      "id_team": 3,
+      "points": 120,
+      "avg": 13.3,
+      "status": null,
+      "value": 21318000,
+      "prev_value": 21279000,
+      "owner": 900001,
+      "price": 21318000,
+      "id_market": 700020,
+      "public": 0,
+      "id_bid": 700021,
+      "bid": 21318000,
+      "id_uc": 900006,
+      "date": "hace 2 horas",
+      "bid_status": "pending",
+      "type": "normal",
+      "days": null,
+      "expiration_date": null,
+      "barter": []
+     }
+    ]
+   }
+  }
+ }
+}

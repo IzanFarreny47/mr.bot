@@ -1,0 +1,53 @@
+{
+ "status": "ok",
+ "data": {
+  "id": false,
+  "players": [
+   {
+    "id": 1385821,
+    "name": "Joel Quirós",
+    "position": 2,
+    "id_team": 2,
+    "points": 50,
+    "avg": 8.3,
+    "status": "injury",
+    "value": 11994000,
+    "prev_value": 11979000,
+    "id_uc": null,
+    "clause": 11994000,
+    "shield": 0,
+    "id_market": null
+   },
+   {
+    "id": 48203,
+    "name": "Marcel Ollé",
+    "position": 3,
+    "id_team": 9,
+    "points": 50,
+    "avg": 5.6,
+    "status": null,
+    "value": 8112000,
+    "prev_value": 8123000,
+    "id_uc": null,
+    "clause": 8112000,
+    "shield": 0,
+    "id_market": null
+   },
+   {
+    "id": 11697,
+    "name": "Dario Rovirosa",
+    "position": 4,
+    "id_team": 48,
+    "points": 50,
+    "avg": 5.6,
+    "status": null,
+    "value": 10344000,
+    "prev_value": 10398000,
+    "id_uc": null,
+    "clause": 10344000,
+    "shield": 0,
+    "id_market": null
+   }
+  ]
+ }
+}

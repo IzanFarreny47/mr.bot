@@ -54,7 +54,7 @@ def test_mercado_se_parsea_con_dos_ofertas():
 
     primera, segunda = ofertas
     assert primera.jugador_id == 67870
-    assert primera.nombre == "A. Boayar"
+    assert primera.nombre == "B. Aldabe"
     assert primera.posicion == "DEL"
     assert primera.precio_salida == 210000
     assert primera.valor == 210000

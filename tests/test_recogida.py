@@ -435,16 +435,16 @@ def _estado(id_externo: str, nombre: str, equipo: str) -> EstadoExterno:
 
 
 ESTADOS = [
-    _estado("cristian-romero", "Cristian Romero", "atletico"),  # equipo: solo manual
-    _estado("ramon-terrats", "Ramon Terrats", "villarreal"),  # acento distinto
+    _estado("joel-quiros", "Joel Quirós", "atletico"),  # equipo: solo manual
+    _estado("marcel-olle", "Ramon Ollé", "villarreal"),  # acento distinto
     _estado("desconocido-x", "Desconocido X", "villarreal"),  # no está en Mister
     _estado("pepe", "Pepe", "mallorca"),  # equipo que no existe en Mister
     _estado("boyesito", "Boyesito", "alaves"),  # apodo: solo por el manual
 ]
 ALINEACIONES = [
-    AlineacionExterna(FF, "1-villarreal-atletico", "ramon-terrats", "villarreal",
+    AlineacionExterna(FF, "1-villarreal-atletico", "marcel-olle", "villarreal",
                       "titular", 0.9),
-    AlineacionExterna(FF, "1-villarreal-atletico", "cristian-romero", "atletico",
+    AlineacionExterna(FF, "1-villarreal-atletico", "joel-quiros", "atletico",
                       "suplente", 0.3),
 ]  # fmt: skip
 
@@ -495,10 +495,10 @@ def test_recoger_con_futbolfantasy_guarda_estados_alineaciones_y_mapeos(
 
     # Equipos: "atletico" por el manual, "villarreal" y "alaves" por nombre.
     assert bd.mapeo_equipos(FF) == {"atletico": 2, "villarreal": 9, "alaves": 48}
-    # Jugadores: Romero (equipo manual), Terrats (acento) y Boyé (apodo manual).
+    # Jugadores: Ordaz (equipo manual), Ollé (acento) y Boyé (apodo manual).
     assert bd.mapeo_jugadores(FF) == {
-        "cristian-romero": 1385821,
-        "ramon-terrats": 48203,
+        "joel-quiros": 1385821,
+        "marcel-olle": 48203,
         "boyesito": 11697,
     }
     # Sin emparejar: el equipo "mallorca" y el jugador "desconocido-x".
@@ -517,12 +517,12 @@ def test_recoger_con_futbolfantasy_es_idempotente_y_respeta_lo_guardado(
         futbolfantasy, "obtener_alineaciones", lambda sesion, urls, pausa: ALINEACIONES
     )
     _recoger_con_fuente(bd, ruta_manual)
-    bd.guardar_mapeo_jugadores(FF, {"ramon-terrats": (999, "exacto", 1.0)}, AHORA)
+    bd.guardar_mapeo_jugadores(FF, {"marcel-olle": (999, "exacto", 1.0)}, AHORA)
     resumen = _recoger_con_fuente(bd, ruta_manual)
 
     assert contar(bd, "estado_jugador") == 5
     assert contar(bd, "alineaciones_probables") == 2
-    assert bd.mapeo_jugadores(FF)["ramon-terrats"] == 999  # lo guardado no se recalcula
+    assert bd.mapeo_jugadores(FF)["marcel-olle"] == 999  # lo guardado no se recalcula
     assert resumen.sin_emparejar == 2
 
 
@@ -575,7 +575,7 @@ def test_si_solo_fallan_las_alineaciones_se_conservan_los_estados(
     assert resumen.fuentes_caidas == (FF,)
     assert resumen.estados_externos == 5
     assert contar(bd, "estado_jugador") == 5
-    assert bd.mapeo_jugadores(FF)["ramon-terrats"] == 48203
+    assert bd.mapeo_jugadores(FF)["marcel-olle"] == 48203
 
 
 def test_con_la_fuente_desactivada_no_se_llama(bd, monkeypatch, ruta_manual):

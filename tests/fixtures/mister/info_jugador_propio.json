@@ -1,0 +1,40 @@
+{
+ "status": "ok",
+ "data": {
+  "id": 59089,
+  "name": "Aleix Galdón",
+  "position": 1,
+  "points": 0,
+  "avg": 0,
+  "status": null,
+  "injury": [],
+  "value": 191000,
+  "previousValue": 160000,
+  "team": {
+   "id": 1,
+   "name": "Athletic Club"
+  },
+  "owner": {
+   "id": 900001,
+   "id_community": 800001,
+   "name": "Manager 1"
+  },
+  "transfer": {
+   "date": false,
+   "price": null
+  },
+  "clause": {
+   "floor": 666666.6666666666,
+   "multiplier": 1.5,
+   "default": 0,
+   "shield": 0,
+   "value": 1000000
+  },
+  "bid": {
+   "barter": [],
+   "type": null,
+   "days": null
+  },
+  "loan": []
+ }
+}

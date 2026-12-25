@@ -1,0 +1,32 @@
+{
+ "status": "ok",
+ "data": {
+  "id_player": 58954,
+  "id_gameweek": 4051,
+  "id_match": 38021,
+  "id": 58954,
+  "name": "Ciro Nadales",
+  "id_team": 15,
+  "position": 4,
+  "type": "regular",
+  "match_team_id": 15,
+  "id_home": 3,
+  "id_away": 15,
+  "goals_home": 1,
+  "goals_away": 2,
+  "status": "played",
+  "events": {
+   "goal": {
+    "count": 2,
+    "points": 6
+   }
+  },
+  "stats": "{\"expectedGoals\": 1.5968, \"goals\": 2, \"keyPass\": 2, \"minutesPlayed\": 90, \"rating\": 8.2, \"saves\": 0}",
+  "points": 16,
+  "mainProvider": {
+   "rating": 8.2,
+   "points": 16
+  },
+  "value": 24657000
+ }
+}

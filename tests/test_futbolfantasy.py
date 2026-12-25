@@ -23,13 +23,13 @@ def _por_id(estados: list[EstadoExterno]) -> dict[str, EstadoExterno]:
 # --- Lesionados ---------------------------------------------------------------
 
 
-def test_lesionados_koundé_disponible_con_probabilidad_y_vuelta():
+def test_lesionados_galdané_disponible_con_probabilidad_y_vuelta():
     estados, _ = ff.parsear_lesionados(pagina("lesionados.html"))
-    kounde = _por_id(estados)["jules-kounde"]
-    assert kounde == EstadoExterno(
+    galdane = _por_id(estados)["nil-galdane"]
+    assert galdane == EstadoExterno(
         fuente="futbolfantasy",
-        id_externo="jules-kounde",
-        nombre="Jules Koundé",
+        id_externo="nil-galdane",
+        nombre="Nil Galdané",
         equipo_externo="barcelona",
         estado="disponible",
         probabilidad=0.6,
@@ -42,10 +42,10 @@ def test_lesionados_koundé_disponible_con_probabilidad_y_vuelta():
 def test_lesionados_distingue_los_tres_iconos_y_los_equipos():
     estados, _ = ff.parsear_lesionados(pagina("lesionados.html"))
     por_id = _por_id(estados)
-    assert por_id["facundo-garces"].estado == "lesion"
-    assert por_id["facundo-garces"].probabilidad == 0.0
-    assert por_id["oihan-sancet"].estado == "duda"
-    assert por_id["oihan-sancet"].probabilidad == 0.1
+    assert por_id["aleix-yebra"].estado == "lesion"
+    assert por_id["aleix-yebra"].probabilidad == 0.0
+    assert por_id["saul-dalmases"].estado == "duda"
+    assert por_id["saul-dalmases"].probabilidad == 0.1
     assert Counter(e.equipo_externo for e in estados) == {
         "alaves": 2,
         "athletic": 4,
@@ -90,11 +90,11 @@ def test_lesionados_sin_bloque_de_partidos_devuelve_lista_vacia():
 def test_sancionados_se_parsean_con_equipo_y_detalle():
     estados = ff.parsear_sancionados(pagina("sancionados.html"))
     assert [(e.id_externo, e.equipo_externo, e.estado) for e in estados] == [
-        ("facundo-bernal", "betis", "sancion"),
-        ("mario-martin", "getafe", "sancion"),
-        ("johan-mojica", "getafe", "sancion"),
+        ("iker-xirau", "betis", "sancion"),
+        ("enzo-ubach", "getafe", "sancion"),
+        ("bruno-izaguer", "getafe", "sancion"),
     ]
-    assert estados[0].nombre == "Facundo Bernal"
+    assert estados[0].nombre == "Iker Xirau"
     assert estados[0].detalle == "Sanción disciplinaria (3/4)"
     assert estados[0].probabilidad is None
 
@@ -124,11 +124,11 @@ def _pagina_sancionados(*elementos: str) -> str:
 def test_sancionados_se_salta_a_los_entrenadores():
     html = _pagina_sancionados(
         _sancionado("/uploads/images/entrenadores/ficha/113.png", None),
-        _sancionado("/uploads/images/jugadores/ficha/1.png", "pere-milla"),
+        _sancionado("/uploads/images/jugadores/ficha/1.png", "iker-homs"),
     )
     estados = ff.parsear_sancionados(html)
     assert [(e.id_externo, e.equipo_externo) for e in estados] == [
-        ("pere-milla", "espanyol")
+        ("iker-homs", "espanyol")
     ]
 
 
@@ -167,23 +167,23 @@ def test_partido_probabilidades_y_casos_especiales():
         pagina("partido_villarreal_espanyol.html"), URL_PARTIDO
     )
     por_id = {j.id_externo: j for j in jugadores}
-    gulacsi = por_id["peter-gulacsi"]
-    assert (gulacsi.equipo_externo, gulacsi.rol, gulacsi.probabilidad) == (
+    julià = por_id["aleix-julia"]
+    assert (julià.equipo_externo, julià.rol, julià.probabilidad) == (
         "villarreal",
         "titular",
         0.9,
     )
     # El enlace de la camiseta es "#": el jugador sale de los enlaces del hueco.
-    assert por_id["tajon-buchanan"].probabilidad == 0.5
-    assert por_id["tajon-buchanan"].rol == "titular"
+    assert por_id["ciro-espinalt"].probabilidad == 0.5
+    assert por_id["ciro-espinalt"].rol == "titular"
     # Un candidato alternativo del mismo hueco es suplente en su sitio.
-    assert por_id["gerard-moreno"].rol == "suplente"
+    assert por_id["pol-bielsa"].rol == "suplente"
     # Sin porcentaje en la página.
-    assert por_id["quilindschy-hartman"].probabilidad is None
-    assert por_id["quilindschy-hartman"].equipo_externo == "espanyol"
-    assert por_id["javi-puado"].rol == "suplente"
-    assert por_id["javi-puado"].equipo_externo == "espanyol"
-    assert por_id["javi-puado"].probabilidad == 0.1
+    assert por_id["dario-mascaro"].probabilidad is None
+    assert por_id["dario-mascaro"].equipo_externo == "espanyol"
+    assert por_id["ruben-ferriz"].rol == "suplente"
+    assert por_id["ruben-ferriz"].equipo_externo == "espanyol"
+    assert por_id["ruben-ferriz"].probabilidad == 0.1
 
 
 def test_partido_sin_alineaciones_o_sin_jugadores_es_error():
