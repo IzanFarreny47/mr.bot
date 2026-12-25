@@ -231,7 +231,7 @@ CREATE TABLE ejecuciones (
 )
 """
 
-# Detalle por jornada de la ficha (Fase 4, paso 0a). Las fichas se marcan como
+# Detalle por jornada de la ficha. Las fichas se marcan como
 # no leídas para que el siguiente backfill las baje otra vez y rellene el detalle.
 _MIGRACION_2 = """
 ALTER TABLE puntos_jornada ADD COLUMN jugo INTEGER;
@@ -242,7 +242,7 @@ ALTER TABLE puntos_jornada ADD COLUMN lesionado INTEGER;
 UPDATE jugadores SET ficha_leida_en = NULL
 """
 
-# Fuentes externas y calendario (Fase 4, paso 0b). Las dos tablas que se recrean
+# Fuentes externas y calendario. Las dos tablas que se recrean
 # estaban vacías (nunca se llenaron). Se guarda lo que da la fuente tal cual, para
 # no perder histórico de jugadores que aún no se han emparejado con Mister.
 _MIGRACION_3 = """
@@ -303,7 +303,7 @@ CREATE TABLE calendario (
 ALTER TABLE equipos_laliga ADD COLUMN activo INTEGER
 """
 
-# Estadísticas por jornada (Fase 4, paso 0c). `jornadas` son globales de la
+# Estadísticas por jornada. `jornadas` son globales de la
 # competición. `sin_datos = 1`: Mister dijo (HTTP 400) que no jugó esa jornada,
 # aunque `puntos_jornada` diga lo contrario; así no se vuelve a pedir.
 _MIGRACION_4 = """
@@ -334,7 +334,7 @@ CREATE TABLE estadisticas_jornada (
 CREATE INDEX idx_estadisticas_jornada_jornada ON estadisticas_jornada (jornada_id)
 """
 
-# Ofertas directas recibidas (Fase 4, D5). `vista_en` es la primera vez que las
+# Ofertas directas recibidas (D5). `vista_en` es la primera vez que las
 # vemos (Mister solo da un "hace 2 horas"); `trueque` es una lista JSON de ids.
 _MIGRACION_5 = """
 CREATE TABLE ofertas_recibidas (
@@ -354,7 +354,7 @@ CREATE TABLE ofertas_recibidas (
 CREATE INDEX idx_ofertas_recibidas_jugador ON ofertas_recibidas (jugador_id)
 """
 
-# Datos de cláusula de cada jugador (Fase 4, D4): `floor`, multiplicador, paso actual
+# Datos de cláusula de cada jugador (D4): `floor`, multiplicador, paso actual
 # (`default` de la API) y escudo. Nulos en las filas leídas antes de esta migración.
 _MIGRACION_6 = """
 ALTER TABLE plantillas_snapshot ADD COLUMN clausula_floor INTEGER;
@@ -363,7 +363,7 @@ ALTER TABLE plantillas_snapshot ADD COLUMN clausula_paso INTEGER;
 ALTER TABLE plantillas_snapshot ADD COLUMN escudo INTEGER
 """
 
-# Último aviso de Telegram enviado de cada clase (Fase 5): `firma` es un hash de lo que
+# Último aviso de Telegram enviado de cada clase: `firma` es un hash de lo que
 # lo motivó, para no repetir el aviso mientras no cambie.
 _MIGRACION_7 = """
 CREATE TABLE avisos_enviados (
@@ -373,7 +373,7 @@ CREATE TABLE avisos_enviados (
 )
 """
 
-# Tareas programadas ya hechas (Fase 6): el modo servicio y `pendientes` no repiten
+# Tareas programadas ya hechas: el modo servicio y `pendientes` no repiten
 # una tarea ni la pierden si el equipo estaba apagado. `clave` la identifica (p. ej.
 # "informe:2026-10-28" o "prejornada:4052").
 _MIGRACION_8 = """
@@ -386,7 +386,7 @@ CREATE TABLE tareas_hechas (
 )
 """
 
-# Evaluación de las recomendaciones (Fase 7): el valor a 1 y 3 días además del de 7,
+# Evaluación de las recomendaciones: el valor a 1 y 3 días además del de 7,
 # si la puja recomendada habría ganado (precio del feed) y cuándo se evaluó.
 _MIGRACION_9 = """
 ALTER TABLE resultado_recomendaciones ADD COLUMN delta_valor_1d INTEGER;
@@ -395,7 +395,7 @@ ALTER TABLE resultado_recomendaciones ADD COLUMN ganaria INTEGER;
 ALTER TABLE resultado_recomendaciones ADD COLUMN evaluado_en TEXT
 """
 
-# Protección de liga (Fase 7): la liga (`id_community`) de la que son los datos y mi
+# Protección de liga: la liga (`id_community`) de la que son los datos y mi
 # `id_uc` en ella. Una sola fila; se fija la primera vez y se cambia solo a propósito
 # (`python main.py liga --cambiar`).
 _MIGRACION_10 = """
@@ -407,7 +407,7 @@ CREATE TABLE liga (
 )
 """
 
-# Épocas (Fase 7): cuándo empieza cada ciclo de la liga (un reinicio que decidan los
+# Épocas: cuándo empieza cada ciclo de la liga (un reinicio que decidan los
 # managers, o una temporada nueva). No se borra nada: lo que es de la liga (la
 # clasificación, el patrimonio) se cuenta desde el inicio de la época. `origen`:
 # "detectada" (los puntos de todos bajaron) o "manual" (`python main.py reinicio`).
@@ -419,13 +419,13 @@ CREATE TABLE epocas (
 )
 """
 
-# El detalle de cada recomendación (Fase 7): sin él no se sabe qué once se recomendó
+# El detalle de cada recomendación: sin él no se sabe qué once se recomendó
 # (solo el capitán), y no se puede evaluar la alineación.
 _MIGRACION_12 = """
 ALTER TABLE recomendaciones ADD COLUMN detalle_json TEXT
 """
 
-# Datos fiables para medir y decidir (Fase 7, 2026-12-24). `jornada`: el número de la
+# Datos fiables para medir y decidir (2026-12-24). `jornada`: el número de la
 # jornada de cada alineación probable (nulo = aún sin averiguar). `visto_en`: cuándo se
 # leyó por primera vez ese resultado (`leido_en` se pisa al releer la ficha); nulo en
 # las filas anteriores: no se sabe. `inferido`: 1 = no se ha leído, se deduce de que
@@ -2482,7 +2482,7 @@ class BaseDatos:
         ).fetchone()
         return fila["n"]
 
-    # --- Evaluación de las recomendaciones (Fase 7) -----------------------------
+    # --- Evaluación de las recomendaciones -----------------------------
 
     def ofertas_cerradas(self, hasta: datetime) -> list[dict]:
         """Las ofertas del mercado vistas que caducaban antes de `hasta`, con la

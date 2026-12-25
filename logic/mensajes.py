@@ -66,7 +66,7 @@ def informe(
     calladas: Set[tuple[int, str]] = frozenset(),
 ) -> str:
     """⚽ El informe del día (HU-01, HU-04) en un solo mensaje. Los de las tareas
-    programadas (Fase 6) cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA... `nuevo`: lo
+    programadas cambian el `titulo`: 🔔 AVISO, ⏱️ PREJORNADA... `nuevo`: lo
     que ha cambiado, para no tener que buscarlo en el informe entero. `repetidas`: las
     ventas que ya se han dicho varios días van plegadas; `calladas`: las que el usuario
     no quiere volver a ver, fuera."""
@@ -583,7 +583,7 @@ def semanal(
     onces: dict | None = None,
     simulacion: ResumenSimulacion | None = None,
 ) -> str:
-    """📈 El resumen de la semana (Fase 7): cómo voy en la liga y cómo les ha ido a
+    """📈 El resumen de la semana: cómo voy en la liga y cómo les ha ido a
     las recomendaciones, se siguieran o no. `hoy` y `hace_una_semana` como los da
     `BaseDatos.foto_liga`; `evaluacion`, `logic.evaluacion.resumen`; `revisiones`,
     las de `core.recalibracion` (None si no se han podido hacer); `onces`, el de

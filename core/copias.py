@@ -1,4 +1,4 @@
-"""Copias de seguridad de la BD (hoja de ruta tras la Fase 7). El histórico no se
+"""Copias de seguridad de la BD. El histórico no se
 puede recuperar: Mister solo guarda un año de valores y un mes de feed.
 
 Una copia al día en `DATA_DIR/<copias.carpeta>` (`mister-AAAA-MM-DD.db.gz`), hecha

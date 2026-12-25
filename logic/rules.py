@@ -1,4 +1,4 @@
-"""Guardarraíles (plan C.5): reglas duras que se aplican al final. Puras.
+"""Guardarraíles: reglas duras que se aplican al final. Puras.
 
 Este archivo cubre los del once (3), los datos desactualizados (5) y los de las pujas
 (1 saldo y 6 exposición, con D1). El 4 (recorte por confianza) lo aplica `compras.py`

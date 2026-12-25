@@ -1,4 +1,4 @@
-"""Las tareas programadas (Fase 6) y quien las lanza: `python main.py pendientes` (lo
+"""Las tareas programadas y quien las lanza: `python main.py pendientes` (lo
 que toque ahora, para el planificador del sistema) y `python main.py servicio` (se
 queda corriendo). Qué toca y cuándo lo decide `core.scheduler`; aquí se recoge, se
 analiza y se avisa por Telegram.

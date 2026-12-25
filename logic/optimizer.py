@@ -1,4 +1,4 @@
-"""D3: alineación y capitán óptimos (plan C.4). Búsqueda exacta, pura.
+"""D3: alineación y capitán óptimos. Búsqueda exacta, pura.
 
 No hace falta un solver: para cada formación y cada posible capitán, el mejor once es
 el capitán más los mejores por EP de cada posición. Son 7 formaciones × ≤ 25

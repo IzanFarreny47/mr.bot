@@ -1,4 +1,4 @@
-"""Fase 7: evalúa las recomendaciones guardadas con lo que pasó de verdad (une la BD
+"""Evalúa las recomendaciones guardadas con lo que pasó de verdad (une la BD
 con `logic.evaluacion`, que es pura)."""
 
 from __future__ import annotations

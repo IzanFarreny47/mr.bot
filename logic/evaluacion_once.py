@@ -1,4 +1,4 @@
-"""Evaluación de la alineación (Fase 7, hoja de ruta 4). Pura: sin BD ni red.
+"""Evaluación de la alineación. Pura: sin BD ni red.
 
 Para cada jornada acabada se compara, con los puntos que hizo de verdad cada jugador:
 

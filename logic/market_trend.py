@@ -1,9 +1,9 @@
-"""M3: predicción de la variación de valor (plan C.2). Pura.
+"""M3: predicción de la variación de valor. Pura.
 
 `predecir` es la interfaz estable: otro modelo la puede reemplazar sin tocar a quien
 la llama. Sin término de popularidad: no hay datos.
 
-La inercia es un modelo lineal (Fase 7) con pesos propios a 1 y a 7 días
+La inercia es un modelo lineal con pesos propios a 1 y a 7 días
 (`tendencia_valor.pesos_1d` y `pesos_7d`), calibrados con el histórico de valores por
 `python main.py calibrar` (`core/backtest_valor.py`), que usa estas mismas
 `variables_valor` e `inercia`. Los pesos van por franja de precio

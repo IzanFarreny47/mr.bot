@@ -1,4 +1,4 @@
-"""Fase 7: calibración de M5 (cuánto pujan los rivales) con lo que ha pasado.
+"""Calibración de M5 (cuánto pujan los rivales) con lo que ha pasado.
 
 Cada oferta del mercado que ha visto el bot acaba de dos maneras: la compra un
 manager (alguien pujó) o caduca sin que nadie la compre. Una oferta dura hasta dos

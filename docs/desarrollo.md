@@ -46,28 +46,10 @@ Copiar `.env.example` a `.env` y rellenarlo. `.env` no se sube nunca al repo.
 
 ## 4. Ramas
 
-`main` está siempre estable y solo recibe fases terminadas. Cada fase se trabaja en su propia rama:
+`main` está siempre estable: es lo que ejecutan las copias en marcha. Cada cambio va en su rama
+corta, y se fusiona cuando pasan `ruff` y `pytest`:
 
 ```sh
 git checkout main && git pull
-git checkout -b fase-1-endpoints
-git push -u origin fase-1-endpoints   # para seguir desde el otro equipo
-```
-
-Para continuar en el otro equipo:
-
-```sh
-git fetch
-git checkout fase-1-endpoints
-git pull
-```
-
-Al terminar la fase:
-
-```sh
-git checkout main
-git merge --no-ff fase-1-endpoints
-git push
-git branch -d fase-1-endpoints
-git push origin --delete fase-1-endpoints
+git checkout -b mi-cambio
 ```

@@ -1,4 +1,4 @@
-"""Fase 7: backtesting y calibración de M3 (la inercia del valor) con el histórico.
+"""Backtesting y calibración de M3 (la inercia del valor) con el histórico.
 
 Construye, para cada jugador y día, las mismas variables que usa el bot
 (`market_trend.variables_valor`, con las definiciones de `features._valor`) y el

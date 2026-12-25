@@ -1,4 +1,4 @@
-"""D1: recomendaciones de puja en el mercado (plan C.4). Pura.
+"""D1: recomendaciones de puja en el mercado. Pura.
 
 Para cada oferta: valor justo para mí, puja máxima (con margen, recorte por poca
 confianza y los límites de saldo y exposición), puja sugerida que maximiza el beneficio

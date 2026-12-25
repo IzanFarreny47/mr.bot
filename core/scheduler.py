@@ -1,4 +1,4 @@
-"""Calendario de tareas del bot (Fase 6). Puro: sin red, sin BD, sin reloj.
+"""Calendario de tareas del bot. Puro: sin red, sin BD, sin reloj.
 
 Cada tarea tiene una `clave` única (para no repetirla), el `momento` en que toca y
 cuándo `caduca` (después ya no sirve). Lo que toca y no está hecho se hace, aunque el

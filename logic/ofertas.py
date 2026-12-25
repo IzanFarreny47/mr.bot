@@ -1,4 +1,4 @@
-"""D5: ofertas directas (plan C.4). Pura.
+"""D5: ofertas directas. Pura.
 
 Recibidas: cada oferta pendiente por un jugador mío se compara con lo que vale para mí
 (`valor_para_mi` con mi plantilla sin él). Se recomienda aceptar si el margen llega al

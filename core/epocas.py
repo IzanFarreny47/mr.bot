@@ -1,4 +1,4 @@
-"""Épocas de la liga (hoja de ruta tras la Fase 7).
+"""Épocas de la liga.
 
 Algunas ligas se reinician a mitad de temporada: lo deciden sus managers, no Mister, y
 Mister vuelve a dejar a todos a cero (puntos, dinero, equipos). El bot no tiene fecha

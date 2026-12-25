@@ -1,4 +1,4 @@
-"""Variables del motor (plan C.1): de la BD a números por jugador.
+"""Variables del motor: de la BD a números por jugador.
 
 `cargar_datos` es la única función que lee la BD; `calcular_features` es pura.
 Regla de oro: solo se usa lo conocido a `fecha_corte` (sin mirar al futuro), para
@@ -230,7 +230,7 @@ class JornadaProxima:
 
 @dataclass(frozen=True, slots=True)
 class DatosLiga:
-    """Lo que se sabe de la liga y los rivales a `fecha_corte` (plan C.1.6, M5).
+    """Lo que se sabe de la liga y los rivales a `fecha_corte` (M5).
 
     - managers: id, nombre, es_yo (solo los activos, yo incluido)
     - eventos: evento_id, jugador_id, fecha (datetime UTC), tipo, comprador_id,
@@ -255,7 +255,7 @@ class DatosLiga:
 
 @dataclass(frozen=True, slots=True)
 class Situacion:
-    """Mi situación en la liga a `fecha_corte` (plan C.1.7). `None` / vacío = no hay
+    """Mi situación en la liga a `fecha_corte`. `None` / vacío = no hay
     datos. Dinero en euros; `mercado` son ofertas abiertas con jugador_id,
     precio_salida, valor, vendedor_id y fecha_cierre."""
 

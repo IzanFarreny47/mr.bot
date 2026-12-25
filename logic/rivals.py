@@ -1,4 +1,4 @@
-"""M5: modelo de los rivales y de la competencia en las pujas (plan C.2). Pura.
+"""M5: modelo de los rivales y de la competencia en las pujas. Pura.
 
 Las pujas son ciegas: del feed solo vemos el precio que ganó cada subasta, no lo que
 pujaron los demás. De ahí sale cuánto sobrepaga cada rival (`precio / valor`) y, con su

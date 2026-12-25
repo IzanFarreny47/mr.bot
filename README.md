@@ -21,7 +21,7 @@ tú lo haces.
 
 Los modelos estiman si un jugador jugará, sus puntos, cómo cambiará su valor, el riesgo de que te
 lo quiten y si pujará un rival. Con eso calcula cuánto vale cada jugador *para ti*, en euros.
-El detalle está en [`docs/plan.md`](docs/plan.md) (Parte C).
+Está explicado en [`docs/como-funciona.md`](docs/como-funciona.md).
 
 ## Instalación
 

@@ -1,4 +1,4 @@
-"""Fase 7: backtesting de M1 (¿juega?) y M2 (puntos esperados) por jornadas.
+"""Backtesting de M1 (¿juega?) y M2 (puntos esperados) por jornadas.
 
 Para cada jornada ya acabada se calculan las variables con corte `HORAS_ANTES` antes
 de su primer partido (`calcular_features` ignora lo posterior) y se compara lo que

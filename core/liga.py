@@ -1,4 +1,4 @@
-"""Protección de liga (hoja de ruta tras la Fase 7).
+"""Protección de liga.
 
 La sesión de Mister (el refresh-token) es del usuario, no de una liga: si en la web se
 cambia a otra liga, el bot podría seguir recogiendo con la sesión en esa otra y mezclar

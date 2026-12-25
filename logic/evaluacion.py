@@ -1,4 +1,4 @@
-"""Fase 7: el resultado real de cada recomendación. Pura.
+"""El resultado real de cada recomendación. Pura.
 
 Se mide con lo que pasó, se siguiera o no la recomendación: los valores y los puntos
 de Mister son de todos los jugadores, y el feed dice por cuánto se vendió cada uno.

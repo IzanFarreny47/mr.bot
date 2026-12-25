@@ -1,4 +1,4 @@
-"""D2: ventas (plan C.4). Pura.
+"""D2: ventas. Pura.
 
 Cada jugador mío se compara por lo que el juego pagaría por él (≈ su valor) y lo que
 vale para mí (`valor_para_mi` con mi plantilla sin él). Si la diferencia es grande y hay

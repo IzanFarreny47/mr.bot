@@ -1,4 +1,4 @@
-"""Plan del día (plan C.4): lo que las decisiones del día llevan comprometido. Puro.
+"""Plan del día: lo que las decisiones del día llevan comprometido. Puro.
 
 Las decisiones se encadenan (pujas → ventas → ofertas → cláusulas → saldo) y cada una
 debe contar con lo que ya recomendaron las anteriores: el dinero, las plazas, los

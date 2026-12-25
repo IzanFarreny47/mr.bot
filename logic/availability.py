@@ -1,4 +1,4 @@
-"""M1: disponibilidad (plan C.2). Versión heurística; pura (sin BD ni red).
+"""M1: disponibilidad. Versión heurística; pura (sin BD ni red).
 
 Salida: probabilidad de estar disponible, de ser titular y de jugar algún minuto,
 y minutos esperados. `predecir` es la interfaz estable: un modelo entrenado
@@ -183,7 +183,7 @@ def predecir(
         )
 
     # La alineación probable ya sabe que vuelve de lesión: penalizarlo otra vez lo
-    # contaría dos veces (Raphinha: titular al 90 % según la fuente, 43 % con ambos).
+    # contaría dos veces (visto: titular al 90 % según la fuente, 43 % con ambos).
     if (
         j.prob_titular_externa is None
         and j.jornadas_desde_lesion is not None

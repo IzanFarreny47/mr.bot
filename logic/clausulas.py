@@ -1,6 +1,6 @@
-"""D4: cláusulas (plan C.4). Pura.
+"""D4: cláusulas. Pura.
 
-Fórmula exacta (confirmada en la Fase 1): `cláusula = floor × mult[paso]`; cada paso
+Fórmula exacta (sacada del código de la web): `cláusula = floor × mult[paso]`; cada paso
 cuesta `liga.clausula_coste_paso` × floor. El bot solo recomienda: clausular y subir
 cláusulas las hace el usuario.
 

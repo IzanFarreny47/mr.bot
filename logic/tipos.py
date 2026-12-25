@@ -22,7 +22,7 @@ def principales(factores: Iterable[Factor], n: int = 4) -> tuple[Factor, ...]:
 
 @dataclass(frozen=True, slots=True)
 class Recomendacion:
-    """Lo que el bot sugiere (plan C.6). `accion` es la frase; `importe` en euros;
+    """Lo que el bot sugiere. `accion` es la frase; `importe` en euros;
     `score` ordena las recomendaciones del mismo tipo; `confianza` va de 0 a 1."""
 
     tipo: str  # alineacion | puja | venta | ...

@@ -1,4 +1,4 @@
-"""Fase 7: recalibración vigilada. Cada semana (con el informe semanal) se repite el
+"""Recalibración vigilada. Cada semana (con el informe semanal) se repite el
 backtesting y, si hace falta, se propone recalibrar; nunca se cambia nada solo.
 
 Solo se propone si hay bastantes datos nuevos desde la última calibración (la fecha

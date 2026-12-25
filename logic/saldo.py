@@ -1,4 +1,4 @@
-"""D6: gestión de saldo (plan C.4). Pura.
+"""D6: gestión de saldo. Pura.
 
 Saldo negativo al empezar la jornada = 0 puntos, así que el saldo proyectado cuenta
 todas las pujas recomendadas como ganadas (son ciegas). Si queda negativo, alerta

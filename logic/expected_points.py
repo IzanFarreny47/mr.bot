@@ -1,4 +1,4 @@
-"""M2: puntos esperados (plan C.2). Versión heurística; pura (sin BD ni red).
+"""M2: puntos esperados. Versión heurística; pura (sin BD ni red).
 
 `predecir` es la interfaz estable: un modelo entrenado la reemplazará sin tocar a
 quien la llama.

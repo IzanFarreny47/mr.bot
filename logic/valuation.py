@@ -1,4 +1,4 @@
-"""Valoración (plan C.3): cuánto vale un punto para mí y cuánto vale un jugador para mí.
+"""Valoración: cuánto vale un punto para mí y cuánto vale un jugador para mí.
 
 Pura (sin BD ni red). Al acabar cada ciclo (`liga.fin_ciclo`: un reinicio que decidan
 los managers, o el final de la temporada) se pierde todo (dinero, valor del equipo,

@@ -1,4 +1,4 @@
-"""¿Y si lo hubiera comprado? (Fase 7). Pura.
+"""¿Y si lo hubiera comprado?. Pura.
 
 Para cada oferta que ha pasado por el mercado se compara lo que el bot esperaba de
 comprarla con lo que habría pasado, se comprara o no: así aprende de todas sus

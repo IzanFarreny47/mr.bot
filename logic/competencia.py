@@ -1,4 +1,4 @@
-"""Competencia en las pujas: probabilidad de ganar una puja ciega (plan C.4, D1).
+"""Competencia en las pujas: probabilidad de ganar una puja ciega.
 
 Con el modelo de rivales de M5 (`logic/rivals.py`) sale de los datos de la liga. Sin él
 (o sin rivales conocidos) queda la versión provisional: la mejor puja rival sigue una

@@ -1,4 +1,4 @@
-"""M4: riesgo de un jugador (plan C.2). Versión heurística; pura.
+"""M4: riesgo de un jugador. Versión heurística; pura.
 
 `Riesgo = Σ w_c × R_c` con los pesos de `config["riesgo"]["pesos"]`, cada componente
 entre 0 y 1. Solo cuentan (y los pesos se renormalizan sobre) los componentes que

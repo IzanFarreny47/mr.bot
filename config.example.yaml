@@ -1,4 +1,4 @@
-# Plantilla de configuración del bot (parámetros del plan, sección C.9).
+# Plantilla de configuración del bot (qué hace cada parte: docs/como-funciona.md).
 # Cópiala como config.yaml y ajústala a tu liga. config.yaml no se sube a git.
 
 perfil: ganar_liga             # estilo de juego: ganar_liga | equilibrado | conservador | especulador (logic/perfil.py; también en ⚙️ Ajustes)
@@ -11,7 +11,7 @@ valoracion:
   peso_subidas: 1.0            # cuánto pesa la subida esperada del valor (el estilo lo multiplica)
   peso_bajadas: 1.0            # y la bajada esperada
 
-api:                           # ritmo con Mister (B, Fase 2)
+api:                           # ritmo con Mister
   base_url: "https://mister.mundodeportivo.com"
   pausa_min_s: 1.0             # pausa aleatoria entre peticiones
   pausa_max_s: 3.0
@@ -42,7 +42,7 @@ fuentes:                       # fuentes externas opcionales (el bot funciona si
   mapeo:
     umbral_similitud: 0.85     # emparejamiento aproximado de nombres (0-1)
 
-liga:                          # reglas de la liga (A.10); otros usuarios las cambian
+liga:                          # reglas de la liga; otros usuarios las cambian
   managers: 8
   puntuacion: sofascore
   dinero_por_punto: 100000
@@ -56,7 +56,7 @@ liga:                          # reglas de la liga (A.10); otros usuarios las ca
   clausulas_bloqueo_horas: 24    # nadie puede clausular en las N horas antes del primer partido (al empezar la jornada, sí)
   clausulazos_recibidos_max_dia: 1
   clausulazos_hechos_max_dia: 3
-  clausula_multiplicadores: [1.5, 2.0, 2.5, 3.0, 3.5, 4.0]  # confirmado en Fase 1
+  clausula_multiplicadores: [1.5, 2.0, 2.5, 3.0, 3.5, 4.0]  # sacados del código de la web
   clausula_coste_paso: 0.2       # coste de cada paso = 0,2 × floor (confirmado)
   clausula_minima: 1000000       # confirmado; floor mínimo = clausula_minima / 1,5
   clausula_reembolso_bajada: 0.5  # bajar la cláusula devuelve la mitad del coste del paso (confirmado)
@@ -117,7 +117,7 @@ features:                      # variables del motor (logic/features.py)
     [expectedGoals, expectedAssists, keyPass, bigChanceCreated, onTargetScoringAttempt,
      duelWon, totalTackle, interceptionWon, accuratePass, saves, goalsPrevented]
 
-precio_punto:                  # € que vale 1 punto esperado para mí (plan C.3)
+precio_punto:                  # € que vale 1 punto esperado para mí
   valor_competitivo: 150000    # + liga.dinero_por_punto (100.000) = 250.000 €/punto (acordado)
   rampa_jornadas: 3            # jornadas antes del fin del ciclo (liga.fin_ciclo) en que el dinero pierde valor
   valor_dinero_final: 0.1      # en la última jornada de cada mitad, 1 € sobrante vale 0,1 €
